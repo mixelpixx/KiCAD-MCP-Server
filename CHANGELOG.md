@@ -210,6 +210,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   logged and `kicad_gui_tree` replies with a warning that destructive flagging
   is unavailable. A UTF-8 BOM in the file is ignored.
 
+- **`export_gerber` reads the `includeDrillFiles` its JSON-RPC schema
+  declares** (#407). The handler read only `generateDrillFiles`, so a
+  JSON-RPC client could not turn the drill files off. `generateDrillFiles`
+  still wins when both are sent.
+
 - **The test suite no longer runs against a KiCad you have open.** With KiCad
   running, the interface's runtime IPC switch connected to it and tests ran
   against the live session; two failed on macOS. `tests/conftest.py` now
