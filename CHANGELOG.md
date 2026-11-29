@@ -16,6 +16,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
   paper sizes now live in one table, so `check_schematic_legibility` frames
   USLetter, USLegal and USLedger sheets at their own size instead of A4.
 
+- **`uninstall_gui_driver`: remove the deployed GUI-driver helper.** The
+  mirror of `install_gui_driver` — deletes
+  `<kicad-data>/<ver>/3rdparty/plugins/com_github_rossvonfange_kicad-gui-driver/`
+  for every KiCad version found where `install_gui_driver` deployed it, and
+  leaves other plugins alone (a copy installed through KiCad's plugin manager,
+  which has no `HELPER_VERSION` marker, is reported as skipped); a helper
+  already loaded in a running KiCad keeps running until restart (#412).
+
 - **`check_schematic_legibility`: what a reader trips over.** ERC and a
   netlist prove a sheet is connected; they say nothing about whether a person
   can read it. This boxes every symbol body, visible reference and value,
