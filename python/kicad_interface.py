@@ -249,6 +249,7 @@ from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
 from utils.platform_helper import PlatformHelper
 from utils.project_settings_guard import preserve_project_settings
+from utils.subprocess_flags import windows_no_console_flags
 
 from utils import interactive_schematic
 
@@ -806,6 +807,7 @@ class KiCADInterface(SchematicHandlersMixin):
             "add_schematic_hierarchical_label": self._handle_add_schematic_hierarchical_label,
             "add_schematic_text": self._handle_add_schematic_text,
             "list_schematic_texts": self._handle_list_schematic_texts,
+            "set_schematic_paper": self._handle_set_schematic_paper,
             "list_schematic_rectangles": list_schematic_rectangles,
             "set_schematic_rectangle": set_schematic_rectangle,
             "add_sheet_pin": self._handle_add_sheet_pin,
@@ -1527,6 +1529,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_schematic_component_property",
         "set_schematic_property_position",
         "set_schematic_rectangle",
+        "set_schematic_paper",
         "set_sheet_property",
         "snap_to_grid",
         "suggest_schematic_declutter",
@@ -3541,7 +3544,12 @@ class KiCADInterface(SchematicHandlersMixin):
             ]
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode == 0:
@@ -3642,7 +3650,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -3726,7 +3739,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -3807,7 +3825,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -3877,7 +3900,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -3934,7 +3962,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4006,7 +4039,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4087,7 +4125,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4194,7 +4237,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4300,7 +4348,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4405,7 +4458,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4508,7 +4566,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4636,7 +4699,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4721,7 +4789,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4804,7 +4877,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4881,7 +4959,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -4959,7 +5042,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -5033,7 +5121,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -5112,7 +5205,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -5169,7 +5267,12 @@ class KiCADInterface(SchematicHandlersMixin):
 
             logger.info(f"Running: {' '.join(cmd)}")
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
@@ -5227,7 +5330,12 @@ class KiCADInterface(SchematicHandlersMixin):
                 ]
                 logger.info(f"Running: {' '.join(cmd)}")
                 result = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
                 )
 
                 if result.returncode != 0:
@@ -5594,6 +5702,7 @@ print("ok")
                     text=True,
                     timeout=60,
                     stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
                 )
                 if result.returncode == 0 and "ok" in result.stdout:
                     # Reload board after subprocess modified it
