@@ -190,6 +190,17 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`save_board` over IPC no longer lets the stale SWIG copy overwrite the
+  saved file (#598).** After a plain (not Save As) IPC save, `save_board`
+  recorded the new file's signature without reloading the server's own SWIG
+  copy of the board, which still held the pre-IPC state. The overwrite guard
+  then passed, and the next SWIG-path mutation's auto-save wrote that stale
+  copy over the file KiCad had just saved, dropping the IPC edits. The SWIG
+  copy is now reloaded from the saved file before the signature is recorded,
+  as Save As already did; if it cannot be reloaded it is cleared and the
+  reply carries a warning. `save_project` and `ipc_save_board` did not reset
+  the signature after an IPC save and are unchanged.
+
 - **Windows: no console window flashes when the server runs a console program**
   (#577). The server is started by an MCP client with piped stdio, so neither
   the Node process nor the Python worker owns a console, and Windows opened a
