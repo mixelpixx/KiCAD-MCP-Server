@@ -6,6 +6,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Tools
 
+- **`set_schematic_paper`: sheet paper size.** New schematics were always A4
+  and no tool could change it, so a design that outgrew the sheet ran off the
+  page. Sets size (A5-A0, A-E, USLetter, USLegal, USLedger, any case) and
+  orientation on an existing sheet, rewriting only the root `(paper ...)`
+  token; an unknown size is an error that lists the valid ones and leaves the
+  file unchanged. `create_project` and `create_schematic` take the same
+  `paper` and `portrait` options, checked before any file is written. The
+  paper sizes now live in one table, so `check_schematic_legibility` frames
+  USLetter, USLegal and USLedger sheets at their own size instead of A4.
+
 - **`uninstall_gui_driver`: remove the deployed GUI-driver helper.** The
   mirror of `install_gui_driver` — deletes
   `<kicad-data>/<ver>/3rdparty/plugins/com_github_rossvonfange_kicad-gui-driver/`
@@ -13,6 +23,7 @@ All notable changes to the KiCAD MCP Server project are documented here.
   leaves other plugins alone (a copy installed through KiCad's plugin manager,
   which has no `HELPER_VERSION` marker, is reported as skipped); a helper
   already loaded in a running KiCad keeps running until restart (#412).
+
 - **`check_schematic_legibility`: what a reader trips over.** ERC and a
   netlist prove a sheet is connected; they say nothing about whether a person
   can read it. This boxes every symbol body, visible reference and value,
@@ -178,6 +189,26 @@ All notable changes to the KiCAD MCP Server project are documented here.
   KiCad 9 cannot load it. The list tool stays available in read-only mode.
 
 ### Bug Fixes
+
+- **Windows: no console window flashes when the server runs a console program**
+  (#577). The server is started by an MCP client with piped stdio, so neither
+  the Node process nor the Python worker owns a console, and Windows opened a
+  new, visible console window for every child process — most visibly
+  `kicad-cli` during `run_drc`, `run_erc` and the export tools. Python
+  subprocess calls now pass `CREATE_NO_WINDOW` through the new
+  `utils.subprocess_flags.windows_no_console_flags` helper (a no-op off
+  Windows, guarded by a source-scan test), and the Node `spawn`/`exec`/
+  `execSync` calls pass `windowsHide: true`.
+
+- **Destructive-label seed list is now read from its file, not duplicated in
+  code** (#412, item 7). `DESTRUCTIVE_SEED_LABELS` in `gui_driver.py`
+  duplicated `docs/gui_destructive_seed.txt` and the two could drift; the file
+  now lives at `python/resources/gui_destructive_seed.txt`, next to the code,
+  and the list is loaded from it at runtime, so the file is the single source.
+  A test fails if the runtime list and the file ever disagree. A missing or
+  unreadable file no longer stops the Python worker at startup: the error is
+  logged and `kicad_gui_tree` replies with a warning that destructive flagging
+  is unavailable. A UTF-8 BOM in the file is ignored.
 
 - **The test suite no longer runs against a KiCad you have open.** With KiCad
   running, the interface's runtime IPC switch connected to it and tests ran
