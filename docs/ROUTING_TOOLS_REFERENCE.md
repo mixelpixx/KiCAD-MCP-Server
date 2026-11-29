@@ -75,15 +75,15 @@ PREFERRED tool for pad-to-pad routing. Looks up pad positions automatically, det
 
 **Parameters:**
 
-| Parameter | Type          | Required | Description                                          |
-| --------- | ------------- | -------- | ---------------------------------------------------- |
-| fromRef   | string        | Yes      | Reference of the source component (e.g. 'U2')        |
-| fromPad   | string/number | Yes      | Pad number on the source component (e.g. '6' or 6)   |
-| toRef     | string        | Yes      | Reference of the target component (e.g. 'U1')        |
-| toPad     | string/number | Yes      | Pad number on the target component (e.g. '15' or 15) |
-| layer     | string        | No       | PCB layer (default: F.Cu)                            |
-| width     | number        | No       | Trace width in mm (default: board default)           |
-| net       | string        | No       | Net name override (default: auto-detected from pad)  |
+| Parameter | Type          | Required | Description                                               |
+| --------- | ------------- | -------- | --------------------------------------------------------- |
+| fromRef   | string        | Yes      | Reference of the source component (e.g. 'U2')             |
+| fromPad   | string/number | Yes      | Pad number on the source component (e.g. '6' or 6)        |
+| toRef     | string        | Yes      | Reference of the target component (e.g. 'U1')             |
+| toPad     | string/number | Yes      | Pad number on the target component (e.g. '15' or 15)      |
+| layer     | string        | No       | PCB layer (default: F.Cu)                                 |
+| width     | number        | No       | Trace width in mm (default: board default; 0.25 over IPC) |
+| net       | string        | No       | Net name override (default: auto-detected from pad)       |
 
 **Usage Notes:**
 

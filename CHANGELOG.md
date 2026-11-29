@@ -190,6 +190,22 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`route_pad_to_pad` and `get_component_pads` use the live KiCad board in
+  realtime mode (#597).** Neither was IPC-capable, so with IPC live they read
+  the server's own SWIG copy of the board: `get_component_pads` returned pad
+  positions from before a `move_component`, and `route_pad_to_pad` drew its
+  track from those positions on that copy only, where KiCad never showed it,
+  while replying `success: true`. Both now read the pads from the live board
+  over IPC, and `route_pad_to_pad` adds its tracks and via through the IPC
+  `route_trace` and `add_via` handlers, with the same parameters and reply
+  fields as before. A cross-layer route whose via or either track KiCad does
+  not add is now an error that names the missing part (the SWIG version
+  ignored the via result). Without a `width` the IPC route uses `route_trace`'s
+  IPC default of 0.25 mm, not the board's current track width. Over IPC a
+  pad's `netCode` is `null` when KiCad does not send one (KiCad 10 deprecates
+  net codes in its API). With no board open in KiCad, `get_component_pads`
+  answers from the board file, as `get_component_properties` does.
+
 - **Windows: no console window flashes when the server runs a console program**
   (#577). The server is started by an MCP client with piped stdio, so neither
   the Node process nor the Python worker owns a console, and Windows opened a
