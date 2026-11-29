@@ -70,6 +70,7 @@ def test_us_paper_dimensions_are_kicads() -> None:
     assert PAPER_DIMENSIONS_MM["USLegal"] == (355.6, 215.9)
     assert PAPER_DIMENSIONS_MM["USLedger"] == (431.8, 279.4)
 
+
 def test_normalize_paper_is_case_insensitive() -> None:
     assert normalize_paper("a3") == "A3"
     assert normalize_paper("usletter") == "USLetter"

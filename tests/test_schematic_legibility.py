@@ -193,6 +193,7 @@ def test_us_paper_sizes_use_their_own_frame(tmp_path):
         assert result["page"] == {"width": 431.8, "height": 279.4}
         assert result["total"] == 0
 
+
 def test_upside_down_field(tmp_path):
     f = sheet(
         tmp_path,
