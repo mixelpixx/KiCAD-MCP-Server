@@ -356,12 +356,12 @@ class TestMacosKicadApps:
     def test_same_inode_deduped(self, tmp_path, monkeypatch, as_darwin):
         """De-duplication keys on (st_dev, st_ino), not on the path text."""
         bundle = _make_bundle(tmp_path, "KiCad.app")
-        other = _make_bundle(tmp_path, "KiCAD.app")
+        other = _make_bundle(tmp_path, "Other.app")
         real_stat = Path.stat
 
         def fake_stat(self, *args, **kwargs):
-            # Make the second spelling report the first one's identity, as a
-            # case-insensitive filesystem does.
+            # Make the second bundle report the first one's identity, as two
+            # spellings of one directory do on a case-insensitive filesystem.
             return real_stat(bundle if self == other else self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "stat", fake_stat)
