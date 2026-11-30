@@ -812,6 +812,40 @@ All notable changes to the KiCAD MCP Server project are documented here.
   closed. It now matches the `kicad`, `pcbnew` and `eeschema` processes by
   exact name, as the Linux branch does.
 
+- **`check_courtyard_overlaps`: virtual rotations turned the wrong way.** A
+  `[x, y, rot]` placement rotated the courtyard clockwise on screen, but KiCad
+  turns footprints counter-clockwise, so a courtyard that is not centred on its
+  anchor (a connector with pin 1 at the origin, a fuse clip, an axial part)
+  was checked on the wrong side of the anchor: real overlaps were missed and
+  false ones reported. The comment claimed the direction did not matter.
+
+- **`create_netclass` / `assign_net_to_class`: bare names find root-sheet
+  nets.** A local label on the root sheet (the `batch_connect` default) gives
+  the board net `/NAME`, so `nets: ["GND"]` assigned nothing ("nets not on the
+  board"). A name that is not on the board now resolves to `/NAME` when that
+  exists; the result lists the board names.
+
+- **`autoroute`: tracks along the board edge kept the copper-to-edge
+  clearance.** The exported DSN grew hole keepouts by the board's
+  copper-to-edge clearance but left the outer boundary as is, so Freerouting
+  routed tracks within the track clearance of the outline and DRC reported
+  `copper_edge_clearance`. A convex outline (rectangle, rounded rectangle) is
+  now inset by the difference; a concave one is left to the DRC as before.
+
+- **`add_gnd_stitching_vias`: vias next to pad corners and in rounded board
+  corners.** Pads were modelled as a circle of half their longer side, which
+  leaves the corners of a rectangular pad outside it, so vias were placed
+  0.1 mm from them. They now use half the diagonal. The edge guard used only
+  the outline's bounding box, so a via could land inside a rounded corner;
+  candidates are now also checked against the real Edge.Cuts outline.
+
+- **`batch_connect`: PWR_FLAG warning on flagged rails and on signals.** The
+  warning matched flags only against labels of the current batch, so a rail
+  flagged in an earlier batch (or through a stub wire) was reported again by
+  every later batch. A flag now counts wherever it sits on the sheet. Rails
+  are recognised by name shape (`+12V`, `+3V3_A`, `GND_ISO`, `VDD_IO`, `VIN`)
+  instead of a substring test that also caught `LED_PWR` or `VIN_SENSE`.
+
 ## [2.9.0] - 2026-11-11
 
 ### New MCP Prompt
