@@ -304,6 +304,19 @@ def _project_file_for(board: Any) -> Optional[str]:
     return None
 
 
+def resolve_board_net_name(nets_map: Any, name: str) -> Optional[str]:
+    """Board net name for ``name``: the exact name, else the root-sheet local net.
+
+    A local label on the root sheet (batch_connect's default labelType) gives
+    the net "/NAME" on the board, so a caller passing "NAME" means "/NAME".
+    """
+    if nets_map.has_key(name):
+        return name
+    if not name.startswith("/") and nets_map.has_key("/" + name):
+        return "/" + name
+    return None
+
+
 def set_net_class_in_memory(net: Any, netclass: Any) -> None:
     """Put *net* in *netclass* on the live board.
 
@@ -2129,8 +2142,9 @@ class RoutingCommands:
             # and from the in-memory settings that KiCad 9 writes back on save.
             # Report the nets that were actually written, not the ones requested.
             nets_map = self.board.GetNetInfo().NetsByName()
-            found = [n for n in nets if nets_map.has_key(n)]
-            missing = [n for n in nets if not nets_map.has_key(n)]
+            resolved_names = {n: resolve_board_net_name(nets_map, n) for n in nets}
+            found = [r for r in resolved_names.values() if r]
+            missing = [n for n, r in resolved_names.items() if not r]
             assigned: List[str] = []
             if found:
                 for net_name in found:
@@ -2162,7 +2176,9 @@ class RoutingCommands:
             }
             if nets:
                 result["netsAssigned"] = assigned
-                result["netsNotAssigned"] = [n for n in nets if n not in assigned]
+                result["netsNotAssigned"] = [
+                    n for n in nets if resolved_names.get(n) not in assigned
+                ]
             if persist.get("projectFile"):
                 result["projectFile"] = persist["projectFile"]
             if warnings:
@@ -2767,14 +2783,20 @@ class RoutingCommands:
                     continue
                 p = pad.GetPosition()
                 sz = pad.GetSize()
-                half_extent = max(sz.x, sz.y) // 2
-                # Inflate for pad-shape variation (round vs rect)
+                # Half the diagonal: the circle that holds a rectangular pad at
+                # any rotation. Half the longer side (the old value) leaves the
+                # corners outside, and vias landed next to them.
+                half_extent = int(math.ceil(math.hypot(sz.x, sz.y) / 2))
                 obstacle_pads.append((p.x, p.y, half_extent))
 
         logger.info(
             f"add_gnd_stitching_vias: {len(obstacle_tracks)} tracks, "
             f"{len(obstacle_vias)} vias, {len(obstacle_pads)} pads to avoid"
         )
+
+        # --- Board outline segments (rounded corners, notches) for the edge guard ---
+        edge_segments = _board_outline_segments(self.board)
+        min_edge_nm = edge_margin_nm + via_radius_nm
 
         # --- In-zone test (cached per call) ---
         gnd_zones = [z for z in self.board.Zones() if z.GetNetCode() == gnd_net_code]
@@ -2801,6 +2823,10 @@ class RoutingCommands:
         def can_place(x_nm: int, y_nm: int) -> bool:
             # Boundary
             if not (x_min <= x_nm <= x_max and y_min <= y_nm <= y_max):
+                return False
+            # The bbox test alone lets a via into a rounded corner: keep the via's
+            # copper edgeMargin away from the real outline as well.
+            if edge_segments and not _clear_of_segments(x_nm, y_nm, edge_segments, min_edge_nm):
                 return False
 
             # Distance against placed-this-call vias (avoid clumping)
@@ -3043,6 +3069,44 @@ def _arc_polyline_points(track: Any) -> List[Tuple[int, int]]:
             )
         )
     return points
+
+
+def _board_outline_segments(board: Any) -> List[Tuple[int, int, int, int]]:
+    """Edge.Cuts outline as straight segments in nm (arcs polygonised), or [] if unavailable."""
+    try:
+        outline = pcbnew.SHAPE_POLY_SET()
+        try:
+            ok = board.GetBoardPolygonOutlines(outline, False)  # KiCad 9/10
+        except TypeError:
+            ok = board.GetBoardPolygonOutlines(outline)  # older builds
+        if not ok:
+            return []
+        count = outline.OutlineCount()
+        if not isinstance(count, int):  # pcbnew stub in tests
+            return []
+        segments = []
+        for i in range(count):
+            chains = [outline.Outline(i)] + [
+                outline.Hole(i, h) for h in range(outline.HoleCount(i))
+            ]
+            for chain in chains:
+                for k in range(chain.SegmentCount()):
+                    seg = chain.CSegment(k)
+                    segments.append((int(seg.A.x), int(seg.A.y), int(seg.B.x), int(seg.B.y)))
+        return segments
+    except Exception as exc:  # stubs / old builds: the bbox guard still applies
+        logger.debug(f"board outline segments unavailable: {exc}")
+        return []
+
+
+def _clear_of_segments(
+    x: int, y: int, segments: List[Tuple[int, int, int, int]], min_dist: float
+) -> bool:
+    """True when (x, y) is at least ``min_dist`` from every segment."""
+    return all(
+        _point_to_segment_distance_nm(x, y, x1, y1, x2, y2) >= min_dist
+        for x1, y1, x2, y2 in segments
+    )
 
 
 def _point_to_segment_distance_nm(px: int, py: int, x1: int, y1: int, x2: int, y2: int) -> float:

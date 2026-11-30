@@ -14,6 +14,7 @@ from commands.routing import (
     persist_net_assignment_to_project,
     persist_netclass_to_project,
     register_membership_in_project_settings,
+    resolve_board_net_name,
     set_net_class_in_memory,
 )
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
@@ -487,6 +488,7 @@ class DesignRuleCommands:
 
             netinfo = self.board.GetNetInfo()
             nets_map = netinfo.NetsByName()
+            net_name = resolve_board_net_name(nets_map, net_name) or net_name
             if not nets_map.has_key(net_name):
                 return {
                     "success": False,

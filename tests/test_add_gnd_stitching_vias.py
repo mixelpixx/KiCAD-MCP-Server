@@ -630,3 +630,60 @@ def test_arc_on_gnd_does_not_block():
         {"strategies": ["grid"], "spacing": 2.0, "edgeMargin": 0.5, "dryRun": True}
     )
     assert len(out["placed"]) == len(clear["placed"])
+
+
+@pytest.mark.unit
+def test_via_next_to_a_rectangular_pad_corner_is_refused():
+    """A square pad's corners stick out past a circle of half its side.
+
+    The candidate at (11.07, 11.07) is 1.51 mm from the centre of a 2 x 2 mm pad,
+    outside the old max(w, h)/2 + via radius + clearance circle (1.5 mm), but only
+    0.1 mm from the pad corner at (11, 11): its copper would overlap the pad.
+    """
+    pad = _pad(net_code=2, x=10, y=10, size_x_mm=2.0, size_y_mm=2.0)
+    fp = _footprint("U1", 10, 10, pads=[pad])
+    board = _board(width_mm=20, height_mm=20, footprints=[fp])
+    out = _cmd(board).add_gnd_stitching_vias(
+        {
+            "strategies": ["around_refs"],
+            "densifyRefs": ["U1"],
+            "densifyRadius": 1,
+            "spacing": 1.07,
+            "viaSize": 0.6,
+            "clearance": 0.2,
+            "dryRun": True,
+        }
+    )
+    assert out["success"], out
+    corners = [
+        p for p in out["placed"] if abs(p["x"] - 11.07) < 1e-6 and abs(p["y"] - 11.07) < 1e-6
+    ]
+    assert corners == [], out["placed"]
+
+
+@pytest.mark.unit
+def test_via_stays_clear_of_a_rounded_board_corner(monkeypatch):
+    """The bbox guard alone puts a via into a rounded corner of the outline."""
+    import math
+
+    import commands.routing as routing
+
+    r = _mm(3.0)
+    arc = []  # quarter circle of the top-left corner, centre (3, 3) mm
+    for k in range(17):
+        a = math.pi + (math.pi / 2) * k / 16
+        arc.append((int(r + r * math.cos(a)), int(r + r * math.sin(a))))
+    segments = [(x1, y1, x2, y2) for (x1, y1), (x2, y2) in zip(arc, arc[1:])]
+    monkeypatch.setattr(routing, "_board_outline_segments", lambda board: segments)
+
+    board = _board(width_mm=20, height_mm=20)
+    out = _cmd(board).add_gnd_stitching_vias(
+        {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5, "viaSize": 0.6, "dryRun": True}
+    )
+    assert out["success"], out
+    placed = {(p["x"], p["y"]) for p in out["placed"]}
+    assert (0.5, 0.5) not in placed  # 2.9 mm from the arc centre: inside the rounding
+    assert (5.5, 0.5) in placed  # straight edge, unaffected
+    for x, y in placed:
+        d = 3.0 - math.hypot(x - 3.0, y - 3.0) if x < 3 and y < 3 else 99
+        assert d >= 0.5 + 0.3 - 1e-6 or d == 99

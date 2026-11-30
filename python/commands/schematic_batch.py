@@ -853,31 +853,76 @@ class SchematicBatchCommands:
             logger.warning(f"kept-wire check failed: {e}")
         return out
 
+    # Rails a net name can start with: GND_ISO, VDD_IO, VCCA, ... Signals named
+    # after a rail they sense (VIN_SENSE, VBUS_DET) start with VIN/VBUS/VBAT, so
+    # those three count only as the whole name or with a digit (VIN2).
+    _RAIL_PREFIXES = ("GND", "AGND", "DGND", "PGND", "VCC", "VDD", "AVCC")
+    _RAIL_EXACT = ("VIN", "VBUS", "VBAT", "PWR", "POWER")
+    _RAIL_VOLTAGE_RE = re.compile(r"^[+-]\d+(?:\.\d+)?V\d*(?:$|_)")
+
+    @classmethod
+    def _is_power_net_name(cls, name: str) -> bool:
+        """Whether a net name reads as a supply rail (+12V, +3V3_A, GND, VDD_IO).
+
+        The old substring test also caught signals that merely contain a rail
+        word: LED_PWR, PWR_GOOD, VIN_SENSE.
+        """
+        n = name.rsplit("/", 1)[-1].upper()
+        if cls._RAIL_VOLTAGE_RE.match(n):
+            return True
+        if any(n.startswith(p) for p in cls._RAIL_PREFIXES):
+            return True
+        return any(n == e or re.match(rf"^{e}\d+$", n) for e in cls._RAIL_EXACT)
+
     @staticmethod
-    def _pwr_flag_warnings(sch_path, locator, placed):
-        """Warn about power nets that have no PWR_FLAG attached."""
-        keywords = {
-            "VCC",
-            "VDD",
-            "VIN",
-            "VBUS",
-            "VBAT",
-            "GND",
-            "AGND",
-            "DGND",
-            "PGND",
-            "+5V",
-            "+3V3",
-            "+12V",
-            "+3.3V",
-            "+5.0V",
-            "PWR",
-            "POWER",
-            "AVCC",
-        }
+    def _sheet_label_nets_at(sch_path, points) -> set:
+        """Names of the labels at ``points`` or reached from them along wires."""
+        with open(sch_path, "r", encoding="utf-8") as f:
+            data = sexpdata.loads(f.read())
+
+        def key(x, y):
+            return (round(float(x) * 100), round(float(y) * 100))
+
+        labels: Dict[tuple, List[str]] = {}
+        wires: List[tuple] = []
+        for item in data:
+            if not (isinstance(item, list) and item):
+                continue
+            kind = str(item[0])
+            if kind in ("label", "global_label", "hierarchical_label") and len(item) > 1:
+                at = next((p for p in item[1:] if isinstance(p, list) and str(p[0]) == "at"), None)
+                if at is not None:
+                    labels.setdefault(key(at[1], at[2]), []).append(str(item[1]))
+            elif kind == "wire":
+                pts = next(
+                    (p for p in item[1:] if isinstance(p, list) and str(p[0]) == "pts"), None
+                )
+                xy = [p for p in (pts or [])[1:] if isinstance(p, list) and str(p[0]) == "xy"]
+                if len(xy) == 2:
+                    wires.append((key(xy[0][1], xy[0][2]), key(xy[1][1], xy[1][2])))
+        seen = {key(x, y) for x, y in points}
+        todo = list(seen)
+        while todo:
+            pt = todo.pop()
+            for a, b in wires:
+                other = b if a == pt else a if b == pt else None
+                if other is not None and other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+        return {n for pt in seen for n in labels.get(pt, [])}
+
+    @classmethod
+    def _pwr_flag_warnings(cls, sch_path, locator, placed):
+        """Warn about power nets that have no PWR_FLAG attached.
+
+        A flag counts wherever it is on the sheet: on a label placed by this
+        batch, or on a label an earlier batch placed (at its pin or at the end
+        of a stub wire). Checking only this batch's labels warned about every
+        flagged rail that a later batch touched.
+        """
         try:
             placed_nets = {p["net"] for p in placed}
-            power_nets = {n for n in placed_nets if any(kw in n.upper() for kw in keywords)}
+            power_nets = {n for n in placed_nets if cls._is_power_net_name(n)}
             if not power_nets:
                 return []
             pwr_flag_nets: set = set()
@@ -891,18 +936,22 @@ class SchematicBatchCommands:
                     if "PWR_FLAG" in (sym.lib_id.value if hasattr(sym, "lib_id") else "")
                     and hasattr(sym.property, "Reference")
                 ]
+                flag_pins = []
                 for pref in pwr_flag_refs:
                     ppin = locator.get_pin_location(sch_path, pref, "1")
                     if not ppin:
                         all_p = locator.get_all_symbol_pins(sch_path, pref) or {}
                         ppin = next(iter(all_p.values())) if all_p else None
                     if ppin:
+                        flag_pins.append((float(ppin[0]), float(ppin[1])))
                         for pl in placed:
                             if (
                                 abs(pl["position"]["x"] - ppin[0]) < 0.5
                                 and abs(pl["position"]["y"] - ppin[1]) < 0.5
                             ):
                                 pwr_flag_nets.add(pl["net"])
+                if flag_pins:
+                    pwr_flag_nets |= cls._sheet_label_nets_at(sch_path, flag_pins)
             except Exception:
                 pass
             missing = sorted(power_nets - pwr_flag_nets)

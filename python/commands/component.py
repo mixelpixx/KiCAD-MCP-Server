@@ -2875,11 +2875,13 @@ class ComponentCommands(PlacementOptimizerCommands):
 
         rad = math.radians(angle_deg)
         c, s = math.cos(rad), math.sin(rad)
-        # Note: screen Y-down means rotation CCW visually requires the
-        # standard math rotation with y negated; but for AABB extents this
-        # is symmetric — we end up with the same xmin/ymin/xmax/ymax.
+        # KiCad orientations turn counter-clockwise on screen. With Y down
+        # that is x' = x*c + y*s, y' = -x*s + y*c (a pad at +x goes to -y at
+        # 90 degrees). The direction matters: a courtyard that is not centred
+        # on the anchor (connectors with pin 1 at the origin, fuse clips,
+        # axial parts) lands on the other side of the anchor otherwise.
         corners = [(x1, y1), (x2, y1), (x1, y2), (x2, y2)]
-        rotated = [(x * c - y * s, x * s + y * c) for x, y in corners]
+        rotated = [(x * c + y * s, -x * s + y * c) for x, y in corners]
         xs = [p[0] for p in rotated]
         ys = [p[1] for p in rotated]
         return min(xs), min(ys), max(xs), max(ys)
