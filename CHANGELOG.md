@@ -846,6 +846,23 @@ All notable changes to the KiCAD MCP Server project are documented here.
   are recognised by name shape (`+12V`, `+3V3_A`, `GND_ISO`, `VDD_IO`, `VIN`)
   instead of a substring test that also caught `LED_PWR` or `VIN_SENSE`.
 
+- **`batch_add_components`: placed power symbols showed their `#PWRnn`.** Field
+  auto-placement moved Reference/Value with `visible=True`, which removed the
+  library's `(hide yes)`; every power symbol's reference appeared on the
+  sheet (79 on one board). Moving a field now keeps its visibility, and power
+  symbols keep the library's field layout.
+
+- **`add_gnd_stitching_vias`: vias renamed to +12V / +3V3 on a 4-layer board.**
+  A via with no track takes the net of the zone fill it sits in when KiCad
+  rebuilds connectivity, unless it is a "free" via. Placed into the existing
+  fill of an inner power plane, a GND stitching via became a +12V via on the
+  next save (81 of 199 on one board). Stitching vias are now free, as KiCad's
+  own via stitching makes them.
+
+- **`add_gnd_stitching_vias`: vias inside keep-outs.** Rule areas that forbid
+  vias (antenna or module keep-outs) were ignored, and DRC reported "items not
+  allowed". Candidates inside such an area are skipped.
+
 ## [2.9.0] - 2026-11-11
 
 ### New MCP Prompt

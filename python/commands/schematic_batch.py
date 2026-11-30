@@ -27,6 +27,7 @@ from commands.schematic_text_utils import (
     _find_placed_symbol_block,
     _find_project_root,
     _move_property_in_block,
+    _property_hidden,
     _straight_ahead,
 )
 from commands.wire_manager import REPLACE_TOLERANCE_MM, WireManager
@@ -202,12 +203,16 @@ class SchematicBatchCommands:
                     block_text, block_start, block_end = _find_placed_symbol_block(
                         raw_content, reference, unit
                     )
-                    if auto_position_fields and block_text:
+                    # Power symbols keep the library's field layout (their reference is
+                    # hidden and their value sits on the symbol's axis); moving a field
+                    # keeps its visibility: forcing it visible showed every power
+                    # symbol's #PWRnn reference on the sheet.
+                    if auto_position_fields and block_text and not str(symbol).startswith("power:"):
                         cx, cy = _snap(x), _snap(y)
                         new_block = block_text
                         for prop, px, py, pa in _field_positions_for_pins(cx, cy, all_pins):
                             new_block, _ = _move_property_in_block(
-                                new_block, prop, px, py, pa, True
+                                new_block, prop, px, py, pa, not _property_hidden(new_block, prop)
                             )
                         if new_block != block_text:
                             raw_content = (

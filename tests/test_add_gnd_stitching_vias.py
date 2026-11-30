@@ -687,3 +687,67 @@ def test_via_stays_clear_of_a_rounded_board_corner(monkeypatch):
     for x, y in placed:
         d = 3.0 - math.hypot(x - 3.0, y - 3.0) if x < 3 and y < 3 else 99
         assert d >= 0.5 + 0.3 - 1e-6 or d == 99
+
+
+@pytest.mark.unit
+def test_stitching_vias_are_free_so_kicad_keeps_their_net(monkeypatch):
+    """A via with no track gets the net of the zone fill it sits in unless it is free.
+
+    Placed into the existing fill of an inner +12V plane, a GND stitching via was
+    renamed to +12V by KiCad's connectivity on the next save.
+    """
+    made = []
+
+    class _Via:
+        def __init__(self, board):
+            self.free = None
+            made.append(self)
+
+        def SetPosition(self, p):
+            pass
+
+        def SetWidth(self, w):
+            pass
+
+        def SetDrill(self, d):
+            pass
+
+        def SetLayerPair(self, a, b):
+            pass
+
+        def SetNet(self, n):
+            self.net = n
+
+        def SetIsFree(self, f):
+            self.free = f
+
+    monkeypatch.setattr(pcbnew, "PCB_VIA", _Via, raising=False)
+    board = _board(width_mm=20, height_mm=20)
+    out = _cmd(board).add_gnd_stitching_vias(
+        {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5}
+    )
+    assert out["success"], out
+    assert made and all(v.free is True for v in made)
+
+
+@pytest.mark.unit
+def test_no_stitching_via_in_a_keepout_that_forbids_vias(monkeypatch):
+    """A rule area with 'no vias' (module or antenna keep-out) must stay empty."""
+    monkeypatch.setattr(pcbnew, "VECTOR2I", lambda x, y: SimpleNamespace(x=x, y=y))
+
+    class _Outline:
+        def Collide(self, pt, margin=0):
+            return pt.x < _mm(10) + margin
+
+    keepout = MagicMock()
+    keepout.GetNetCode.return_value = 0
+    keepout.GetIsRuleArea.return_value = True
+    keepout.GetDoNotAllowVias.return_value = True
+    keepout.Outline.return_value = _Outline()
+    board = _board(width_mm=20, height_mm=20, zones=[keepout])
+    out = _cmd(board).add_gnd_stitching_vias(
+        {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5, "viaSize": 0.6, "dryRun": True}
+    )
+    assert out["success"], out
+    xs = {p["x"] for p in out["placed"]}
+    assert xs and min(xs) > 10 + 0.3 - 1e-6, xs

@@ -191,3 +191,33 @@ def test_units_of_one_part_merge_their_nets() -> None:
     )
 
     assert connect_args["connections"] == {"U1": {"1": "OUTA", "7": "OUTB"}}
+
+
+def _property_block(text: str, ref: str, name: str) -> str:
+    i = text.find(f'(property "Reference" "{ref}"')
+    sym = text.rfind("(symbol", 0, i)
+    j = text.find(f'(property "{name}"', sym)
+    depth, k = 0, j
+    while True:
+        depth += {"(": 1, ")": -1}.get(text[k], 0)
+        if depth == 0:
+            return text[j : k + 1]
+        k += 1
+
+
+def test_a_placed_power_symbol_keeps_its_reference_hidden(tmp_path: Path) -> None:
+    """Field auto-placement used to force every moved field visible: each #PWRnn showed."""
+    sch = tmp_path / "power.kicad_sch"
+    sch.write_bytes(_POWER_SCH.encode("utf-8"))
+    result = _commands().batch_add_components(
+        {
+            "schematicPath": str(sch),
+            "components": [{"symbol": "power:GND", "position": {"x": 50.8, "y": 50.8}}],
+        }
+    )
+    assert result["success"] is True, result
+    text = sch.read_text(encoding="utf-8")
+    ref = _property_block(text, "#PWR01", "Reference")
+    assert "hide" in ref, ref
+    value = _property_block(text, "#PWR01", "Value")
+    assert "hide" not in value, value

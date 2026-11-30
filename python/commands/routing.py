@@ -2817,12 +2817,35 @@ class RoutingCommands:
                         return True
             return False
 
+        # Rule areas that forbid vias (antenna or module keep-outs): a stitching via
+        # inside one is a DRC error ("items not allowed").
+        via_keepouts = []
+        for z in self.board.Zones():
+            try:
+                # pcbnew returns real booleans; anything else (a test double) is not a keep-out
+                if z.GetIsRuleArea() is True and z.GetDoNotAllowVias() is True:
+                    via_keepouts.append(z.Outline())
+            except Exception:
+                continue
+
+        def in_via_keepout(x_nm: int, y_nm: int) -> bool:
+            pt = pcbnew.VECTOR2I(x_nm, y_nm)
+            for outline in via_keepouts:
+                try:
+                    if outline.Collide(pt, via_radius_nm) is True:
+                        return True
+                except Exception:
+                    continue
+            return False
+
         # --- Collision check closure (all-layer) ---
         placed_via_centres: List[tuple] = []  # nm coords of vias placed this call
 
         def can_place(x_nm: int, y_nm: int) -> bool:
             # Boundary
             if not (x_min <= x_nm <= x_max and y_min <= y_nm <= y_max):
+                return False
+            if via_keepouts and in_via_keepout(x_nm, y_nm):
                 return False
             # The bbox test alone lets a via into a rounded corner: keep the via's
             # copper edgeMargin away from the real outline as well.
@@ -2922,6 +2945,12 @@ class RoutingCommands:
                 via.SetDrill(via_drill_nm)
                 via.SetLayerPair(f_cu, b_cu)
                 via.SetNet(gnd_net)
+                # A stitching via touches no track, only zones. KiCad's connectivity
+                # gives such a via the net of the copper it sits in unless it is a
+                # "free" via: placed into an existing fill of an inner power plane
+                # (4-layer board), it became a +12V / +3V3 via on the next save.
+                if hasattr(via, "SetIsFree"):
+                    via.SetIsFree(True)
                 self.board.Add(via)
 
         return {
