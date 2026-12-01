@@ -190,6 +190,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **IPC component, zone and selection lists return bare UUIDs (#599).**
+  Over IPC, `get_component_list` returned each footprint's `id` as protobuf
+  text (`value: "<uuid>"\n`), since `str()` of a KIID message prints the
+  message, so an agent could not match or pass the id on. The zone list and
+  the selection list did the same. All three now return `id.value`, as tracks
+  and vias have since #515.
+
 - **`save_board` over IPC no longer lets the stale SWIG copy overwrite the
   saved file (#598).** After a plain (not Save As) IPC save, `save_board`
   recorded the new file's signature without reloading the server's own SWIG
