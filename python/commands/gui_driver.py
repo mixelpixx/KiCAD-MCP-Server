@@ -31,6 +31,7 @@ import logging
 import os
 import shutil
 import socket
+import stat
 import sys
 import time
 from pathlib import Path
@@ -173,28 +174,129 @@ def ensure_helper_installed(
     return {"installed": installed, "current": current}
 
 
-# Seed list of destructive menu labels (docs/gui_destructive_seed.txt,
-# regex-derived from the live pcbnew 215-item enumeration; embedded here so the
-# installed wheel doesn't depend on docs/). Matching is on NORMALIZED labels —
-# see _normalize_label — so "Update PCB from Schematic…" and
+def _rmtree_onerror(func, path, exc_info) -> None:
+    """``shutil.rmtree`` error hook: clear a read-only bit and retry once.
+
+    On Windows ``rmtree`` stops at the first read-only file, leaving a
+    half-removed plugin KiCad would still try to load. ``copy2`` keeps file
+    modes, so a read-only source checkout deploys read-only files. Anything
+    else (including rmtree refusing a link or junction) is re-raised.
+    """
+    exc = exc_info[1]
+    if func in (os.unlink, os.remove, os.rmdir) and isinstance(exc, PermissionError):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+        return
+    raise exc
+
+
+def remove_helper_installed(
+    plugin_dirs: Optional[List[Path]] = None,
+) -> Dict[str, Any]:
+    """Remove the deployed helper from every KiCad version's plugin tree.
+
+    Deletes ONLY the exact dir :func:`ensure_helper_installed` writes:
+    ``<plugins-dir>/<HELPER_IDENTIFIER>/`` carrying the ``HELPER_VERSION``
+    marker file. KiCad's plugin manager installs the same package into the
+    same dir without that marker; such a dir is reported under ``skipped``
+    and left alone, so a plugin-manager install is never deleted underneath
+    it. A file (or link) wearing the identifier name is reported in
+    ``failed``, not deleted: it is not ours to remove.
+
+    Returns ``{"removed": [...], "not_present": [...], "skipped":
+    [{"path": ..., "reason": ...}], "failed": [...]}``. A dir that cannot be
+    removed is reported in ``failed`` and never raises — removal must not
+    break the graceful path the way install doesn't.
+    """
+    if plugin_dirs is None:
+        plugin_dirs = kicad_plugin_dirs()
+    removed: List[str] = []
+    not_present: List[str] = []
+    skipped: List[Dict[str, str]] = []
+    failed: List[str] = []
+    if not HELPER_IDENTIFIER:
+        # An empty identifier would resolve to the plugins dir itself.
+        return {
+            "removed": removed,
+            "not_present": not_present,
+            "skipped": skipped,
+            "failed": [str(p) for p in plugin_dirs],
+        }
+    for plugins_dir in plugin_dirs:
+        target = plugins_dir / HELPER_IDENTIFIER
+        if not target.exists() and not target.is_symlink():
+            not_present.append(str(target))
+            continue
+        if target.is_symlink() or not target.is_dir():
+            logger.warning("gui-driver helper removal skipped %s: not a directory", target)
+            failed.append(str(target))
+            continue
+        if not (target / HELPER_VERSION_MARKER).is_file():
+            skipped.append(
+                {
+                    "path": str(target),
+                    "reason": (
+                        f"no {HELPER_VERSION_MARKER} marker: not deployed by "
+                        "install_gui_driver (likely installed through KiCad's plugin "
+                        "manager; remove it there)"
+                    ),
+                }
+            )
+            continue
+        try:
+            shutil.rmtree(target, onerror=_rmtree_onerror)
+        except OSError as exc:
+            logger.warning("gui-driver helper removal from %s failed: %s", target, exc)
+            failed.append(str(target))
+            continue
+        removed.append(str(target))
+    return {"removed": removed, "not_present": not_present, "skipped": skipped, "failed": failed}
+
+
+# Seed list of destructive menu labels — single source is
+# python/resources/gui_destructive_seed.txt (regex-derived from the live pcbnew
+# 215-item enumeration), kept next to the code so it ships with it and loaded
+# at runtime so the list can't drift from the file. Matching is on NORMALIZED
+# labels — see _normalize_label — so "Update PCB from Schematic…" and
 # "Update PCB from Schematic..." both hit.
-DESTRUCTIVE_SEED_LABELS = [
-    "Append Board...",
-    "Cleanup Graphics...",
-    "Cleanup Tracks & Vias...",
-    "Clear Recent Files",
-    "Delete",
-    "Import Non-KiCad Board File…",
-    "Interactive Delete Tool",
-    "New...",
-    "Remove Unused Pads...",
-    "Rescue",
-    "Reset Drill Origin",
-    "Reset Grid Origin",
-    "Revert",
-    "Update PCB from Schematic…",
-    "Update Schematic from PCB...",
-]
+_DESTRUCTIVE_SEED_FILE = (
+    Path(__file__).resolve().parents[1] / "resources" / "gui_destructive_seed.txt"
+)
+
+
+def _load_destructive_seed_labels(path: Path = _DESTRUCTIVE_SEED_FILE) -> List[str]:
+    """Read the destructive-label seed list from its single source file.
+
+    ``utf-8-sig`` so a BOM written by a Windows editor does not stick to the
+    first label and silently stop it matching.
+    """
+    text = path.read_text(encoding="utf-8-sig")
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _load_destructive_seed(
+    path: Path = _DESTRUCTIVE_SEED_FILE,
+) -> Tuple[List[str], Optional[str]]:
+    """Load the seed list at import without ever raising.
+
+    A missing or unreadable file must not take the Python worker (and every
+    tool with it) down at startup. It is still loud: the error is logged and
+    returned, and ``kicad_gui_tree`` carries it as a warning, because an empty
+    list silently drops the only warning the model gets before clicking
+    "Revert" or "Update PCB from Schematic".
+    """
+    try:
+        return _load_destructive_seed_labels(path), None
+    except (OSError, UnicodeDecodeError) as exc:
+        message = (
+            f"destructive flagging is unavailable: the seed list {path} could not be "
+            f"read ({exc}); no menu item is marked destructive"
+        )
+        logger.error("gui-driver: %s", message)
+        return [], message
+
+
+DESTRUCTIVE_SEED_LABELS, DESTRUCTIVE_SEED_ERROR = _load_destructive_seed()
 
 # Preferred matching path: resolved KiCad TOOL_ACTION names (survive label
 # renames). wx menu items expose no public action mapping today, so the helper
@@ -400,19 +502,63 @@ class GuiDriverCommands:
             ),
         }
 
+    def uninstall_gui_driver(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Remove the deployed in-KiCad helper from the user's KiCad plugin tree.
+
+        The mirror of install_gui_driver: deletes
+        ``<kicad-data>/<ver>/3rdparty/plugins/<HELPER_IDENTIFIER>/`` for every
+        KiCad version found where install_gui_driver deployed it, and leaves
+        other plugins alone; a copy installed through KiCad's plugin manager
+        is reported under ``skipped``. A helper already
+        loaded in a running KiCad keeps running until KiCad restarts (or
+        Tools > External Plugins > Refresh Plugins) — removal takes effect on
+        the next start. The per-session token file is left in place: it is
+        rewritten whenever the helper next starts, and is inert without it.
+        """
+        try:
+            removed = remove_helper_installed()
+        except Exception as exc:  # noqa: BLE001 — surface as a failed envelope, never raise
+            return {"success": False, "error": f"gui-driver helper uninstall failed: {exc}"}
+        if removed["failed"]:
+            return {
+                "success": False,
+                "error": (
+                    "gui-driver helper uninstall failed for: " + ", ".join(removed["failed"])
+                ),
+                "removed": removed["removed"],
+                "not_present": removed["not_present"],
+                "skipped": removed["skipped"],
+                "failed": removed["failed"],
+            }
+        return {
+            "success": True,
+            "removed": removed["removed"],
+            "not_present": removed["not_present"],
+            "skipped": removed["skipped"],
+            "failed": removed["failed"],
+            "next": (
+                "Restart KiCad (or Tools > External Plugins > Refresh Plugins): a helper "
+                "already loaded in a running KiCad keeps running until then."
+            ),
+        }
+
     # -- generic tools -------------------------------------------------------
 
     def kicad_gui_tree(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Enumerate the live GUI: menus/submenus (name+id) + AUI toolbars (id+tooltip).
 
         Destructive items carry `destructive: true` and a leading `⚠ ` — an
-        ADVISORY marker only; nothing is gated.
+        ADVISORY marker only; nothing is gated. If the seed list could not be
+        loaded, the reply carries a ``warning`` that flagging is unavailable.
         """
         out = self._call({"cmd": "tree", "frame": params.get("frame")})
         if not out["success"]:
             return out
         tree = flag_destructive_tree(out["result"])
-        return {"success": True, "tree": tree}
+        result: Dict[str, Any] = {"success": True, "tree": tree}
+        if DESTRUCTIVE_SEED_ERROR:
+            result["warning"] = DESTRUCTIVE_SEED_ERROR
+        return result
 
     def kicad_gui_click(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Activate a menu item or toolbar tool by name (or explicit id).
