@@ -2000,12 +2000,7 @@ class KiCADInterface(SchematicHandlersMixin):
         dirty is intentionally tri-state: True/False when the MCP has evidence,
         None when no reliable disk signature exists.
         """
-        if (
-            board_path
-            and getattr(self, "session_backend", None) == "ipc"
-            and self._normalize_board_path(board_path)
-            == self._normalize_board_path(getattr(self, "session_board_path", None))
-        ):
+        if self._ipc_owns_live_board(board_path):
             return {
                 "dirty": None,
                 "dirtyReason": "Dirty state is unavailable for the live IPC-owned board",

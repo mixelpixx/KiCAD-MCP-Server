@@ -175,6 +175,9 @@ until it is reopened:
 - `get_backend_state` reports the pin as `sessionBackend` /
   `sessionBoardPath`, and its `backend` field reflects the session pin (not
   just connectivity) whenever a project is loaded.
+- `get_backend_state` and `is_dirty` report `dirty: null` while IPC owns the
+  live board, whether or not the session is pinned (#606): only KiCad knows
+  whether it holds unsaved edits.
 
 The runtime-reconnect workflow above still applies when **no project is
 loaded** — connectivity upgrades are only restricted once a board is open.

@@ -190,6 +190,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`dirty` is `null`, not `false`, for a live board that was never opened
+  with `open_project` (#606).** With the board open in KiCad and IPC
+  connected but no `open_project` call, the session is not pinned, so
+  `get_backend_state` and `is_dirty` skipped the "live IPC-owned board" case
+  and reported `dirty: false` ("No board is loaded") while KiCad held unsaved
+  edits made over IPC. An agent could read that as safe to close or reload.
+  The dirty check now uses the same "IPC owns the live board" test as the
+  board-command guard, so that state reports `dirty: null` with the existing
+  reason, as a pinned session does.
+
 - **Board commands with no IPC route no longer report success on a board
   KiCad does not show (#606).** While IPC owned the live board, a board
   command with no entry in `IPC_CAPABLE_COMMANDS` ran its SWIG handler on the
