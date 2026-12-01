@@ -9,7 +9,7 @@ losing the SWIG edits.
 
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -674,6 +674,90 @@ class TestNewBoardLifecycleRouting:
         assert iface.session_backend == "swig"
         assert iface.board is reloaded_board
         iface.component_commands.batch_move_components.assert_called_once()
+
+
+class _FileContentBoard(_FakeBoard):
+    """A SWIG board stand-in that holds the file contents it was loaded from."""
+
+    def __init__(self, filename):
+        super().__init__(filename)
+        self.content = Path(filename).read_text()
+
+
+@pytest.mark.unit
+class TestIpcSaveBoardRefreshesSwigCopy:
+    """#598: a plain IPC save_board must not bless the stale SWIG copy."""
+
+    SAVED_BY_GUI = "(kicad_pcb (moved R1))"
+
+    def _ipc_session(self, tmp_path, monkeypatch):
+        board_path = tmp_path / "proj" / "proj.kicad_pcb"
+        iface, backend, _, _, _ = _loaded_iface(
+            tmp_path, gui_board_path=board_path, monkeypatch=monkeypatch
+        )
+        assert iface.session_backend == "ipc"
+        iface.command_routes["save_board"] = iface._handle_save_board
+        iface._record_board_signature = KiCADInterface._record_board_signature.__get__(
+            iface, KiCADInterface
+        )
+        iface._auto_save_backup_keep = 5
+        iface.board = _FileContentBoard(board_path)
+        iface._record_board_signature()
+        iface._safe_load_board = lambda path: _FileContentBoard(path)
+
+        def gui_save(path=None, overwrite=False):
+            board_path.write_text(self.SAVED_BY_GUI)
+            return {"success": True, "message": "saved via ipc"}
+
+        backend.save_project = gui_save
+        return iface, board_path
+
+    def test_auto_save_after_ipc_save_board_keeps_the_saved_file(self, tmp_path, monkeypatch):
+        iface, board_path = self._ipc_session(tmp_path, monkeypatch)
+        stale_board = iface.board
+
+        result = iface.handle_command("save_board", {})
+        assert result["success"] is True
+        assert result["_backend"] == "ipc"
+
+        # The next SWIG-path mutation auto-saves the SWIG copy over the file.
+        with patch("kicad_interface.pcbnew") as mock_pcb:
+            mock_pcb.SaveBoard.side_effect = lambda path, board: Path(path).write_text(
+                board.content
+            )
+            iface._auto_save_board()
+
+        assert board_path.read_text() == self.SAVED_BY_GUI
+        assert iface.board is not stale_board
+
+    def test_plain_ipc_save_clears_a_swig_copy_it_cannot_reload(self, tmp_path, monkeypatch):
+        iface, _ = self._ipc_session(tmp_path, monkeypatch)
+        iface._safe_load_board = lambda path: None
+
+        result = iface.handle_command("save_board", {})
+
+        assert result["success"] is True
+        assert result["_backend"] == "ipc"
+        assert iface.board is None
+        assert iface._board_disk_signature is None
+        assert any("stale SWIG fallback was cleared" in w for w in result["warnings"])
+
+    def test_swig_save_board_does_not_reload_the_board(self, tmp_path, monkeypatch):
+        iface, _, holder, board_path, _ = _loaded_iface(
+            tmp_path, gui_board_path=None, monkeypatch=monkeypatch
+        )
+        assert iface.session_backend == "swig"
+        iface.command_routes["save_board"] = iface._handle_save_board
+        swig_board = _FakeBoard(board_path)
+        iface.board = swig_board
+        iface._safe_load_board = MagicMock(side_effect=AssertionError("no reload after SWIG save"))
+
+        result = iface.handle_command("save_board", {})
+
+        assert result["success"] is True
+        assert result["_backend"] == "swig"
+        assert holder.get("swig_saves") == 1
+        assert iface.board is swig_board
 
 
 @pytest.mark.unit
