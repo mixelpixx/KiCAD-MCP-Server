@@ -878,6 +878,75 @@ class IPCBoardAPI(BoardAPI):
             logger.error(f"Failed to list components: {e}")
             return []
 
+    def get_component_pads(self, reference: str) -> Optional[Dict[str, Any]]:
+        """Pads of one footprint on the live board, with its position and layer (#597).
+
+        Pad fields match the SWIG get_component_pads reply. Returns None when
+        no footprint has ``reference``.
+        """
+        from kipy.proto.board.board_types_pb2 import PadStackShape, PadType
+        from kipy.util.units import to_mm
+
+        board = self._get_board()
+        footprint = None
+        for fp in board.get_footprints():
+            if fp.reference_field and fp.reference_field.text.value == reference:
+                footprint = fp
+                break
+        if footprint is None:
+            return None
+
+        shapes = {
+            PadStackShape.PSS_CIRCLE: "circle",
+            PadStackShape.PSS_RECTANGLE: "rect",
+            PadStackShape.PSS_OVAL: "oval",
+            PadStackShape.PSS_TRAPEZOID: "trapezoid",
+            PadStackShape.PSS_ROUNDRECT: "roundrect",
+            PadStackShape.PSS_CHAMFEREDRECT: "chamfered_rect",
+            PadStackShape.PSS_CUSTOM: "custom",
+        }
+        types = {
+            PadType.PT_PTH: "through_hole",
+            PadType.PT_SMD: "smd",
+            PadType.PT_EDGE_CONNECTOR: "connector",
+            PadType.PT_NPTH: "npth",
+        }
+        pads = []
+        for pad in footprint.definition.pads:
+            copper = pad.padstack.copper_layers
+            first = copper[0] if copper else None
+            drill = pad.padstack.drill.diameter.x
+            net = pad.net.proto
+            pads.append(
+                {
+                    "name": pad.number,
+                    "number": pad.number,
+                    "position": {
+                        "x": to_mm(pad.position.x),
+                        "y": to_mm(pad.position.y),
+                        "unit": "mm",
+                    },
+                    "net": net.name,
+                    # KiCad 10 deprecates net codes in the API; None when not sent.
+                    "netCode": net.code.value if net.HasField("code") else None,
+                    "shape": shapes.get(first.shape, "unknown") if first else "unknown",
+                    "type": types.get(pad.pad_type, "unknown"),
+                    "size": (
+                        {"x": to_mm(first.size.x), "y": to_mm(first.size.y), "unit": "mm"}
+                        if first
+                        else None
+                    ),
+                    "drillSize": to_mm(drill) if drill > 0 else None,
+                }
+            )
+
+        position = footprint.position
+        return {
+            "componentPosition": {"x": to_mm(position.x), "y": to_mm(position.y), "unit": "mm"},
+            "layer": ipc_layer_name(footprint.layer),
+            "pads": pads,
+        }
+
     def place_component(
         self,
         reference: str,

@@ -22,6 +22,7 @@ from utils.kicad_dru import (
     resolve_dru_path,
     rule_name_for_layer,
 )
+from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
 
@@ -776,6 +777,7 @@ class DesignRuleCommands:
                     text=True,
                     timeout=timeout_sec,
                     stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
                 )
 
                 if result.returncode != 0:
@@ -861,6 +863,7 @@ class DesignRuleCommands:
                         capture_output=True,
                         timeout=timeout_sec,
                         stdin=subprocess.DEVNULL,
+                        creationflags=windows_no_console_flags(),
                     )
 
                 # Return summary only (not full violations list)
@@ -922,6 +925,7 @@ class DesignRuleCommands:
                     text=True,
                     timeout=30,
                     stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
                 )
                 cls._refill_support[kicad_cli] = "--refill-zones" in (h.stdout or "") + (
                     h.stderr or ""
@@ -948,12 +952,17 @@ class DesignRuleCommands:
         It is only passed when this kicad-cli supports it (KiCad 10+).
         ``schematicParity`` (default False) adds the schematic-vs-board check; it needs the
         project's schematic next to the board.
+        ``includeWarnings`` (default True, from the JSON-RPC schema): False passes
+        ``--severity-error`` so only errors are reported; kicad-cli reports errors
+        and warnings by default.
         """
         flags = []
         if params.get("refillZones", True) and refill_supported:
             flags.append("--refill-zones")
         if params.get("schematicParity", False):
             flags.append("--schematic-parity")
+        if params.get("includeWarnings", True) is False:
+            flags.append("--severity-error")
         return flags
 
     @classmethod

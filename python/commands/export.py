@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
+from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
 
@@ -52,7 +53,11 @@ class ExportCommands:
             output_dir = params.get("outputDir")
             layers = params.get("layers", [])
             use_protel_extensions = params.get("useProtelExtensions", False)
-            generate_drill_files = params.get("generateDrillFiles", True)
+            # "generateDrillFiles" is the Node tool's name, "includeDrillFiles"
+            # the JSON-RPC schema's.
+            generate_drill_files = params.get(
+                "generateDrillFiles", params.get("includeDrillFiles", True)
+            )
             generate_map_file = params.get("generateMapFile", False)
             use_aux_origin = params.get("useAuxOrigin", False)
 
@@ -138,6 +143,7 @@ class ExportCommands:
                             text=True,
                             timeout=60,
                             stdin=subprocess.DEVNULL,
+                            creationflags=windows_no_console_flags(),
                         )
                         if result.returncode == 0:
                             # Get list of generated drill files
@@ -189,7 +195,15 @@ class ExportCommands:
 
             output_path = params.get("outputPath")
             layers = params.get("layers", [])
-            black_and_white = params.get("blackAndWhite", False)
+            # "blackAndWhite" is the Node tool's name; the JSON-RPC schema
+            # declares "colorMode" ("color" / "black_white") instead.
+            color_mode = params.get("colorMode", "color")
+            if color_mode not in ("color", "black_white"):
+                return {
+                    "success": False,
+                    "message": f"colorMode must be 'color' or 'black_white', got {color_mode!r}",
+                }
+            black_and_white = params.get("blackAndWhite", color_mode == "black_white")
             frame_reference = params.get("frameReference", True)
             page_size = params.get("pageSize", "A4")
 
@@ -495,6 +509,7 @@ class ExportCommands:
                 text=True,
                 timeout=300,  # 5 minute timeout for 3D export
                 stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
             )
 
             if result.returncode != 0:
