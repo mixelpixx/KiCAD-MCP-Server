@@ -1034,6 +1034,24 @@ class KiCADInterface(SchematicHandlersMixin):
         """Whether the session pin permits routing board commands over IPC."""
         return getattr(self, "session_backend", None) != "swig"
 
+    def _ipc_owns_live_board(self, board_path: Optional[str] = None) -> bool:
+        """Whether the board open in KiCad is the one this session edits over IPC (#606).
+
+        True when the session is pinned to IPC, or when IPC is connected and KiCad
+        has ``board_path`` open (default: the loaded board, else any board).
+        """
+        session = getattr(self, "session_backend", None)
+        pinned_path = getattr(self, "session_board_path", None)
+        if session == "ipc":
+            path = board_path or pinned_path
+            return bool(path) and self._normalize_board_path(path) == self._normalize_board_path(
+                pinned_path
+            )
+        if session == "swig" or not (getattr(self, "use_ipc", False) and self._ipc_session_alive()):
+            return False
+        path = board_path or self._current_board_path()
+        return self._ipc_board_path_matches(path) if path else self._ipc_has_open_board()
+
     def _ipc_session_alive(self) -> bool:
         backend = getattr(self, "ipc_backend", None)
         return bool(backend and backend.is_connected())
@@ -1171,6 +1189,10 @@ class KiCADInterface(SchematicHandlersMixin):
             if refusal:
                 return refusal
 
+            live_board_access = self._live_board_access(command, params)
+            if live_board_access == "edit":
+                return self._live_board_refusal(command)
+
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
                 # An IPC-pinned session whose connection died (GUI closed)
@@ -1295,6 +1317,8 @@ class KiCADInterface(SchematicHandlersMixin):
                     # an IPC read was redirected to SWIG for this command.
                     if swig_fallback_note:
                         result["_backend_note"] = swig_fallback_note
+                    if live_board_access == "read" and result.get("success"):
+                        result["_backend_note"] = self._LIVE_BOARD_READ_NOTE
                     # run_drc runs kicad-cli on the board file. In a realtime
                     # session the live board can differ from that file, and a
                     # clean report said nothing about it (#553).
@@ -1485,6 +1509,146 @@ class KiCADInterface(SchematicHandlersMixin):
         "connect_to_net",
         "set_footprint_type",
     }
+
+    # Board edits with no IPC route: they change the server's SWIG copy of the
+    # board, or the board file underneath KiCad. Refused while IPC owns the live
+    # board (#606).
+    _BOARD_EDITS_WITHOUT_IPC = {
+        "add_gnd_stitching_vias",
+        "add_layer",
+        "align_components",
+        "assign_net_to_class",
+        "autoroute",
+        "batch_move_components",
+        "clear_board_outline",
+        "copy_routing_pattern",
+        "create_netclass",
+        "delete_graphic",
+        "duplicate_component",
+        "edit_component",
+        "group_components",
+        "hierarchical_place",
+        "import_ses",
+        "import_svg_logo",
+        "move_footprint_text",
+        "place_component_array",
+        "replace_board_outline",
+        "route_differential_pair",
+        "set_active_layer",
+        "set_board_origin",
+        "set_design_rules",
+        "set_net_color",
+        "set_stackup_layer",
+        "suggest_placement",
+        "sync_schematic_to_board",
+        "update_graphic",
+    }
+
+    # Whether a call edits, read with each handler's own defaults. A call that
+    # does not is a preview and is answered as a read.
+    _BOARD_WRITE_CONDITIONS = {
+        "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
+        "suggest_placement": lambda p: bool(p.get("apply", False)),
+        "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
+    }
+
+    # The IPC-capable way to do what a refused edit does, named in the refusal.
+    _IPC_ALTERNATIVES = {
+        "batch_move_components": "move_component for each component",
+        "place_component_array": "place_component for each position",
+        "route_differential_pair": "route_trace for each trace of the pair",
+    }
+
+    # Board reads with no IPC route: they answer from the server's SWIG copy or
+    # the board file. While IPC owns the live board the reply says so (#606).
+    _BOARD_READS_WITHOUT_IPC = {
+        "audit_via_nets",
+        "check_clearance",
+        "check_courtyard_overlaps",
+        "check_placement_clearance",
+        "estimate_airwire_lengths",
+        "export_3d",
+        "export_3d_cli",
+        "export_bom",
+        "export_drill",
+        "export_dsn",
+        "export_gencad",
+        "export_gerber",
+        "export_gerber_single",
+        "export_gerbers",
+        "export_ipc2581",
+        "export_ipcd356",
+        "export_odb",
+        "export_pcb_dxf",
+        "export_pcb_pdf",
+        "export_pcb_svg",
+        "export_pdf",
+        "export_pos",
+        "export_svg",
+        "find_component",
+        "get_board_2d_view",
+        "get_board_extents",
+        "get_board_origin",
+        "get_component_geometry",
+        "get_design_rules",
+        "get_drc_violations",
+        "get_net_pads",
+        "get_pad_position",
+        "get_pads",
+        "get_ratsnest",
+        "get_stackup",
+        "list_graphics",
+        "query_zones",
+        "run_drc",
+        "summarize_net_copper",
+        "summarize_vias",
+    }
+
+    # Parameters naming the board file a command works on, in lookup order.
+    _BOARD_TARGET_PARAMS = ("boardPath", "pcbPath")
+
+    _LIVE_BOARD_READ_NOTE = (
+        "answered from the board file as this server last loaded or saved it, not the "
+        "board open in the KiCad editor: changes made in KiCad or over IPC since then "
+        "are not included. Run save_board first to include them."
+    )
+
+    def _live_board_access(self, command: str, params: Dict[str, Any]) -> Optional[str]:
+        """Return "edit" or "read" when a command with no IPC route reaches the board IPC owns."""
+        if command in self._BOARD_EDITS_WITHOUT_IPC:
+            condition = self._BOARD_WRITE_CONDITIONS.get(command)
+            access = "edit" if condition is None or condition(params) else "read"
+        elif command in self._BOARD_READS_WITHOUT_IPC:
+            access = "read"
+        else:
+            return None
+        target = next((params[k] for k in self._BOARD_TARGET_PARAMS if params.get(k)), None)
+        if self._ipc_owns_live_board(target) and self._ipc_session_alive():
+            return access
+        return None
+
+    def _live_board_refusal(self, command: str) -> Dict[str, Any]:
+        """Reply for a board edit that has no IPC route while IPC owns the live board."""
+        alternative = self._IPC_ALTERNATIVES.get(command)
+        remedy = (
+            f"Use {alternative} instead; it edits the board in KiCad."
+            if alternative
+            else "To edit the file instead, save the board (save_board), close it in "
+            "KiCad, then call open_project."
+        )
+        return {
+            "success": False,
+            "message": (
+                f"Refusing {command}: the board is open in KiCad and edited over IPC, "
+                f"and {command} has no IPC route"
+            ),
+            "errorDetails": (
+                "It would change only the server's copy of the board, or the board file "
+                "underneath KiCad: the editor would not show it, and KiCad's next save "
+                "would overwrite it. " + remedy
+            ),
+            "boardOpenInKicad": True,
+        }
 
     # Commands that write a .kicad_sch file. They are refused while the target
     # project's schematic is open in KiCad (_refuse_if_schematic_open). Those in

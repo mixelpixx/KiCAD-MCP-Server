@@ -663,6 +663,9 @@ and KiCad's next save would overwrite the swaps and deletions; a `dryRun`
 preview is still allowed there. The reply lists `footprints_replaced`,
 `footprints_deleted` and `footprints_renamed`; a footprint that could not be
 deleted (locked, or bound to a schematic symbol) is reported in `warnings`.
+While IPC owns the live board, a sync without `dryRun` is refused as a whole:
+it has no IPC route (see Board Commands Without an IPC Route in
+`IPC_BACKEND_STATUS.md`).
 
 ### backannotate_footprints
 

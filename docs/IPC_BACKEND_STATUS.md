@@ -179,6 +179,28 @@ until it is reopened:
 The runtime-reconnect workflow above still applies when **no project is
 loaded** — connectivity upgrades are only restricted once a board is open.
 
+### Board Commands Without an IPC Route (issue #606)
+
+Only the commands in `IPC_CAPABLE_COMMANDS` edit the board open in KiCad. The
+others work on the server's own copy of the board or on the board file. While
+IPC owns the live board (the session is pinned to IPC, or IPC is connected and
+KiCad has the board open without an `open_project`):
+
+- a board **edit** with no IPC route is refused before it runs, so neither the
+  server's copy nor the file changes. The reply names the IPC-capable tool
+  that does the same job where there is one (`move_component` for
+  `batch_move_components`, `place_component` for `place_component_array`,
+  `route_trace` for `route_differential_pair`); otherwise, to work on the
+  file, save the board, close it in KiCad and call `open_project`. A preview
+  (`dryRun`, or `suggest_placement` without `apply`) still runs, as a read.
+- a board **read** with no IPC route, exports included, still answers, and its
+  `_backend_note` says it reflects the board file, not the editor.
+
+`_BOARD_EDITS_WITHOUT_IPC` and `_BOARD_READS_WITHOUT_IPC` in
+`kicad_interface.py` list these commands. `tests/test_ipc_live_board_guard.py`
+fails when a command is in neither list nor in `IPC_CAPABLE_COMMANDS` and is
+not listed there as working off the board.
+
 ### Testing
 
 Run the test script to verify IPC functionality:

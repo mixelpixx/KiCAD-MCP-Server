@@ -190,6 +190,29 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Board commands with no IPC route no longer report success on a board
+  KiCad does not show (#606).** While IPC owned the live board, a board
+  command with no entry in `IPC_CAPABLE_COMMANDS` ran its SWIG handler on the
+  server's own copy of the board (or wrote the board file underneath KiCad)
+  and replied `success: true`, with nothing to say the editor never got the
+  change and KiCad's next save would overwrite it (#553 and #597 were two
+  such commands). IPC owns the live board when the session is pinned to IPC,
+  or when IPC is connected and KiCad has the board open without an
+  `open_project`. In that state such an **edit** is now refused before it
+  runs, so neither the server's copy nor the file changes and no auto-save
+  runs; the reply names the IPC-capable tool for the same job where there is
+  one (`move_component`, `place_component`, `route_trace`), and otherwise says
+  to save the board, close it in KiCad and call `open_project` to work on the
+  file. A preview (`dryRun`, or `suggest_placement` without `apply`) still
+  runs. Such a **read**, exports included, still answers, with a
+  `_backend_note` saying it reflects the board file, not the editor. Commands
+  that do not work on the board (schematic, libraries, parts catalogues,
+  project open/save/close, the GUI driver) are unaffected, and so is every
+  command when IPC is not connected or the session is pinned to SWIG. A test
+  fails when a new command is not classified. `sync_schematic_to_board`
+  without `dryRun` is now refused as a whole in that state, not only with
+  `replaceFootprints` or `deleteUnusedFootprints`.
+
 - **`save_board` over IPC no longer lets the stale SWIG copy overwrite the
   saved file (#598).** After a plain (not Save As) IPC save, `save_board`
   recorded the new file's signature without reloading the server's own SWIG
