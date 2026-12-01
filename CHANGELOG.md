@@ -6,6 +6,24 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Tools
 
+- **`set_schematic_paper`: sheet paper size.** New schematics were always A4
+  and no tool could change it, so a design that outgrew the sheet ran off the
+  page. Sets size (A5-A0, A-E, USLetter, USLegal, USLedger, any case) and
+  orientation on an existing sheet, rewriting only the root `(paper ...)`
+  token; an unknown size is an error that lists the valid ones and leaves the
+  file unchanged. `create_project` and `create_schematic` take the same
+  `paper` and `portrait` options, checked before any file is written. The
+  paper sizes now live in one table, so `check_schematic_legibility` frames
+  USLetter, USLegal and USLedger sheets at their own size instead of A4.
+
+- **`uninstall_gui_driver`: remove the deployed GUI-driver helper.** The
+  mirror of `install_gui_driver` — deletes
+  `<kicad-data>/<ver>/3rdparty/plugins/com_github_rossvonfange_kicad-gui-driver/`
+  for every KiCad version found where `install_gui_driver` deployed it, and
+  leaves other plugins alone (a copy installed through KiCad's plugin manager,
+  which has no `HELPER_VERSION` marker, is reported as skipped); a helper
+  already loaded in a running KiCad keeps running until restart (#412).
+
 - **`check_schematic_legibility`: what a reader trips over.** ERC and a
   netlist prove a sheet is connected; they say nothing about whether a person
   can read it. This boxes every symbol body, visible reference and value,
@@ -172,6 +190,69 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`save_board` over IPC no longer lets the stale SWIG copy overwrite the
+  saved file (#598).** After a plain (not Save As) IPC save, `save_board`
+  recorded the new file's signature without reloading the server's own SWIG
+  copy of the board, which still held the pre-IPC state. The overwrite guard
+  then passed, and the next SWIG-path mutation's auto-save wrote that stale
+  copy over the file KiCad had just saved, dropping the IPC edits. The SWIG
+  copy is now reloaded from the saved file before the signature is recorded,
+  as Save As already did; if it cannot be reloaded it is cleared and the
+  reply carries a warning. `save_project` and `ipc_save_board` did not reset
+  the signature after an IPC save and are unchanged.
+
+- **`route_pad_to_pad` and `get_component_pads` use the live KiCad board in
+  realtime mode (#597).** Neither was IPC-capable, so with IPC live they read
+  the server's own SWIG copy of the board: `get_component_pads` returned pad
+  positions from before a `move_component`, and `route_pad_to_pad` drew its
+  track from those positions on that copy only, where KiCad never showed it,
+  while replying `success: true`. Both now read the pads from the live board
+  over IPC, and `route_pad_to_pad` adds its tracks and via through the IPC
+  `route_trace` and `add_via` handlers, with the same parameters and reply
+  fields as before. A cross-layer route whose via or either track KiCad does
+  not add is now an error that names the missing part (the SWIG version
+  ignored the via result). Without a `width` the IPC route uses `route_trace`'s
+  IPC default of 0.25 mm, not the board's current track width. Over IPC a
+  pad's `netCode` is `null` when KiCad does not send one (KiCad 10 deprecates
+  net codes in its API). With no board open in KiCad, `get_component_pads`
+  answers from the board file, as `get_component_properties` does.
+
+- **Windows: no console window flashes when the server runs a console program**
+  (#577). The server is started by an MCP client with piped stdio, so neither
+  the Node process nor the Python worker owns a console, and Windows opened a
+  new, visible console window for every child process — most visibly
+  `kicad-cli` during `run_drc`, `run_erc` and the export tools. Python
+  subprocess calls now pass `CREATE_NO_WINDOW` through the new
+  `utils.subprocess_flags.windows_no_console_flags` helper (a no-op off
+  Windows, guarded by a source-scan test), and the Node `spawn`/`exec`/
+  `execSync` calls pass `windowsHide: true`.
+
+- **Destructive-label seed list is now read from its file, not duplicated in
+  code** (#412, item 7). `DESTRUCTIVE_SEED_LABELS` in `gui_driver.py`
+  duplicated `docs/gui_destructive_seed.txt` and the two could drift; the file
+  now lives at `python/resources/gui_destructive_seed.txt`, next to the code,
+  and the list is loaded from it at runtime, so the file is the single source.
+  A test fails if the runtime list and the file ever disagree. A missing or
+  unreadable file no longer stops the Python worker at startup: the error is
+  logged and `kicad_gui_tree` replies with a warning that destructive flagging
+  is unavailable. A UTF-8 BOM in the file is ignored.
+
+- **`export_gerber` reads the `includeDrillFiles` its JSON-RPC schema
+  declares** (#407). The handler read only `generateDrillFiles`, so a
+  JSON-RPC client could not turn the drill files off. `generateDrillFiles`
+  still wins when both are sent.
+
+- **macOS: KiCad is found when installed as `/Applications/KiCad.app`** (#543).
+  Every lookup hard-coded the DMG layout (`/Applications/KiCad/KiCad.app`),
+  so dragging the app straight into `/Applications` broke `kicad-cli`
+  discovery and hid the stock footprint and symbol libraries. A new
+  `macos_kicad_apps()` helper in `utils/kicad_roots.py` returns the installed
+  bundles — the one holding the running interpreter first, then the DMG
+  layout, `/Applications/KiCad.app` and the `~/Applications` variants — and
+  all the call sites use it. Table URIs pointing into a moved bundle are
+  re-rooted onto the installed one, so the global stock tables keep working
+  after the app moves.
+
 - **The test suite no longer runs against a KiCad you have open.** With KiCad
   running, the interface's runtime IPC switch connected to it and tests ran
   against the live session; two failed on macOS. `tests/conftest.py` now
@@ -297,10 +378,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   stored angle `0` (and crashed on a missing `text_height` reference).
   `set_schematic_property_position` and `batch_set_schematic_property_positions`
   now interpret `angle` as a sheet-absolute drawn angle (`0` = horizontal,
-  `90` = vertical) and convert it into the symbol's local frame, preserve the
-  existing stored angle when `angle` is omitted (removing the Zod `.default(0)`
-  override too), and return `stored_angle`, `drawn_angle`, `effective_justify`,
-  `stored_justify`, `symbol_rotation`, and `symbol_mirror`.
+  `90` = vertical), reject values that are not multiples of 90° (fields are
+  only drawn horizontal or vertical), convert valid angles into the symbol's
+  local frame, preserve the existing stored angle when `angle` is omitted
+  (removing the Zod `.default(0)` override too), and return the full JSON
+  object with `stored_angle`, `drawn_angle`, `effective_justify`,
+  `stored_justify`, `symbol_rotation`, and `symbol_mirror` instead of a
+  single-line message.
   `autoplace_schematic_fields` now converts its horizontal target (`0°`) per
   symbol rotation so 90°/270° parts store `90` and render horizontally.
 

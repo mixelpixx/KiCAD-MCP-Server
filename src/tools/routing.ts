@@ -605,7 +605,10 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .union([z.string(), z.number()])
         .describe("Pad number on the target component (e.g. '15' or 15)"),
       layer: z.string().optional().describe("PCB layer (default: F.Cu)"),
-      width: z.number().optional().describe("Trace width in mm (default: board default)"),
+      width: z
+        .number()
+        .optional()
+        .describe("Trace width in mm (default: board default; 0.25 over IPC)"),
       net: z.string().optional().describe("Net name override (default: auto-detected from pad)"),
     },
     async (args: any) => {
