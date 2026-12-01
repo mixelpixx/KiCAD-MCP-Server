@@ -190,6 +190,15 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`suggest_placement` rotates parts the way KiCad does (#607).** The
+  optimizer predicted pad and courtyard positions after a rotation with a
+  y-up formula, while KiCad's board Y points down and a positive orientation
+  turns a part counter-clockwise on screen. 180 degrees came out right, but
+  90 and 270 were swapped: a part the optimizer meant to turn toward its
+  partner could be applied facing away, and the overlap check after a
+  quarter turn used a mirrored courtyard centre. Rotation now uses the same
+  sense as KiCad's `RotatePoint`, and the test stub's pad positions match it.
+
 - **`save_board` over IPC no longer lets the stale SWIG copy overwrite the
   saved file (#598).** After a plain (not Save As) IPC save, `save_board`
   recorded the new file's signature without reloading the server's own SWIG
