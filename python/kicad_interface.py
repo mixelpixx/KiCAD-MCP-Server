@@ -343,7 +343,7 @@ Windows Troubleshooting:
         elif sys.platform == "darwin":
             help_message = """
 macOS Troubleshooting:
-1. Verify KiCAD is installed: /Applications/KiCad/KiCad.app
+1. Verify KiCAD is installed: /Applications/KiCad/KiCad.app or /Applications/KiCad.app
 2. Check PYTHONPATH points to KiCAD's Python packages
 3. Run: python3 -c "import pcbnew" to test
 """
@@ -402,6 +402,7 @@ try:
     from commands.backannotate_footprints import backannotate_footprints
     from commands.board import BoardCommands
     from commands.board.origin import BoardOriginCommands
+    from commands.board.outline import TEXT_STYLES
     from commands.component import ComponentCommands
     from commands.connection_schematic import ConnectionManager
     from commands.datasheet_manager import DatasheetManager
@@ -873,6 +874,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # Routing commands
         "route_trace": "_ipc_route_trace",
         "route_arc_trace": "_ipc_route_arc_trace",
+        "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
         "add_net": "_ipc_add_net",
         "modify_trace": "_ipc_modify_trace",
@@ -898,6 +900,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
         "get_component_properties": "_ipc_get_component_properties",
+        "get_component_pads": "_ipc_get_component_pads",
         "set_footprint_type": "_ipc_set_footprint_type",
         "add_component_3d_model": "_ipc_add_component_3d_model",
         # Save command
@@ -934,6 +937,7 @@ class KiCADInterface(SchematicHandlersMixin):
     FILE_ANSWERABLE_READS = {
         "get_board_info",
         "get_component_properties",
+        "get_component_pads",
     }
 
     def _warn_footprint_update_loss(
@@ -2385,33 +2389,37 @@ class KiCADInterface(SchematicHandlersMixin):
         # and the dispatcher is the single owner of the session-pinning decision.
         result = self.handle_command("save_project", save_params)
         if result.get("success"):
+            # An IPC save wrote the GUI's board, not the SWIG fallback. Reload the
+            # fallback from the saved file before its signature is recorded below,
+            # or the next auto-save writes the stale copy over that file (#598).
+            saved_path = board_path or self._authoritative_board_path()
+            if result.get("_backend") == "ipc" and saved_path:
+                try:
+                    reloaded = self._safe_load_board(saved_path)
+                except Exception as exc:  # noqa: BLE001 - preserve IPC save success
+                    logger.warning(
+                        "IPC save succeeded, but SWIG reload failed for %s: %s",
+                        saved_path,
+                        exc,
+                    )
+                    reloaded = None
+                if reloaded is not None:
+                    self.board = reloaded
+                    self._update_command_handlers()
+                else:
+                    # The GUI owns the successfully saved file. Do not retain the
+                    # old SWIG board under the session path: that would recreate
+                    # the cross-backend divergence this session pin is intended
+                    # to prevent.
+                    self._clear_swig_board_state()
+                    result.setdefault("warnings", []).append(
+                        "Board was saved through IPC, but the SWIG fallback "
+                        "could not reload the saved file; the stale SWIG fallback "
+                        "was cleared"
+                    )
             if board_path:
-                # Save As changes the board identity. Keep both the SWIG fallback
-                # and the session pin aligned with the GUI's newly saved board.
-                if result.get("_backend") == "ipc":
-                    try:
-                        reloaded = self._safe_load_board(board_path)
-                    except Exception as exc:  # noqa: BLE001 - preserve IPC save success
-                        logger.warning(
-                            "IPC Save As succeeded, but SWIG reload failed for %s: %s",
-                            board_path,
-                            exc,
-                        )
-                        reloaded = None
-                    if reloaded is not None:
-                        self.board = reloaded
-                        self._update_command_handlers()
-                    else:
-                        # The GUI owns the successfully saved destination. Do not
-                        # retain the old SWIG board under the new session path: that
-                        # would recreate the cross-backend divergence this session
-                        # pin is intended to prevent.
-                        self._clear_swig_board_state()
-                        result.setdefault("warnings", []).append(
-                            "Board was saved through IPC, but the SWIG fallback "
-                            "could not reload the new path; the stale SWIG fallback "
-                            "was cleared"
-                        )
+                # Save As changes the board identity. Keep the session pin aligned
+                # with the GUI's newly saved board.
                 if result.get("_backend") == "ipc":
                     # A successful IPC Save As is itself authoritative evidence
                     # that the GUI owns the destination.  Do not re-probe and
@@ -5894,6 +5902,129 @@ print("ok")
             logger.error(f"IPC add_via error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_route_pad_to_pad(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for route_pad_to_pad - routes between live pad positions (#597).
+
+        Same parameters and reply as the SWIG route_pad_to_pad; the tracks and
+        via go through the IPC route_trace and add_via handlers.
+        """
+        try:
+            from_ref = params.get("fromRef")
+            from_pad = str(params.get("fromPad", ""))
+            to_ref = params.get("toRef")
+            to_pad = str(params.get("toPad", ""))
+            layer = params.get("layer", "F.Cu")
+            width = params.get("width")
+            net = params.get("net")
+
+            if not from_ref or not from_pad or not to_ref or not to_pad:
+                return {
+                    "success": False,
+                    "message": "Missing parameters",
+                    "errorDetails": "fromRef, fromPad, toRef, toPad are all required",
+                }
+
+            components = {}
+            for ref in (from_ref, to_ref):
+                component = self.ipc_board_api.get_component_pads(ref)
+                if component is None:
+                    return {
+                        "success": False,
+                        "message": f"Component not found: {ref}",
+                        "errorDetails": f"'{ref}' does not exist on the board",
+                    }
+                components[ref] = component
+
+            def find_pad(ref: str, number: str) -> Optional[Dict[str, Any]]:
+                return next((p for p in components[ref]["pads"] if p["number"] == number), None)
+
+            start_pad = find_pad(from_ref, from_pad)
+            end_pad = find_pad(to_ref, to_pad)
+            if not start_pad:
+                return {
+                    "success": False,
+                    "message": f"Pad not found: {from_ref} pad {from_pad}",
+                    "errorDetails": f"Check pad number for {from_ref}",
+                }
+            if not end_pad:
+                return {
+                    "success": False,
+                    "message": f"Pad not found: {to_ref} pad {to_pad}",
+                    "errorDetails": f"Check pad number for {to_ref}",
+                }
+
+            sx, sy = start_pad["position"]["x"], start_pad["position"]["y"]
+            ex, ey = end_pad["position"]["x"], end_pad["position"]["y"]
+            if not net:
+                net = start_pad["net"] or end_pad["net"] or ""
+
+            # As in SWIG: the footprint's side decides the copper layer of its pads.
+            start_layer = components[from_ref]["layer"]
+            end_layer = components[to_ref]["layer"]
+            copper_layers = {"F.Cu", "B.Cu"}
+            needs_via = (
+                start_layer in copper_layers
+                and end_layer in copper_layers
+                and start_layer != end_layer
+            )
+
+            def trace(x1: float, y1: float, x2: float, y2: float, on: str) -> Dict[str, Any]:
+                request: Dict[str, Any] = {
+                    "start": {"x": x1, "y": y1, "unit": "mm"},
+                    "end": {"x": x2, "y": y2, "unit": "mm"},
+                    "layer": on,
+                    "net": net,
+                }
+                if width is not None:
+                    request["width"] = width
+                return self._ipc_route_trace(request)
+
+            if needs_via:
+                via_x, via_y = sx, (sy + ey) / 2
+                steps = {
+                    "track to via": trace(sx, sy, via_x, via_y, start_layer),
+                    "via": self._ipc_add_via(
+                        {
+                            "position": {"x": via_x, "y": via_y, "unit": "mm"},
+                            "net": net,
+                            "from_layer": start_layer,
+                            "to_layer": end_layer,
+                        }
+                    ),
+                    "track from via": trace(via_x, via_y, ex, ey, end_layer),
+                }
+                failed = [name for name, step in steps.items() if not step.get("success")]
+                route = f"{from_ref}.{from_pad} → via → {to_ref}.{to_pad}"
+                result: Dict[str, Any] = {
+                    "success": not failed,
+                    "message": (
+                        f"Routed {route} (net: {net}, via at {via_x:.2f},{via_y:.2f})"
+                        if not failed
+                        else f"Failed to route {route}"
+                    ),
+                    "via_added": bool(steps["via"].get("success")),
+                    "via_position": {"x": via_x, "y": via_y},
+                }
+                if failed:
+                    added = [name for name in steps if name not in failed]
+                    result["errorDetails"] = f"Not added: {', '.join(failed)}" + (
+                        f"; added: {', '.join(added)}" if added else ""
+                    )
+            else:
+                result = trace(sx, sy, ex, ey, layer if layer else start_layer)
+
+            if result.get("success"):
+                result["fromPad"] = {"ref": from_ref, "pad": from_pad, "x": sx, "y": sy}
+                result["toPad"] = {"ref": to_ref, "pad": to_pad, "x": ex, "y": ey}
+            return result
+        except Exception as e:
+            logger.error(f"IPC route_pad_to_pad error: {e}")
+            return {
+                "success": False,
+                "message": "Failed to route pad to pad",
+                "errorDetails": str(e),
+            }
+
     def _ipc_add_net(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for add_net"""
         # Note: Net creation via IPC is limited - nets are typically created
@@ -6037,9 +6168,22 @@ print("ok")
             layer = params.get("layer", "F.SilkS")
             size = params.get("size", 1.0)
             rotation = params.get("rotation", 0)
+            style = params.get("style") or "normal"
+            if style not in TEXT_STYLES:
+                return {
+                    "success": False,
+                    "message": f"style must be one of {', '.join(TEXT_STYLES)}, got {style!r}",
+                }
 
             success = self.ipc_board_api.add_text(
-                text=text, x=x, y=y, layer=layer, size=size, rotation=rotation
+                text=text,
+                x=x,
+                y=y,
+                layer=layer,
+                size=size,
+                rotation=rotation,
+                bold=style == "bold",
+                italic=style == "italic",
             )
 
             return {
@@ -6688,6 +6832,45 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC get_component_properties error: {e}")
             return {"success": False, "message": str(e), "_no_open_document": True}
+
+    def _ipc_get_component_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for get_component_pads - reads pads from the live KiCad board (#597)."""
+        reference = params.get("reference")
+        if not reference:
+            return {
+                "success": False,
+                "message": "Missing reference",
+                "errorDetails": "reference parameter is required",
+            }
+        try:
+            component = self.ipc_board_api.get_component_pads(reference)
+        except Exception as e:
+            logger.error(f"IPC get_component_pads error: {e}")
+            return {
+                "success": False,
+                "message": "Failed to get component pads",
+                "errorDetails": str(e),
+                "_no_open_document": not self._ipc_has_open_board(),
+            }
+        if component is None:
+            if not self._ipc_has_open_board():
+                return {
+                    "success": False,
+                    "message": "No board open in the live KiCad",
+                    "_no_open_document": True,
+                }
+            return {
+                "success": False,
+                "message": "Component not found",
+                "errorDetails": f"Could not find component: {reference}",
+            }
+        return {
+            "success": True,
+            "reference": reference,
+            "componentPosition": component["componentPosition"],
+            "padCount": len(component["pads"]),
+            "pads": component["pads"],
+        }
 
     def _ipc_set_footprint_type(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for set_footprint_type.

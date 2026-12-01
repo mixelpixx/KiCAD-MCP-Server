@@ -36,6 +36,7 @@ The following MCP commands have IPC handlers:
 | Command                    | IPC Handler                     | Status               |
 | -------------------------- | ------------------------------- | -------------------- |
 | `route_trace`              | `_ipc_route_trace`              | Implemented          |
+| `route_pad_to_pad`         | `_ipc_route_pad_to_pad`         | Implemented          |
 | `add_via`                  | `_ipc_add_via`                  | Implemented          |
 | `add_net`                  | `_ipc_add_net`                  | Implemented          |
 | `delete_trace`             | `_ipc_delete_trace`             | Falls back to SWIG   |
@@ -57,6 +58,7 @@ The following MCP commands have IPC handlers:
 | `delete_component`         | `_ipc_delete_component`         | Implemented          |
 | `get_component_list`       | `_ipc_get_component_list`       | Implemented          |
 | `get_component_properties` | `_ipc_get_component_properties` | Implemented          |
+| `get_component_pads`       | `_ipc_get_component_pads`       | Implemented          |
 | `save_project`             | `_ipc_save_project`             | Implemented          |
 
 ### Implemented Backend Features
