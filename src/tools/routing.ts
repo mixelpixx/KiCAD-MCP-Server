@@ -399,6 +399,12 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .number()
         .optional()
         .describe("Gap between a via's copper and the board edge in mm (default 0.5)."),
+      verifyWithDrc: z
+        .boolean()
+        .optional()
+        .describe(
+          "Check the placed vias with kicad-cli DRC (all rules, custom .kicad_dru ones included) and remove the ones it flags (default false).",
+        ),
       maxVias: z
         .number()
         .int()

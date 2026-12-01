@@ -1789,6 +1789,14 @@ ROUTING_TOOLS = [
                     ),
                     "default": 0.5,
                 },
+                "verifyWithDrc": {
+                    "type": "boolean",
+                    "description": (
+                        "Check the placed vias with kicad-cli DRC (all rules, custom "
+                        ".kicad_dru ones included) and remove the ones it flags. Default false."
+                    ),
+                    "default": False,
+                },
                 "maxVias": {
                     "type": "integer",
                     "description": (

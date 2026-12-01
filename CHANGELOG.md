@@ -4,7 +4,27 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### New Features
+
+- **`add_gnd_stitching_vias`: `verifyWithDrc`.** The placement check knows the
+  net-class clearance only, so custom `.kicad_dru` rules (a 0.6 mm
+  field-I/O separation, say) were broken by two vias on a real 4-layer board.
+  With `verifyWithDrc: true` the tool writes a copy of the board with its
+  `.kicad_pro` and `.kicad_dru` to a temporary folder, runs
+  `kicad-cli pcb drc --refill-zones` on it and takes back every placed via
+  that a clearance-type violation names; `summary.drc_rejected` lists them with the rule. On a
+  kicad-cli without `--refill-zones` (KiCad 8) violations against zone fills
+  are skipped and `summary.drc_note` says so. The DRC runs get 480 s together;
+  past that the vias stay and the note says to run `run_drc`. The tool now has
+  the long command timeout on the Node side. Default off.
+
 ### Bug Fixes
+
+- **`add_gnd_stitching_vias`: no via on top of an existing drill.** A GND via
+  is no copper obstacle for a GND stitching via, but its drill is: a new via
+  could land on an existing GND fan-out via, two drills 0 mm apart. New vias
+  now keep the board's hole-to-hole minimum from every existing hole, same-net
+  vias and through-hole pads included.
 
 - **`export_bom` leaves out footprints marked "Exclude from bill of
   materials".** Mounting holes, logos, test points and other footprints with
