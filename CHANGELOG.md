@@ -237,6 +237,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   logged and `kicad_gui_tree` replies with a warning that destructive flagging
   is unavailable. A UTF-8 BOM in the file is ignored.
 
+- **`export_gerber` reads the `includeDrillFiles` its JSON-RPC schema
+  declares** (#407). The handler read only `generateDrillFiles`, so a
+  JSON-RPC client could not turn the drill files off. `generateDrillFiles`
+  still wins when both are sent.
+
 - **macOS: KiCad is found when installed as `/Applications/KiCad.app`** (#543).
   Every lookup hard-coded the DMG layout (`/Applications/KiCad/KiCad.app`),
   so dragging the app straight into `/Applications` broke `kicad-cli`
