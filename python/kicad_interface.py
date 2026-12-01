@@ -2385,33 +2385,37 @@ class KiCADInterface(SchematicHandlersMixin):
         # and the dispatcher is the single owner of the session-pinning decision.
         result = self.handle_command("save_project", save_params)
         if result.get("success"):
+            # An IPC save wrote the GUI's board, not the SWIG fallback. Reload the
+            # fallback from the saved file before its signature is recorded below,
+            # or the next auto-save writes the stale copy over that file (#598).
+            saved_path = board_path or self._authoritative_board_path()
+            if result.get("_backend") == "ipc" and saved_path:
+                try:
+                    reloaded = self._safe_load_board(saved_path)
+                except Exception as exc:  # noqa: BLE001 - preserve IPC save success
+                    logger.warning(
+                        "IPC save succeeded, but SWIG reload failed for %s: %s",
+                        saved_path,
+                        exc,
+                    )
+                    reloaded = None
+                if reloaded is not None:
+                    self.board = reloaded
+                    self._update_command_handlers()
+                else:
+                    # The GUI owns the successfully saved file. Do not retain the
+                    # old SWIG board under the session path: that would recreate
+                    # the cross-backend divergence this session pin is intended
+                    # to prevent.
+                    self._clear_swig_board_state()
+                    result.setdefault("warnings", []).append(
+                        "Board was saved through IPC, but the SWIG fallback "
+                        "could not reload the saved file; the stale SWIG fallback "
+                        "was cleared"
+                    )
             if board_path:
-                # Save As changes the board identity. Keep both the SWIG fallback
-                # and the session pin aligned with the GUI's newly saved board.
-                if result.get("_backend") == "ipc":
-                    try:
-                        reloaded = self._safe_load_board(board_path)
-                    except Exception as exc:  # noqa: BLE001 - preserve IPC save success
-                        logger.warning(
-                            "IPC Save As succeeded, but SWIG reload failed for %s: %s",
-                            board_path,
-                            exc,
-                        )
-                        reloaded = None
-                    if reloaded is not None:
-                        self.board = reloaded
-                        self._update_command_handlers()
-                    else:
-                        # The GUI owns the successfully saved destination. Do not
-                        # retain the old SWIG board under the new session path: that
-                        # would recreate the cross-backend divergence this session
-                        # pin is intended to prevent.
-                        self._clear_swig_board_state()
-                        result.setdefault("warnings", []).append(
-                            "Board was saved through IPC, but the SWIG fallback "
-                            "could not reload the new path; the stale SWIG fallback "
-                            "was cleared"
-                        )
+                # Save As changes the board identity. Keep the session pin aligned
+                # with the GUI's newly saved board.
                 if result.get("_backend") == "ipc":
                     # A successful IPC Save As is itself authoritative evidence
                     # that the GUI owns the destination.  Do not re-probe and
