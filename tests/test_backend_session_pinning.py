@@ -775,6 +775,41 @@ class TestBackendStateReporting:
         status = iface._backend_status()
         assert status["backend"] == "ipc"
 
+    @pytest.mark.parametrize("command", ["get_backend_state", "is_dirty"])
+    @pytest.mark.parametrize(
+        "gui_board, connected, dirty, reason",
+        [
+            # #606: KiCad has the board open over IPC, open_project never ran.
+            (
+                "gui.kicad_pcb",
+                True,
+                None,
+                "Dirty state is unavailable for the live IPC-owned board",
+            ),
+            (None, True, False, "No board is loaded"),
+            ("gui.kicad_pcb", False, False, "No board is loaded"),
+        ],
+    )
+    def test_dirty_state_of_an_unpinned_live_board(
+        self, tmp_path, monkeypatch, command, gui_board, connected, dirty, reason
+    ):
+        backend = _FakeIPCBackend(
+            open_board_path=str(tmp_path / gui_board) if gui_board else None,
+            connected=connected,
+        )
+        iface = _make_iface({}, backend, use_ipc=True)
+        iface.command_routes = {
+            "get_backend_state": iface._handle_get_backend_state,
+            "is_dirty": iface._handle_is_dirty,
+        }
+        monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: False))
+
+        result = iface.handle_command(command, {})
+
+        assert iface.session_backend is None
+        assert result["dirty"] is dirty
+        assert result["dirtyReason"] == reason
+
 
 @pytest.mark.unit
 class TestPathNormalization:
