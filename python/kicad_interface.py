@@ -1057,6 +1057,13 @@ class KiCADInterface(SchematicHandlersMixin):
         backend = getattr(self, "ipc_backend", None)
         return bool(backend and backend.is_connected())
 
+    def _connect_ipc_if_kicad_started(self) -> None:
+        """Connect IPC if KiCad started after the server, unless the session is pinned to SWIG."""
+        if self._session_allows_ipc() and not (
+            getattr(self, "use_ipc", False) and self._ipc_session_alive()
+        ):
+            self._try_enable_ipc_backend()
+
     def _downgrade_session_to_swig(self) -> None:
         """Fall back to SWIG when an IPC-pinned session loses its connection.
 
@@ -1609,9 +1616,9 @@ class KiCADInterface(SchematicHandlersMixin):
     _BOARD_TARGET_PARAMS = ("boardPath", "pcbPath")
 
     _LIVE_BOARD_READ_NOTE = (
-        "answered from the board file as this server last loaded or saved it, not the "
-        "board open in the KiCad editor: changes made in KiCad or over IPC since then "
-        "are not included. Run save_board first to include them."
+        "answered from the board file (or the server's copy of it), not the board open "
+        "in the KiCad editor: changes made in KiCad or over IPC since the last save are "
+        "not included. Run save_board first to include them."
     )
 
     def _live_board_access(self, command: str, params: Dict[str, Any]) -> Optional[str]:
@@ -1623,6 +1630,7 @@ class KiCADInterface(SchematicHandlersMixin):
             access = "read"
         else:
             return None
+        self._connect_ipc_if_kicad_started()
         target = next((params[k] for k in self._BOARD_TARGET_PARAMS if params.get(k)), None)
         if self._ipc_owns_live_board(target) and self._ipc_session_alive():
             return access
@@ -2612,6 +2620,7 @@ class KiCADInterface(SchematicHandlersMixin):
 
     def _handle_is_dirty(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Report MCP's known disk/memory save state."""
+        self._connect_ipc_if_kicad_started()
         board_path = params.get("boardPath") or self._authoritative_board_path()
         state = self._dirty_state(board_path)
         return {"success": True, "boardPath": board_path, **state}

@@ -189,6 +189,9 @@ others work on the server's own copy of the board or on the board file. While
 IPC owns the live board (the session is pinned to IPC, or IPC is connected and
 KiCad has the board open without an `open_project`):
 
+- a KiCad started after the server counts: unless the session is pinned to
+  SWIG, these commands and `is_dirty` connect to it first, as IPC-capable
+  commands do.
 - a board **edit** with no IPC route is refused before it runs, so neither the
   server's copy nor the file changes. The reply names the IPC-capable tool
   that does the same job where there is one (`move_component` for
@@ -197,7 +200,8 @@ KiCad has the board open without an `open_project`):
   file, save the board, close it in KiCad and call `open_project`. A preview
   (`dryRun`, or `suggest_placement` without `apply`) still runs, as a read.
 - a board **read** with no IPC route, exports included, still answers, and its
-  `_backend_note` says it reflects the board file, not the editor.
+  `_backend_note` says it reflects the board file (or the server's copy of
+  it), not the editor; `save_board` first includes the editor's changes.
 
 `_BOARD_EDITS_WITHOUT_IPC` and `_BOARD_READS_WITHOUT_IPC` in
 `kicad_interface.py` list these commands. `tests/test_ipc_live_board_guard.py`

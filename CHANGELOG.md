@@ -198,7 +198,8 @@ All notable changes to the KiCAD MCP Server project are documented here.
   edits made over IPC. An agent could read that as safe to close or reload.
   The dirty check now uses the same "IPC owns the live board" test as the
   board-command guard, so that state reports `dirty: null` with the existing
-  reason, as a pinned session does.
+  reason, as a pinned session does. `is_dirty` first connects to a KiCad
+  started after the server, as `get_backend_state` already did.
 
 - **Board commands with no IPC route no longer report success on a board
   KiCad does not show (#606).** While IPC owned the live board, a board
@@ -208,20 +209,23 @@ All notable changes to the KiCAD MCP Server project are documented here.
   change and KiCad's next save would overwrite it (#553 and #597 were two
   such commands). IPC owns the live board when the session is pinned to IPC,
   or when IPC is connected and KiCad has the board open without an
-  `open_project`. In that state such an **edit** is now refused before it
-  runs, so neither the server's copy nor the file changes and no auto-save
-  runs; the reply names the IPC-capable tool for the same job where there is
-  one (`move_component`, `place_component`, `route_trace`), and otherwise says
-  to save the board, close it in KiCad and call `open_project` to work on the
+  `open_project`; unless the session is pinned to SWIG, such a command first
+  connects to a KiCad started after the server, as IPC-capable commands do.
+  In that state such an **edit** is now refused before it runs, so neither
+  the server's copy nor the file changes and no auto-save runs; the reply
+  names the IPC-capable tool for the same job where there is one
+  (`move_component`, `place_component`, `route_trace`), and otherwise says to
+  save the board, close it in KiCad and call `open_project` to work on the
   file. A preview (`dryRun`, or `suggest_placement` without `apply`) still
   runs. Such a **read**, exports included, still answers, with a
-  `_backend_note` saying it reflects the board file, not the editor. Commands
-  that do not work on the board (schematic, libraries, parts catalogues,
-  project open/save/close, the GUI driver) are unaffected, and so is every
-  command when IPC is not connected or the session is pinned to SWIG. A test
-  fails when a new command is not classified. `sync_schematic_to_board`
-  without `dryRun` is now refused as a whole in that state, not only with
-  `replaceFootprints` or `deleteUnusedFootprints`.
+  `_backend_note` saying it reflects the board file (or the server's copy of
+  it), not the editor, and that `save_board` first includes the editor's
+  changes. Commands that do not work on the board (schematic, libraries,
+  parts catalogues, project open/save/close, the GUI driver) are unaffected,
+  and so is every command when KiCad is not running or the session is pinned
+  to SWIG. A test fails when a new command is not classified.
+  `sync_schematic_to_board` without `dryRun` is now refused as a whole in that
+  state, not only with `replaceFootprints` or `deleteUnusedFootprints`.
 
 - **`setup-windows-opencode.ps1` no longer stops on a Python check's stderr
   (#600).** The script runs with `$ErrorActionPreference = 'Stop'`, and in

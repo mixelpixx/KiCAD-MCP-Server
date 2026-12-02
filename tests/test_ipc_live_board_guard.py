@@ -32,6 +32,10 @@ class _Backend:
     def is_connected(self) -> bool:
         return self.connected
 
+    def connect(self) -> bool:
+        self.connected = True
+        return True
+
     def get_open_board_path(self) -> Optional[str]:
         return self.open_board_path
 
@@ -194,7 +198,8 @@ def test_read_without_ipc_route_answers_with_a_note(tmp_path, session, command):
     assert result["success"] is True
     assert iface.calls == [command]
     note = result["_backend_note"]
-    assert "board file" in note and "not the board open in the KiCad editor" in note
+    assert "board file (or the server's copy of it)" in note
+    assert "not the board open in the KiCad editor" in note and "save_board" in note
 
 
 # --- nothing changes outside an IPC-owned live board ----------------------- #
@@ -235,6 +240,85 @@ def test_commands_off_the_board_are_not_affected(tmp_path, command):
     assert result["success"] is True
     assert iface.calls == [command]
     assert "_backend_note" not in result
+
+
+# --- KiCad started after the server ---------------------------------------- #
+
+
+def _started_without_kicad(tmp_path, monkeypatch, *, kicad_running: bool) -> Any:
+    """The server started with KiCad closed; KiCad may since have opened the board."""
+    iface = _iface(tmp_path, session=None, use_ipc=False, connected=False, loaded=False)
+    late_backend = iface.ipc_backend
+    iface.ipc_backend = None
+    iface.process_checks = 0
+
+    def is_running() -> bool:
+        iface.process_checks += 1
+        return kicad_running
+
+    monkeypatch.setattr(kicad_interface, "KICAD_BACKEND", "auto")
+    monkeypatch.setattr(kicad_interface.KiCADProcessManager, "is_running", staticmethod(is_running))
+    monkeypatch.setattr("kicad_api.ipc_backend.IPCBackend", lambda: late_backend)
+    iface.command_routes["is_dirty"] = iface._handle_is_dirty
+    return iface
+
+
+def test_file_based_edit_after_kicad_started_late_is_refused(tmp_path, monkeypatch):
+    iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=True)
+    board = str(tmp_path / "proj.kicad_pcb")
+    result = iface.handle_command("hierarchical_place", {"boardPath": board})
+
+    _refused(result, "hierarchical_place")
+    assert iface.calls == []
+    assert iface.use_ipc is True
+
+
+def test_read_after_kicad_started_late_answers_with_a_note(tmp_path, monkeypatch):
+    iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=True)
+    result = iface.handle_command("get_pads", {})
+
+    assert result["success"] is True
+    assert iface.calls == ["get_pads"]
+    assert "not the board open in the KiCad editor" in result["_backend_note"]
+
+
+def test_dirty_after_kicad_started_late_is_unknown(tmp_path, monkeypatch):
+    iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=True)
+    result = iface.handle_command("is_dirty", {})
+
+    assert result["dirty"] is None
+    assert result["dirtyReason"] == "Dirty state is unavailable for the live IPC-owned board"
+
+
+def test_kicad_still_closed_changes_nothing(tmp_path, monkeypatch):
+    iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=False)
+    board = str(tmp_path / "proj.kicad_pcb")
+    edit = iface.handle_command("hierarchical_place", {"boardPath": board})
+    read = iface.handle_command("get_pads", {})
+
+    assert edit["success"] is True and read["success"] is True
+    assert "_backend_note" not in read
+    assert iface.calls == ["hierarchical_place", "get_pads"]
+    assert iface.use_ipc is False
+
+
+@pytest.mark.parametrize(
+    "command, session",
+    [
+        ("search_symbols", None),  # not a board command
+        ("edit_component", "swig"),  # session pinned to SWIG
+    ],
+)
+def test_late_kicad_check_is_skipped(tmp_path, monkeypatch, command, session):
+    iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=True)
+    iface.session_backend = session
+    iface.board = _Board(str(tmp_path / "proj.kicad_pcb"))
+    result = iface.handle_command(command, {})
+
+    assert result["success"] is True
+    assert iface.calls == [command]
+    assert iface.process_checks == 0
+    assert iface.use_ipc is False
 
 
 # --- every board command is IPC-capable or handled by the guard ------------ #
