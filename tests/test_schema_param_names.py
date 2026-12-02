@@ -59,7 +59,6 @@ pytestmark = [
 
 # zod-declared (or object-literal-sent) keys the Python handler never reads.
 KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {
-    "add_board_text": {"style"},
     "align_components": {"alignmentType", "referenceComponent"},
     "duplicate_component": {"count", "offset"},
     "list_libraries": {"search_paths"},
@@ -74,7 +73,6 @@ KNOWN_JSONRPC_UNREAD: Dict[str, Set[str]] = {
     "duplicate_component": {"offsetX", "offsetY", "sourceReference"},
     "place_component_array": {"footprint", "startNumber", "startX", "startY"},
     "route_trace": {"netName", "points"},
-    "run_drc": {"includeWarnings"},
 }
 
 # TypeScript tools that call a Python command with no entry in command_routes:

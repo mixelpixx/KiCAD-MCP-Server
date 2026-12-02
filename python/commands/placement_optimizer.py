@@ -788,9 +788,12 @@ class PlacementOptimizerCommands:
     # ------------------------------------------------------------------ #
     @staticmethod
     def _opt_rot(x, y, deg) -> Tuple[float, float]:
+        # Same sense as KiCad's RotatePoint: board Y points down, and a
+        # positive orientation turns a part counter-clockwise on screen, so
+        # local (+1, 0) at 90 degrees lands at (0, -1).
         rad = math.radians(deg)
         c, s = math.cos(rad), math.sin(rad)
-        return (x * c - y * s, x * s + y * c)
+        return (x * c + y * s, -x * s + y * c)
 
     def _opt_net_name_map(self) -> Dict[int, str]:
         names: Dict[int, str] = {}
