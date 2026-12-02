@@ -99,6 +99,47 @@ def test_check_courtyard_overlaps_uses_each_courtyard_outline_with_real_pcbnew()
     assert [{o["a"], o["b"]} for o in hit["overlaps"]] == [{"A1", "R1"}]
 
 
+def test_suggest_placement_predicts_pads_and_courtyard_as_kicad_turns_them() -> None:
+    """#607: the optimizer's rotated pad and courtyard positions match KiCad's."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    net = pcbnew.NETINFO_ITEM(board, "N1")
+    board.Add(net)
+    # Courtyard centred 1 mm right of the anchor, so its offset turns too.
+    fp = _courtyard_footprint(pcbnew, board, "R1", [(-0.5, -0.5, 2.5, 0.5)], (20, 20))
+    pad = pcbnew.PAD(fp)
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    pad.SetLayerSet(pad.SMDMask())
+    pad.SetSize(pcbnew.VECTOR2I(pcbnew.FromMM(0.8), pcbnew.FromMM(0.95)))
+    pad.SetNumber("2")
+    pad.SetNet(net)
+    fp.Add(pad)
+    pad.SetFPRelativePosition(pcbnew.VECTOR2I(pcbnew.FromMM(0.825), 0))
+
+    # Start from a turned part, so the local frame is derived at 90 degrees.
+    fp.SetOrientationDegrees(90)
+    fp.BuildCourtyardCaches()
+    commands = ComponentCommands(board=board)
+    node = commands._opt_make_node(fp, False)
+    ((_, lx, ly),) = node["pads"]
+
+    for angle in (0, 90, 180, 270):
+        commands._opt_apply_angle(node, angle)
+        fp.SetOrientationDegrees(angle)
+        fp.BuildCourtyardCaches()
+        anchor = fp.GetPosition()
+        pad_at = pad.GetPosition()
+        kicad_pad = (pcbnew.ToMM(pad_at.x - anchor.x), pcbnew.ToMM(pad_at.y - anchor.y))
+        assert commands._opt_rot(lx, ly, angle) == pytest.approx(kicad_pad, abs=1e-6), angle
+
+        x1, y1, x2, y2 = commands._footprint_courtyard_bbox(fp, None)
+        kicad_centre = ((x1 + x2) / 2 - 20, (y1 + y2) / 2 - 20)
+        assert (node["cox"], node["coy"]) == pytest.approx(kicad_centre, abs=1e-6), angle
+        assert (node["hw"], node["hh"]) == pytest.approx(((x2 - x1) / 2, (y2 - y1) / 2)), angle
+
+
 def _add_segment(board, layer, start_mm, end_mm, width_mm=0.25):
     import pcbnew
 
