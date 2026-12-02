@@ -864,7 +864,7 @@ class IPCBoardAPI(BoardAPI):
                             },
                             "rotation": fp.orientation.degrees if fp.orientation else 0,
                             "layer": ipc_layer_name(fp.layer) if hasattr(fp, "layer") else "F.Cu",
-                            "id": str(fp.id) if hasattr(fp, "id") else "",
+                            "id": fp.id.value if hasattr(fp, "id") else "",
                             "boundingBox": bbox_data,
                         }
                     )
@@ -2295,7 +2295,7 @@ class IPCBoardAPI(BoardAPI):
                                 [str(l) for l in zone.layers] if hasattr(zone, "layers") else []
                             ),
                             "filled": zone.filled if hasattr(zone, "filled") else False,
-                            "id": str(zone.id) if hasattr(zone, "id") else "",
+                            "id": zone.id.value if hasattr(zone, "id") else "",
                         }
                     )
                 except Exception as e:
@@ -2328,7 +2328,10 @@ class IPCBoardAPI(BoardAPI):
             result = []
             for item in selection:
                 result.append(
-                    {"type": type(item).__name__, "id": str(item.id) if hasattr(item, "id") else ""}
+                    {
+                        "type": type(item).__name__,
+                        "id": item.id.value if hasattr(item, "id") else "",
+                    }
                 )
 
             return result
