@@ -105,6 +105,41 @@ function Write-Warning-Custom { param([string]$Message) Write-Host "[WARN] $Mess
 function Write-Info { param([string]$Message) Write-Host "[INFO] $Message" -ForegroundColor Cyan }
 function Write-Step { param([string]$Message) Write-Host "`n=== $Message ===" -ForegroundColor Magenta }
 
+function Invoke-NativeCapture {
+    # Runs a native program and returns its exit code and output as text.
+    # Under 'Stop', Windows PowerShell 5.1 turns each line a native program
+    # writes to a redirected stderr into an error record and ends the script on
+    # the first one (#600), so a Python warning or an expected traceback never
+    # reached the branch that handles it. The call runs with 'Continue' (local
+    # to this function) and the records are converted back to plain lines.
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$ArgumentList = @()
+    )
+
+    $ErrorActionPreference = 'Continue'
+    $records = & $FilePath @ArgumentList 2>&1
+    $exitCode = $LASTEXITCODE
+
+    $stdout = @()
+    $lines = @()
+    foreach ($record in @($records)) {
+        if ($record -is [System.Management.Automation.ErrorRecord]) {
+            $lines += $record.ToString()
+        } else {
+            $line = "$record"
+            $stdout += $line
+            $lines += $line
+        }
+    }
+
+    return [pscustomobject]@{
+        ExitCode = $exitCode
+        Output   = ($lines -join [Environment]::NewLine)
+        Stdout   = $stdout
+    }
+}
+
 function ConvertTo-HashtableDeep {
     param([Parameter(ValueFromPipeline = $true)]$InputObject)
 
@@ -460,8 +495,9 @@ if ($kicad) {
 Write-Step 'Step 2: Testing KiCAD pcbnew Module'
 if ($kicad) {
     $testScript = "import pcbnew; print('SUCCESS:' + pcbnew.GetBuildVersion())"
-    $pcbnewResult = & $kicad.PythonExe -c $testScript 2>&1
-    if ($LASTEXITCODE -eq 0 -and $pcbnewResult -match 'SUCCESS:(.+)') {
+    $pcbnewCheck = Invoke-NativeCapture -FilePath $kicad.PythonExe -ArgumentList @('-c', $testScript)
+    $pcbnewResult = $pcbnewCheck.Output
+    if ($pcbnewCheck.ExitCode -eq 0 -and $pcbnewResult -match 'SUCCESS:(.+)') {
         $script:Results.PcbnewImport = $true
         Write-Success "pcbnew imported successfully: $($matches[1])"
     } else {
@@ -478,9 +514,10 @@ if ($kicad) {
     $requirementsPath = Join-Path $McpServerRoot 'requirements.txt'
 
     try {
-        $userSiteResult = & $kicad.PythonExe -m site --user-site 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            $userSite = ($userSiteResult | Select-Object -First 1).ToString().Trim()
+        $userSiteCheck = Invoke-NativeCapture -FilePath $kicad.PythonExe -ArgumentList @('-m', 'site', '--user-site')
+        $userSiteResult = $userSiteCheck.Output
+        if ($userSiteCheck.ExitCode -eq 0) {
+            $userSite = "$($userSiteCheck.Stdout | Select-Object -First 1)".Trim()
             if ($userSite) {
                 New-Item -ItemType Directory -Path $userSite -Force | Out-Null
                 Write-Info "KiCAD Python user site: $userSite"
@@ -511,8 +548,9 @@ if ($kicad) {
     }
 
     $depsScript = "import sexpdata, skip, colorlog, pydantic; print('SUCCESS')"
-    $depsResult = & $kicad.PythonExe -c $depsScript 2>&1
-    if ($LASTEXITCODE -eq 0 -and $depsResult -match 'SUCCESS') {
+    $depsCheck = Invoke-NativeCapture -FilePath $kicad.PythonExe -ArgumentList @('-c', $depsScript)
+    $depsResult = $depsCheck.Output
+    if ($depsCheck.ExitCode -eq 0 -and $depsResult -match 'SUCCESS') {
         $script:Results.PythonDepsImport = $true
         Write-Success 'Core MCP Python dependencies import successfully.'
     } else {
@@ -525,8 +563,9 @@ if ($kicad) {
         Write-Info 'Skipping kicad-python / IPC validation because -Backend swig was selected.'
     } else {
         $kipyScript = "import kipy; print('SUCCESS')"
-        $kipyResult = & $kicad.PythonExe -c $kipyScript 2>&1
-        if ($LASTEXITCODE -eq 0 -and $kipyResult -match 'SUCCESS') {
+        $kipyCheck = Invoke-NativeCapture -FilePath $kicad.PythonExe -ArgumentList @('-c', $kipyScript)
+        $kipyResult = $kipyCheck.Output
+        if ($kipyCheck.ExitCode -eq 0 -and $kipyResult -match 'SUCCESS') {
             $script:Results.KipyImport = $true
             Write-Success 'kicad-python / kipy imports successfully.'
         } else {
@@ -543,8 +582,9 @@ if ($kicad) {
 
     if ($Backend -ne 'swig' -and $script:Results.KipyImport) {
         $ipcScript = "from kipy import KiCad; k = KiCad(); k.ping(); print('SUCCESS')"
-        $ipcResult = & $kicad.PythonExe -c $ipcScript 2>&1
-        if ($LASTEXITCODE -eq 0 -and $ipcResult -match 'SUCCESS') {
+        $ipcCheck = Invoke-NativeCapture -FilePath $kicad.PythonExe -ArgumentList @('-c', $ipcScript)
+        $ipcResult = $ipcCheck.Output
+        if ($ipcCheck.ExitCode -eq 0 -and $ipcResult -match 'SUCCESS') {
             $script:Results.IpcConnection = $true
             Write-Success 'KiCAD IPC connection test passed.'
         } else {

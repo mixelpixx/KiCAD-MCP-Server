@@ -190,6 +190,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`setup-windows-opencode.ps1` no longer stops on a Python check's stderr
+  (#600).** The script runs with `$ErrorActionPreference = 'Stop'`, and in
+  Windows PowerShell 5.1 `& python ... 2>&1` turns each stderr line into an
+  error record, so the first one ended setup with `NativeCommandError`. The
+  IPC connection test prints a traceback whenever KiCad is closed or its API
+  server is off, so setup stopped there instead of warning and carrying on.
+  The five Python checks (pcbnew, user site, dependencies, kipy, IPC) now run
+  through `Invoke-NativeCapture`, which makes the call with `Continue` and
+  returns the exit code and output as plain text.
+
 - **`suggest_placement` rotates parts the way KiCad does (#607).** The
   optimizer predicted pad and courtyard positions after a rotation with a
   y-up formula, while KiCad's board Y points down and a positive orientation
