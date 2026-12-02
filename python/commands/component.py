@@ -2468,9 +2468,11 @@ class ComponentCommands(PlacementOptimizerCommands):
         drill = pad.GetDrillSize() if hasattr(pad, "GetDrillSize") else None
         layers = []
         try:
+            # A through-hole pad's layer set holds every copper layer KiCad
+            # supports, so keep only the layers this board has.
             layer_set = pad.GetLayerSet()
             for layer_id in range(pcbnew.PCB_LAYER_ID_COUNT):
-                if layer_set.Contains(layer_id):
+                if layer_set.Contains(layer_id) and self.board.IsLayerEnabled(layer_id):
                     layers.append(self.board.GetLayerName(layer_id))
         except Exception:
             try:
