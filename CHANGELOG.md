@@ -246,6 +246,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
   quarter turn used a mirrored courtyard centre. Rotation now uses the same
   sense as KiCad's `RotatePoint`, and the test stub's pad positions match it.
 
+- **`check_courtyard_overlaps` turns a rotated virtual position the way KiCad
+  does.** A `positions` entry with a rotation (`[x, y, rot]`) rotated the
+  footprint's courtyard box with the same y-up formula #607 fixed in
+  `suggest_placement`. For a courtyard centred on the anchor that made no
+  difference, but for an off-centre one (a connector whose origin is pin 1)
+  a 90 or 270 degree turn put the box on the wrong side of the anchor, so
+  the check could miss a real overlap and report one that KiCad would not
+  have. That also mismatched `suggest_placement`, whose proposals the tool
+  description says to validate with this check.
+
 - **IPC component, zone and selection lists return bare UUIDs (#599).**
   Over IPC, `get_component_list` returned each footprint's `id` as protobuf
   text (`value: "<uuid>"\n`), since `str()` of a KIID message prints the

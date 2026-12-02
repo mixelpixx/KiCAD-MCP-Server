@@ -2834,16 +2834,18 @@ class ComponentCommands(PlacementOptimizerCommands):
     @staticmethod
     def _rotate_aabb(x1, y1, x2, y2, angle_deg):
         """Rotate the four AABB corners around origin and return the new
-        axis-aligned bounding box. KiCad uses Y-down screen coords."""
+        axis-aligned bounding box, in KiCad's rotation sense."""
         import math
 
         rad = math.radians(angle_deg)
         c, s = math.cos(rad), math.sin(rad)
-        # Note: screen Y-down means rotation CCW visually requires the
-        # standard math rotation with y negated; but for AABB extents this
-        # is symmetric — we end up with the same xmin/ymin/xmax/ymax.
+        # Same sense as KiCad's RotatePoint: board Y points down and a
+        # positive angle turns a part counter-clockwise on screen, so local
+        # (+1, 0) at 90 degrees lands at (0, -1). The sense matters whenever
+        # the box is not centred on the anchor: the other sense puts the
+        # box on the wrong side at 90 and 270 degrees.
         corners = [(x1, y1), (x2, y1), (x1, y2), (x2, y2)]
-        rotated = [(x * c - y * s, x * s + y * c) for x, y in corners]
+        rotated = [(x * c + y * s, -x * s + y * c) for x, y in corners]
         xs = [p[0] for p in rotated]
         ys = [p[1] for p in rotated]
         return min(xs), min(ys), max(xs), max(ys)

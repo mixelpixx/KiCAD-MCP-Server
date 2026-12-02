@@ -382,3 +382,45 @@ def test_boundary_check_still_uses_the_combined_courtyard():
     out = _cmd(_make_board([module], outline_mm=(0, 0, 50, 21))).check_courtyard_overlaps({})
     assert len(out["boundary_violations"]) == 1
     assert out["boundary_violations"][0]["exceeds"] == {"bottom": pytest.approx(1.0)}
+
+
+# A courtyard that sits to the right of the footprint anchor: relative
+# x 1..3, y -1..1 (a connector whose origin is its first pin, say).
+_OFF_CENTRE = [(1, -1, 3, 1)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "rotation, hit_y, miss_y",
+    [
+        # KiCad's RotatePoint (Y down, positive = counter-clockwise on
+        # screen) takes local (+2, 0) to (0, -2) at 90 degrees: the courtyard
+        # ends up above the anchor (y 7..9), not below it (y 11..13).
+        (90.0, 8.0, 12.0),
+        (270.0, 12.0, 8.0),
+    ],
+)
+def test_virtual_rotation_turns_an_off_centre_courtyard_the_way_kicad_does(rotation, hit_y, miss_y):
+    module = _make_multi_outline_fp("J1", 10, 10, _OFF_CENTRE)
+    hit = _make_fp("R1", 10, hit_y, 0.5, 0.5)
+    miss = _make_fp("R2", 10, miss_y, 0.5, 0.5)
+    board = _make_board([module, hit, miss])
+    # Unrotated, J1 covers x 11..13: neither probe (x 9.5..10.5) touches it.
+    assert _cmd(board).check_courtyard_overlaps({})["overlaps"] == []
+
+    out = _cmd(board).check_courtyard_overlaps({"positions": {"J1": [10.0, 10.0, rotation]}})
+
+    assert [{o["a"], o["b"]} for o in out["overlaps"]] == [{"J1", "R1"}]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "angle, expected",
+    [
+        (90, (-1.0, -3.0, 1.0, -1.0)),
+        (180, (-3.0, -1.0, -1.0, 1.0)),
+        (270, (-1.0, 1.0, 1.0, 3.0)),
+    ],
+)
+def test_rotate_aabb_matches_kicad_rotate_point(angle, expected):
+    assert ComponentCommands._rotate_aabb(1, -1, 3, 1, angle) == pytest.approx(expected)
