@@ -42,7 +42,7 @@ def _make_fp(*, library_link=None, fp_id=None):
         definition=definition,
         orientation=SimpleNamespace(degrees=0),
         layer="F.Cu",
-        id="fp-uuid-1",
+        id=SimpleNamespace(value="fp-uuid-1"),  # a KIID message, as kipy returns
     )
     return fp
 

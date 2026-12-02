@@ -223,6 +223,32 @@ All notable changes to the KiCAD MCP Server project are documented here.
   without `dryRun` is now refused as a whole in that state, not only with
   `replaceFootprints` or `deleteUnusedFootprints`.
 
+- **`setup-windows-opencode.ps1` no longer stops on a Python check's stderr
+  (#600).** The script runs with `$ErrorActionPreference = 'Stop'`, and in
+  Windows PowerShell 5.1 `& python ... 2>&1` turns each stderr line into an
+  error record, so the first one ended setup with `NativeCommandError`. The
+  IPC connection test prints a traceback whenever KiCad is closed or its API
+  server is off, so setup stopped there instead of warning and carrying on.
+  The five Python checks (pcbnew, user site, dependencies, kipy, IPC) now run
+  through `Invoke-NativeCapture`, which makes the call with `Continue` and
+  returns the exit code and output as plain text.
+
+- **`suggest_placement` rotates parts the way KiCad does (#607).** The
+  optimizer predicted pad and courtyard positions after a rotation with a
+  y-up formula, while KiCad's board Y points down and a positive orientation
+  turns a part counter-clockwise on screen. 180 degrees came out right, but
+  90 and 270 were swapped: a part the optimizer meant to turn toward its
+  partner could be applied facing away, and the overlap check after a
+  quarter turn used a mirrored courtyard centre. Rotation now uses the same
+  sense as KiCad's `RotatePoint`, and the test stub's pad positions match it.
+
+- **IPC component, zone and selection lists return bare UUIDs (#599).**
+  Over IPC, `get_component_list` returned each footprint's `id` as protobuf
+  text (`value: "<uuid>"\n`), since `str()` of a KIID message prints the
+  message, so an agent could not match or pass the id on. The zone list and
+  the selection list did the same. All three now return `id.value`, as tracks
+  and vias have since #515.
+
 - **`save_board` over IPC no longer lets the stale SWIG copy overwrite the
   saved file (#598).** After a plain (not Save As) IPC save, `save_board`
   recorded the new file's signature without reloading the server's own SWIG
@@ -290,6 +316,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   running, the interface's runtime IPC switch connected to it and tests ran
   against the live session; two failed on macOS. `tests/conftest.py` now
   defaults `KICAD_BACKEND` to `swig`; tests that exercise IPC already patch it.
+
+- **`export_pdf` reads the `colorMode` its JSON-RPC schema declares**
+  (#407). The handler read only `blackAndWhite`, so a JSON-RPC client always
+  got a colour PDF. `colorMode: "black_white"` now plots black and white,
+  any value other than `color` or `black_white` is refused, and
+  `blackAndWhite` still wins when both are sent.
 
 - **`batch_add_components` and `batch_add_and_connect` resolve references like
   `add_schematic_component`.** After #570 the single tool numbered power
@@ -582,6 +614,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - `batch_move_components` and `batch_set_schematic_property_positions` also
     get the long timeout, so a very large sheet can't be cut off part-way.
 
+- **`run_drc` reads the `includeWarnings` its JSON-RPC schema declares**
+  (#407). It was never read, so warnings were always reported. With
+  `includeWarnings: false`, kicad-cli is run with `--severity-error`, so the
+  counts, the violations file and the text report hold errors only. The
+  default is unchanged.
+
 - **`list_library_footprints` reads the `filter` and `limit` its schema
   declares** (#407). Both were ignored, so a client asking for the first 10
   QFN footprints got the whole library. `filter` keeps names containing the
@@ -603,6 +641,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   through `replace_component`) reported success but reached the board file
   only on an explicit `save_project`, unlike `place_component` or
   `delete_component`.
+
+- **`add_board_text` applies its `style`** (#407). The schema offers
+  `normal` / `italic` / `bold` and the Node tool sends it, but neither the
+  SWIG nor the IPC handler read it, so every text came out regular. It now
+  sets bold or italic on both paths, and any other value is refused.
 
 - **`get_footprint_info` reads the library and footprint both schemas
   declare** (#407). The Node tool sends `library_name` and `footprint_name`,

@@ -50,10 +50,11 @@ class Pad:
         return self._code
 
     def GetPosition(self):
+        # KiCad's RotatePoint sense (Y down, positive angle is CCW on screen).
         a = math.radians(self._fp._angle)
         c, s = math.cos(a), math.sin(a)
-        wx = self._lx * c - self._ly * s
-        wy = self._lx * s + self._ly * c
+        wx = self._lx * c + self._ly * s
+        wy = -self._lx * s + self._ly * c
         return _V2I(int((self._fp._x + wx) * 1e6), int((self._fp._y + wy) * 1e6))
 
 
@@ -202,6 +203,46 @@ def test_deterministic_across_runs():
     a = _two_converters_board().suggest_placement({"iterations": 200})
     b = _two_converters_board().suggest_placement({"iterations": 200})
     assert a["proposals"] == b["proposals"]
+
+
+@pytest.mark.parametrize(
+    "x, y, deg, expected",
+    [
+        # Hand-computed with KiCad's RotatePoint (Y down, positive = CCW on screen).
+        (20, 0, 90, (0, -20)),
+        (20, 0, 180, (-20, 0)),
+        (20, 0, 270, (0, 20)),
+        (0, 20, 90, (20, 0)),
+    ],
+)
+def test_opt_rot_matches_kicad_rotate_point(x, y, deg, expected):
+    assert PO._opt_rot(x, y, deg) == pytest.approx(expected, abs=1e-9)
+
+
+def test_rotate_pass_turns_pad_toward_partner_above():
+    # R1's net-1 pad sits at local (+1, 0). The locked partner's net-1 pad is
+    # straight above R1 (smaller y), so KiCad's 90 degrees (pad at (10, 9))
+    # is the orientation that points it at the partner; 270 points it away.
+    r1 = FP("R1", 10, 10, [Pad(1, 1, 0), Pad(2, -1, 0)])
+    u1 = FP("U1", 10, 0, [Pad(1, 0, 0)], locked=True)
+    host = Host(Board([r1, u1], {1: "SIG", 2: "OTHER"}))
+    nodes = {fp.GetReference(): host._opt_make_node(fp, False) for fp in (r1, u1)}
+
+    host._opt_rotate_pass(nodes, [0, 90, 180, 270])
+
+    assert nodes["R1"]["angle"] == 90
+    r1.SetOrientationDegrees(nodes["R1"]["angle"])
+    pos = r1.Pads()[0].GetPosition()
+    assert (pos.x / 1e6, pos.y / 1e6) == pytest.approx((10, 9), abs=1e-6)
+
+
+def test_courtyard_offset_follows_kicad_rotation():
+    # Courtyard centre 2 mm to the right of the anchor at 0 degrees ends up
+    # 2 mm above it (smaller y) after KiCad rotates the part by 90 degrees.
+    node = {"loff": (2.0, 0.0), "angle0": 0.0, "hw0": 3.0, "hh0": 1.0}
+    Host(None)._opt_apply_angle(node, 90)
+    assert (node["cox"], node["coy"]) == pytest.approx((0.0, -2.0), abs=1e-9)
+    assert (node["hw"], node["hh"]) == (1.0, 3.0)
 
 
 def test_cluster_snap_aligns_rows_and_columns():
