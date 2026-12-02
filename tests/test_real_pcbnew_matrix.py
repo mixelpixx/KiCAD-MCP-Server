@@ -529,7 +529,6 @@ def test_get_net_pads_lists_only_the_boards_layers_for_a_through_hole_pad() -> N
     pad.SetNumber("1")
     pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
     pad.SetLayerSet(pcbnew.PAD.PTHMask())
-    pad.SetSize(pcbnew.PADSTACK.ALL_LAYERS, pcbnew.VECTOR2I(pcbnew.FromMM(1.7), pcbnew.FromMM(1.7)))
     pad.SetDrillSize(pcbnew.VECTOR2I(pcbnew.FromMM(1.0), pcbnew.FromMM(1.0)))
     fp.Add(pad)
     pad.SetNet(net)
