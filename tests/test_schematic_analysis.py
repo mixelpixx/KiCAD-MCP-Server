@@ -451,6 +451,65 @@ class TestIntegrationFindWiresCrossingSymbols:
         d1_crossings = [c for c in result if c["component"]["reference"] == "D1"]
         assert len(d1_crossings) == 0, "Wire terminating at pin from outside should not be flagged"
 
+    @staticmethod
+    def _with_led_emission_arrows(sch: Path) -> Path:
+        """Give the template's Device:LED the two emission arrows of the KiCad 10
+        library symbol. They reach x = -4.572, past pin 1's tip at -3.81."""
+        arrows = """
+        (polyline
+          (pts (xy -3.048 -0.762) (xy -4.572 -2.286) (xy -3.81 -2.286) (xy -4.572 -2.286) (xy -4.572 -1.524))
+          (stroke (width 0) (type default))
+          (fill (type none))
+        )
+        (polyline
+          (pts (xy -1.778 -0.762) (xy -3.302 -2.286) (xy -2.54 -2.286) (xy -3.302 -2.286) (xy -3.302 -1.524))
+          (stroke (width 0) (type default))
+          (fill (type none))
+        )"""
+        content = sch.read_text(encoding="utf-8")
+        marker = '(symbol "LED_0_1"'
+        assert content.count(marker) == 1
+        sch.write_text(content.replace(marker, marker + arrows), encoding="utf-8")
+        return sch
+
+    @pytest.mark.parametrize(
+        "rotation, wire",
+        [
+            # Pin 1 at (96.19, 100); the wire leaves it to the left.
+            (0, "(xy 96.19 100) (xy 90 100)"),
+            (0, "(xy 90 100) (xy 96.19 100)"),
+            # Rotated 180: pin 1 is at (103.81, 100) and the arrows reach past it.
+            (180, "(xy 103.81 100) (xy 110 100)"),
+            # Rotated 90: pin 1 is at (100, 103.81); the wire leaves it downward.
+            (90, "(xy 100 103.81) (xy 100 110)"),
+        ],
+    )
+    def test_wire_leaving_pin_past_emission_arrows_not_flagged(self, rotation, wire) -> None:
+        """An LED's emission arrows widen its bbox past pin 1's tip. A wire that
+        leaves pin 1 straight away from the body crosses that corner of the bbox
+        but no part of the symbol, so it must not be flagged."""
+        extra = _make_led_sexp("D1", 100, 100, rotation) + f"""
+        (wire (pts {wire})
+            (stroke (width 0) (type default))
+            (uuid "w-out"))
+        """
+        tmp = self._with_led_emission_arrows(_make_temp_schematic(extra))
+        result = find_wires_crossing_symbols(tmp)
+        assert [c for c in result if c["component"]["reference"] == "D1"] == []
+
+    def test_wire_from_pin_into_body_still_flagged_with_emission_arrows(self) -> None:
+        """The outward-direction exemption covers only wires leaving away from
+        the body: one that starts at pin 1 and runs through the body is still
+        reported."""
+        extra = _make_led_sexp("D1", 100, 100) + """
+        (wire (pts (xy 96.19 100) (xy 110 100))
+            (stroke (width 0) (type default))
+            (uuid "w-through"))
+        """
+        tmp = self._with_led_emission_arrows(_make_temp_schematic(extra))
+        result = find_wires_crossing_symbols(tmp)
+        assert len([c for c in result if c["component"]["reference"] == "D1"]) == 1
+
     def test_wire_shorts_component_pins_detected_as_collision(self) -> None:
         """Regression: a wire connecting pin1→pin2 of the same component
         must be reported even though both endpoints land on pins."""
