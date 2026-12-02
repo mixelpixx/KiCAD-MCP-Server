@@ -864,7 +864,7 @@ class IPCBoardAPI(BoardAPI):
                             },
                             "rotation": fp.orientation.degrees if fp.orientation else 0,
                             "layer": ipc_layer_name(fp.layer) if hasattr(fp, "layer") else "F.Cu",
-                            "id": str(fp.id) if hasattr(fp, "id") else "",
+                            "id": fp.id.value if hasattr(fp, "id") else "",
                             "boundingBox": bbox_data,
                         }
                     )
@@ -1871,6 +1871,8 @@ class IPCBoardAPI(BoardAPI):
         layer: str = "F.SilkS",
         size: float = 1.0,
         rotation: float = 0,
+        bold: bool = False,
+        italic: bool = False,
     ) -> bool:
         """Add text to the board."""
         try:
@@ -1886,6 +1888,8 @@ class IPCBoardAPI(BoardAPI):
             board_text.value = text
             board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
             board_text.angle = Angle.from_degrees(rotation)
+            board_text.attributes.bold = bold
+            board_text.attributes.italic = italic
 
             # Set layer
             layer_map = {
@@ -2291,7 +2295,7 @@ class IPCBoardAPI(BoardAPI):
                                 [str(l) for l in zone.layers] if hasattr(zone, "layers") else []
                             ),
                             "filled": zone.filled if hasattr(zone, "filled") else False,
-                            "id": str(zone.id) if hasattr(zone, "id") else "",
+                            "id": zone.id.value if hasattr(zone, "id") else "",
                         }
                     )
                 except Exception as e:
@@ -2324,7 +2328,10 @@ class IPCBoardAPI(BoardAPI):
             result = []
             for item in selection:
                 result.append(
-                    {"type": type(item).__name__, "id": str(item.id) if hasattr(item, "id") else ""}
+                    {
+                        "type": type(item).__name__,
+                        "id": item.id.value if hasattr(item, "id") else "",
+                    }
                 )
 
             return result

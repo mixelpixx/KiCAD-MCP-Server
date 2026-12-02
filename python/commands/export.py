@@ -53,7 +53,11 @@ class ExportCommands:
             output_dir = params.get("outputDir")
             layers = params.get("layers", [])
             use_protel_extensions = params.get("useProtelExtensions", False)
-            generate_drill_files = params.get("generateDrillFiles", True)
+            # "generateDrillFiles" is the Node tool's name, "includeDrillFiles"
+            # the JSON-RPC schema's.
+            generate_drill_files = params.get(
+                "generateDrillFiles", params.get("includeDrillFiles", True)
+            )
             generate_map_file = params.get("generateMapFile", False)
             use_aux_origin = params.get("useAuxOrigin", False)
 
@@ -191,7 +195,15 @@ class ExportCommands:
 
             output_path = params.get("outputPath")
             layers = params.get("layers", [])
-            black_and_white = params.get("blackAndWhite", False)
+            # "blackAndWhite" is the Node tool's name; the JSON-RPC schema
+            # declares "colorMode" ("color" / "black_white") instead.
+            color_mode = params.get("colorMode", "color")
+            if color_mode not in ("color", "black_white"):
+                return {
+                    "success": False,
+                    "message": f"colorMode must be 'color' or 'black_white', got {color_mode!r}",
+                }
+            black_and_white = params.get("blackAndWhite", color_mode == "black_white")
             frame_reference = params.get("frameReference", True)
             page_size = params.get("pageSize", "A4")
 
