@@ -561,6 +561,29 @@ def test_check_courtyard_overlaps_ignores_the_courtyard_line_width_with_real_pcb
     assert result["overlaps"][0]["overlap_x_mm"] == pytest.approx(0.1, abs=0.02)
 
 
+def test_add_mounting_hole_keeps_the_hole_out_of_bom_and_position_files(tmp_path: Path) -> None:
+    """Every footprint in KiCad's MountingHole library has
+    (attr exclude_from_pos_files exclude_from_bom); a hole the tool makes should too."""
+    import pcbnew
+    from commands.board.outline import BoardOutlineCommands
+
+    board = pcbnew.BOARD()
+    commands = BoardOutlineCommands(board)
+    for plated in (False, True):
+        result = commands.add_mounting_hole(
+            {"position": {"x": 10, "y": 10, "unit": "mm"}, "diameter": 3.2, "plated": plated}
+        )
+        assert result["success"] is True, result
+
+    path = tmp_path / "holes.kicad_pcb"
+    pcbnew.SaveBoard(str(path), board)
+    holes = list(pcbnew.LoadBoard(str(path)).GetFootprints())
+    assert len(holes) == 2
+    for hole in holes:
+        assert hole.IsExcludedFromBOM(), hole.GetReference()
+        assert hole.IsExcludedFromPosFiles(), hole.GetReference()
+
+
 def test_tools_refuse_a_layer_the_board_does_not_have() -> None:
     """GetLayerID() resolves In1.Cu on any board; on a two-layer board the tools
     used to add a pour, a track or text there and report success."""
