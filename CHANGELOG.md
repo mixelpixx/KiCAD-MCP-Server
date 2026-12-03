@@ -6,6 +6,26 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Tools
 
+- **KiCad 10 assembly variants: a `variants` toolbox.** No tool could work
+  with KiCad 10's named design variants. Five new tools:
+  - `list_variants` reads the variants named in the `.kicad_pro`;
+    `create_variant` registers one, optionally with a description.
+  - `get_component_variant` shows one reference's override in one variant;
+    `set_component_variant` sets its DNP status or field overrides for that
+    variant only, leaving the base component and other variants alone. A
+    `null` field value removes that override; `reset: true` removes the
+    reference's whole override.
+  - `export_variant_bom` has kicad-cli write a variant's BOM to CSV;
+    `excludeDnp` leaves out unfitted parts.
+  - Overrides belong to the placed instance. The tools edit saved files, so
+    close the schematic in KiCad before an edit and reopen it after; re-save
+    an older schematic in KiCad 10 first. The PCB is not touched (no
+    footprint swaps or per-variant fabrication files). The project-settings
+    guard keeps the variants stored in the `.kicad_pro`. `list_variants` and
+    `get_component_variant` are available in `readonly` mode, and
+    `export_variant_bom` in manufacturing mode. See
+    `docs/DESIGN_VARIANTS.md`.
+
 - **`set_schematic_paper`: sheet paper size.** New schematics were always A4
   and no tool could change it, so a design that outgrew the sheet ran off the
   page. Sets size (A5-A0, A-E, USLetter, USLegal, USLedger, any case) and
@@ -189,6 +209,48 @@ All notable changes to the KiCAD MCP Server project are documented here.
   KiCad 9 cannot load it. The list tool stays available in read-only mode.
 
 ### Bug Fixes
+
+- **Through-hole pads list only the board's copper layers.** KiCad gives a
+  through-hole pad every copper layer it supports, so `get_pads`,
+  `get_net_pads` and `get_ratsnest` listed `In1.Cu` to `In30.Cu` for it even
+  on a two-layer board. Pad layers are now limited to the layers the board
+  has enabled, as `get_layer_list` and the exporters already did. SMD pads
+  are unchanged.
+
+- **`check_courtyard_overlaps` agrees with KiCad's DRC on touching
+  courtyards.** Courtyard boxes included the courtyard's line width
+  (0.05 mm in the stock libraries) on every side, while KiCad's DRC tests the
+  outline itself. Two courtyards 0.05 mm apart were reported as overlapping,
+  and real overlaps came out 0.1 mm too large. The boxes now follow the
+  outline, so stock footprints at the same gaps give the same answer as
+  `kicad-cli pcb drc`. `suggest_placement` uses the same boxes, so it packs
+  parts up to 0.05 mm per side closer. Courtyards that are not rectangles are
+  still compared as boxes.
+
+- **`find_wires_crossing_symbols` no longer reports a wire that leaves a pin
+  away from the body.** KiCad 10's `Device:LED` draws its emission arrows
+  past pin 1, so its bounding box reached beyond the pin and an LED wired
+  the usual way was reported as crossed, at any rotation or mirroring. A wire
+  that leaves a pin straight away from the symbol body is now treated as a
+  connection; a wire that runs through the body is still reported.
+
+- **`batch_connect` explains PWR_FLAG instead of recommending one (#523).**
+  For a power net with no `PWR_FLAG`, the warning told the caller to add one.
+  On a sheet where a rail is left undriven on purpose, that hides the "power
+  pin not driven" ERC finding the sheet is meant to keep. The warning, and the
+  `batch_connect` description, now say a `PWR_FLAG` belongs only where the
+  rail really comes from off the sheet (a connector or a battery), and that
+  tying a pin to an existing rail takes that rail's power symbol. This also
+  applies to `batch_add_and_connect`.
+
+- **The GUI-driver listener bounds its connections (#412).** A client that
+  connected and sent nothing held a listener thread for as long as KiCad ran,
+  and the number of connections had no limit. Each connection now closes
+  after 300 s idle, and at most 16 are open at once (one more gets
+  `too many simultaneous connections`); both are parameters of `start()`. A
+  rejected token is logged with the peer address only, never the token, and
+  the token file and socket are released when KiCad's Python exits. Normal
+  use by `kicad_gui_*` tools is unchanged.
 
 - **`dirty` is `null`, not `false`, for a live board that was never opened
   with `open_project` (#606).** With the board open in KiCad and IPC
@@ -511,7 +573,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 - **Schematic text edits preserve line endings and are atomic.** Component,
   label, and wire edits now avoid truncated files after an interrupted write
-  and avoid rewriting LF schematics as CRLF on Windows.
+  and avoid rewriting LF schematics as CRLF on Windows. Finding the end of
+  the `lib_symbols` block now skips parentheses inside quoted strings, so a
+  property value containing `(` or `)` no longer cuts the block in the wrong
+  place.
 
 - **The Windows setup scripts no longer stop at "Detecting KiCAD Installation"**
   (#534). `setup-windows-opencode.ps1` runs under `Set-StrictMode`, and it read
@@ -638,7 +703,7 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`add_component_annotation` is removed** (#407). It was registered but no
   Python command answered it, so every call failed with "unknown command",
   and KiCad has no per-component annotation it could map to. Text on the
-  board is `add_board_text`. The tool count is now 256.
+  board is `add_board_text`.
 
 - **`edit_component` is auto-saved like other board edits.** It was missing
   from `_BOARD_MUTATING_COMMANDS`, so a footprint swap or value change (also
