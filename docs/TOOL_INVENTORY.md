@@ -4,7 +4,7 @@
      run `npm run build && npm run docs:tools` instead. Descriptions already
      in this file are preserved, so improving the wording here is safe. -->
 
-**Version:** 2.9.0
+**Version:** 2.10.0
 **Tools registered on the server:** 263
 **Tools indexed for keyword discovery:** 263 in 21 categories
 **Last updated:** 2026-11-22
