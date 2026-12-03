@@ -28,6 +28,19 @@ All notable changes to the KiCAD MCP Server project are documented here.
   process reads. If either half can't be applied, the reply says so in a new
   `warnings` list.
 
+- **Board tools refuse layers the board doesn't have.** `add_copper_pour`,
+  `route_trace`, `route_arc_trace`, `route_differential_pair`, `add_board_text`
+  and `set_active_layer` accepted any layer name KiCad knows, so on a
+  two-layer board a pour, track or text on `In1.Cu` reported success and was
+  saved on a layer the board doesn't have. They now refuse a layer that isn't
+  enabled on the board, user layers such as `User.1` included, with an error
+  that says so.
+
+- **`add_mounting_hole` keeps holes out of the BOM and position files.** Its
+  holes were listed as parts in pick-and-place files and BOMs. They now carry
+  the same "exclude from BOM" and "exclude from position files" attributes
+  as every footprint in KiCad's `MountingHole` library.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
