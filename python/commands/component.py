@@ -2468,9 +2468,11 @@ class ComponentCommands(PlacementOptimizerCommands):
         drill = pad.GetDrillSize() if hasattr(pad, "GetDrillSize") else None
         layers = []
         try:
+            # A through-hole pad's layer set holds every copper layer KiCad
+            # supports, so keep only the layers this board has.
             layer_set = pad.GetLayerSet()
             for layer_id in range(pcbnew.PCB_LAYER_ID_COUNT):
-                if layer_set.Contains(layer_id):
+                if layer_set.Contains(layer_id) and self.board.IsLayerEnabled(layer_id):
                     layers.append(self.board.GetLayerName(layer_id))
         except Exception:
             try:
@@ -2748,9 +2750,15 @@ class ComponentCommands(PlacementOptimizerCommands):
         for layer in (pcbnew.F_CrtYd, pcbnew.B_CrtYd):
             try:
                 ct = fp.GetCourtyard(layer)
-                if ct is not None and ct.OutlineCount() > 0:
-                    box = ct.BBox()
-                    bbox_nm = (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
+                n = ct.OutlineCount() if ct is not None else 0
+                if n > 0:
+                    boxes = [self._courtyard_outline_box_nm(ct.Outline(i)) for i in range(n)]
+                    bbox_nm = (
+                        min(b[0] for b in boxes),
+                        min(b[1] for b in boxes),
+                        max(b[2] for b in boxes),
+                        max(b[3] for b in boxes),
+                    )
                     break
             except Exception:
                 continue
@@ -2784,8 +2792,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     return None
                 boxes = []
                 for i in range(n):
-                    box = ct.Outline(i).BBox()
-                    nm = (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
+                    nm = self._courtyard_outline_box_nm(ct.Outline(i))
                     boxes.append(
                         self._reanchor_box(fp, tuple(self._nm_to_mm(v) for v in nm), override_pos)
                     )
@@ -2793,6 +2800,19 @@ class ComponentCommands(PlacementOptimizerCommands):
             except Exception:
                 continue
         return None
+
+    @staticmethod
+    def _courtyard_outline_box_nm(chain):
+        """Bounding box (nm) of one courtyard outline, without its line width.
+
+        SHAPE_LINE_CHAIN.BBox(clearance) inflates the box by clearance plus
+        the chain's Width(), which for a courtyard is its line width (0.05 mm
+        in the stock libraries). KiCad's DRC tests the polygon itself, so two
+        courtyards 0.05 mm apart do not overlap there, but their BBox() boxes
+        do. Passing -Width() leaves the extent of the outline's points.
+        """
+        box = chain.BBox(-chain.Width())
+        return (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
 
     @staticmethod
     def _expand_box(box, margin):

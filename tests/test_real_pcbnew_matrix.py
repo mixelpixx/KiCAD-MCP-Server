@@ -511,3 +511,51 @@ def test_group_components_names_an_unnamed_group_by_uuid_with_real_pcbnew() -> N
     assert result["success"] is False, result
     assert "(in '')" not in result["message"]
     assert unnamed.m_Uuid.AsString() in result["message"]
+
+
+def test_get_net_pads_lists_only_the_boards_layers_for_a_through_hole_pad() -> None:
+    """A PTH pad's layer set holds every copper layer KiCad supports; the
+    payload lists only those the board has, not In1.Cu..In30.Cu."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    board.SetCopperLayerCount(4)
+    net = pcbnew.NETINFO_ITEM(board, "N1")
+    board.Add(net)
+
+    fp = _placed_footprint(pcbnew, board, "J1", 10)
+    pad = pcbnew.PAD(fp)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+    pad.SetLayerSet(pcbnew.PAD.PTHMask())
+    pad.SetDrillSize(pcbnew.VECTOR2I(pcbnew.FromMM(1.0), pcbnew.FromMM(1.0)))
+    fp.Add(pad)
+    pad.SetNet(net)
+
+    result = ComponentCommands(board=board).get_net_pads({"net": "N1"})
+    assert result["success"] is True, result
+    assert result["padCount"] == 1
+    copper = [name for name in result["pads"][0]["layers"] if name.endswith(".Cu")]
+    assert sorted(copper) == ["B.Cu", "F.Cu", "In1.Cu", "In2.Cu"], result["pads"][0]["layers"]
+
+
+def test_check_courtyard_overlaps_ignores_the_courtyard_line_width_with_real_pcbnew() -> None:
+    """BBox() grows a courtyard by its 0.05 mm line width, so two courtyards
+    0.05 mm apart looked like an overlap. KiCad's DRC does not report them."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    _courtyard_footprint(pcbnew, board, "A1", [(0, 0, 2, 1)], (10, 10))
+    # 0.05 mm below A1's courtyard: no overlap.
+    _courtyard_footprint(pcbnew, board, "B1", [(0, 0, 2, 1)], (10, 11.05))
+    # 0.1 mm into A1's courtyard: an overlap.
+    _courtyard_footprint(pcbnew, board, "C1", [(0, 0, 2, 1)], (13, 10))
+    _courtyard_footprint(pcbnew, board, "D1", [(0, 0, 2, 1)], (14.9, 10))
+
+    result = ComponentCommands(board=board).check_courtyard_overlaps({"include_boundary": False})
+    assert result["success"] is True, result
+    pairs = [(o["a"], o["b"]) for o in result["overlaps"]]
+    assert pairs == [("C1", "D1")], result["overlaps"]
+    assert result["overlaps"][0]["overlap_x_mm"] == pytest.approx(0.1, abs=0.02)
