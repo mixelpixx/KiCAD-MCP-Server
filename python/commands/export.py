@@ -250,8 +250,13 @@ class ExportCommands:
             # Open plot for writing
             # Note: For PDF, all layers are combined into a single file
             # KiCAD prepends the board filename to the plot file name
-            base_name = os.path.basename(output_path).replace(".pdf", "")
-            plotter.OpenPlotfile(base_name, pcbnew.PLOT_FORMAT_PDF, "")
+            base_name = os.path.splitext(os.path.basename(output_path))[0]
+            if not plotter.OpenPlotfile(base_name, pcbnew.PLOT_FORMAT_PDF, ""):
+                return {
+                    "success": False,
+                    "message": "Failed to export PDF file",
+                    "errorDetails": f"KiCad could not open a plot file in {os.path.dirname(output_path)}",
+                }
 
             # Plot specified layers or all enabled layers
             plotted_layers = []
@@ -260,26 +265,30 @@ class ExportCommands:
                     layer_id = self.board.GetLayerID(layer_name)
                     if layer_id >= 0:
                         plotter.SetLayer(layer_id)
-                        plotter.PlotLayer()
-                        plotted_layers.append(layer_name)
+                        if plotter.PlotLayer():
+                            plotted_layers.append(layer_name)
             else:
                 for layer_id in range(pcbnew.PCB_LAYER_ID_COUNT):
                     if self.board.IsLayerEnabled(layer_id):
                         layer_name = self.board.GetLayerName(layer_id)
                         plotter.SetLayer(layer_id)
-                        plotter.PlotLayer()
-                        plotted_layers.append(layer_name)
+                        if plotter.PlotLayer():
+                            plotted_layers.append(layer_name)
 
             # KiCad prefixes the board name to the file; ask it for the name
             # rather than rebuilding it, then close the plot to finalize the PDF.
             actual_output_path = _plot_file_name(plotter, self.board, output_path, base_name, "pdf")
             plotter.ClosePlot()
 
-            if not os.path.isfile(actual_output_path):
+            if not plotted_layers or not os.path.isfile(actual_output_path):
                 return {
                     "success": False,
                     "message": "Failed to export PDF file",
-                    "errorDetails": f"{actual_output_path} was not written",
+                    "errorDetails": (
+                        "No layer was plotted"
+                        if not plotted_layers
+                        else f"{actual_output_path} was not written"
+                    ),
                 }
 
             return {
