@@ -4,6 +4,8 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-02
+
 ### New Tools
 
 - **KiCad 10 assembly variants: a `variants` toolbox.** No tool could work
