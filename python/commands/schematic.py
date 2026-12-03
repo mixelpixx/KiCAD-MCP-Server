@@ -157,11 +157,15 @@ class SchematicManager:
             # and append the schematic file name. Without this, a full path like
             # "/foo/bar/V4.kicad_sch" was joined again into
             # "/foo/bar/V4.kicad_sch/V4.kicad_sch" (issue #242).
-            if path and path.endswith(".kicad_sch"):
+            if path and path.lower().endswith(".kicad_sch"):
                 output_path = path
             else:
-                base_name = name if name.endswith(".kicad_sch") else f"{name}.kicad_sch"
+                base_name = name if name.lower().endswith(".kicad_sch") else f"{name}.kicad_sch"
                 output_path = os.path.join(path, base_name) if path else base_name
+
+            parent_dir = os.path.dirname(os.path.abspath(output_path))
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
 
             if os.path.exists(template_path):
                 # Copy template to target location
