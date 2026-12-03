@@ -4,6 +4,30 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **`export_bom` leaves out footprints marked "Exclude from bill of
+  materials".** Mounting holes, logos, test points and other footprints with
+  that attribute were listed in every format, while KiCad's own BOM leaves them
+  out. They are now skipped before grouping, and the reply's
+  `excludedFromBom` lists their references. On the KiCad 10 demo boards the
+  BOM now matches `kicad-cli sch export bom`.
+
+- **`export_bom` writes a grouped row's references as text.** With
+  `groupByValue` (the default), the CSV, XML and HTML files held Python list
+  syntax such as `['C2', 'C3']`, which a spreadsheet or a fab-house BOM upload
+  reads as one designator. They now read `C2, C3`. HTML cells are escaped, so a
+  value such as `<1R` no longer breaks the table. JSON keeps `references` as a
+  list.
+
+- **`set_design_rules` keeps the default track width and via size after a
+  save.** They were written only to the editor's custom track and via size,
+  which KiCad never saves, so a reopened board was back to its old defaults.
+  They now also go to the Default net class, both in the open board and in
+  the `.kicad_pro`, which is what a reopen in KiCad, kicad-cli or a new server
+  process reads. If either half can't be applied, the reply says so in a new
+  `warnings` list.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools

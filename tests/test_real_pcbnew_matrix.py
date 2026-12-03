@@ -590,3 +590,29 @@ def test_tools_refuse_a_layer_the_board_does_not_have() -> None:
     # The board's own layers still work.
     pour = routing.add_copper_pour({"net": "GND", "layer": "B.Cu", "points": square})
     assert pour["success"] is True, pour
+
+
+def test_set_design_rules_defaults_survive_save_and_reload(tmp_path: Path) -> None:
+    """The custom track/via size set_design_rules used to rely on is editor state
+    that KiCad does not save; the Default net class carries the values over."""
+    import pcbnew
+    from commands.design_rules import DesignRuleCommands
+    from commands.project import ProjectCommands
+
+    if not hasattr(pcbnew.NET_SETTINGS, "GetDefaultNetclass"):
+        pytest.skip("KiCad 8: NET_SETTINGS has no GetDefaultNetclass() in Python")
+    made = ProjectCommands().create_project({"name": "rules_persist", "path": str(tmp_path)})
+    board_path = Path(made["project"]["boardPath"])
+    board = pcbnew.LoadBoard(str(board_path))
+
+    result = DesignRuleCommands(board).set_design_rules(
+        {"trackWidth": 0.3, "viaDiameter": 0.9, "viaDrill": 0.45}
+    )
+    assert result["success"] is True, result
+    pcbnew.SaveBoard(str(board_path), board)
+
+    reloaded = pcbnew.LoadBoard(str(board_path))
+    default = reloaded.GetDesignSettings().m_NetSettings.GetDefaultNetclass()
+    assert pcbnew.ToMM(default.GetTrackWidth()) == pytest.approx(0.3)
+    assert pcbnew.ToMM(default.GetViaDiameter()) == pytest.approx(0.9)
+    assert pcbnew.ToMM(default.GetViaDrill()) == pytest.approx(0.45)
