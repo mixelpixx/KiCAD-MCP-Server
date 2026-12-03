@@ -567,9 +567,15 @@ class ExportCommands:
             output_path = os.path.abspath(os.path.expanduser(output_path))
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-            # Get all components
+            # Get all components, leaving out footprints marked "Exclude from
+            # bill of materials" (mounting holes, logos, test points), as
+            # KiCad's own BOM export does.
             components = []
+            excluded = []
             for module in self.board.GetFootprints():
+                if module.IsExcludedFromBOM():
+                    excluded.append(module.GetReference())
+                    continue
                 component = {
                     "reference": module.GetReference(),
                     "value": module.GetValue(),
@@ -625,6 +631,7 @@ class ExportCommands:
                     "format": format,
                     "componentCount": len(components),
                 },
+                "excludedFromBom": sorted(excluded),
             }
 
         except Exception as e:
@@ -635,6 +642,14 @@ class ExportCommands:
                 "errorDetails": str(e),
             }
 
+    @staticmethod
+    def _bom_cell(value: Any) -> str:
+        """Text for one BOM cell. A grouped row's references are a list; write
+        them as "R1, R2" rather than Python's "['R1', 'R2']"."""
+        if isinstance(value, (list, tuple)):
+            return ", ".join(str(v) for v in value)
+        return str(value)
+
     def _export_bom_csv(self, path: str, components: List[Dict[str, Any]]) -> None:
         """Export BOM to CSV format"""
         import csv
@@ -642,7 +657,9 @@ class ExportCommands:
         with open(path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=components[0].keys())
             writer.writeheader()
-            writer.writerows(components)
+            writer.writerows(
+                {key: self._bom_cell(value) for key, value in comp.items()} for comp in components
+            )
 
     def _export_bom_xml(self, path: str, components: List[Dict[str, Any]]) -> None:
         """Export BOM to XML format"""
@@ -653,12 +670,14 @@ class ExportCommands:
             comp_elem = ET.SubElement(root, "component")
             for key, value in comp.items():
                 elem = ET.SubElement(comp_elem, key)
-                elem.text = str(value)
+                elem.text = self._bom_cell(value)
         tree = ET.ElementTree(root)
         tree.write(path, encoding="utf-8", xml_declaration=True)
 
     def _export_bom_html(self, path: str, components: List[Dict[str, Any]]) -> None:
         """Export BOM to HTML format"""
+        from html import escape
+
         html = ["<html><head><title>Bill of Materials</title></head><body>"]
         html.append("<table border='1'><tr>")
         # Headers
@@ -669,7 +688,7 @@ class ExportCommands:
         for comp in components:
             html.append("<tr>")
             for value in comp.values():
-                html.append(f"<td>{value}</td>")
+                html.append(f"<td>{escape(self._bom_cell(value))}</td>")
             html.append("</tr>")
         html.append("</table></body></html>")
         with open(path, "w", newline="") as f:
