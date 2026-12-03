@@ -752,6 +752,40 @@ def _compute_pin_positions_direct(
     return result
 
 
+def _compute_pin_outward_directions(
+    sym: Dict[str, Any], pin_defs: Dict[str, Dict]
+) -> List[Tuple[float, float, float, float]]:
+    """
+    For each pin, return (x, y, ux, uy): the pin's connection point and the unit
+    vector pointing away from the symbol body, in sheet coordinates.
+
+    A library pin's angle points from its connection point toward the body, so
+    the outward direction is the opposite one. Both points are transformed with
+    the symbol's rotation and mirroring, the same way as the pin positions.
+    """
+    sym_x = sym["x"]
+    sym_y = sym["y"]
+    rotation = sym["rotation"]
+    mirror_x = sym.get("mirror_x", False)
+    mirror_y = sym.get("mirror_y", False)
+
+    result = []
+    for pin_data in pin_defs.values():
+        px, py = float(pin_data["x"]), float(pin_data["y"])
+        angle = math.radians(float(pin_data.get("angle", 0.0)))
+        inner_x = px + math.cos(angle)
+        inner_y = py + math.sin(angle)
+        x, y = WireDragger.pin_world_xy(px, py, sym_x, sym_y, rotation, mirror_x, mirror_y)
+        ix, iy = WireDragger.pin_world_xy(
+            inner_x, inner_y, sym_x, sym_y, rotation, mirror_x, mirror_y
+        )
+        dx, dy = x - ix, y - iy
+        norm = math.hypot(dx, dy)
+        if norm > 0:
+            result.append((x, y, dx / norm, dy / norm))
+    return result
+
+
 def find_wires_crossing_symbols(schematic_path: Path) -> List[Dict[str, Any]]:
     """
     Find all wires that cross over component symbol bodies.
@@ -807,6 +841,7 @@ def find_wires_crossing_symbols(schematic_path: Path) -> List[Dict[str, Any]]:
                 "sym": sym,
                 "bbox": bbox,
                 "pin_set": pin_set,
+                "pin_outward": _compute_pin_outward_directions(sym, pin_defs),
             }
         )
 
@@ -841,6 +876,20 @@ def find_wires_crossing_symbols(schematic_path: Path) -> List[Dict[str, Any]]:
                 dx, dy = ex - sx, ey - sy
                 length = math.sqrt(dx * dx + dy * dy)
                 if length > 0:
+                    # A wire that leaves the pin straight away from the body is a
+                    # normal connection, even where the bbox reaches past the pin
+                    # tip (an LED's emission arrows, for example).
+                    px, py = (sx, sy) if start_at_pin else (ex, ey)
+                    wx, wy = (
+                        (dx / length, dy / length) if start_at_pin else (-dx / length, -dy / length)
+                    )
+                    if any(
+                        abs(px - ox) < pin_tolerance
+                        and abs(py - oy) < pin_tolerance
+                        and wx * ux + wy * uy > 0.999
+                        for ox, oy, ux, uy in sd["pin_outward"]
+                    ):
+                        continue
                     nudge = min(0.2, length * 0.5)
                     ux, uy = dx / length, dy / length
                     if start_at_pin:
