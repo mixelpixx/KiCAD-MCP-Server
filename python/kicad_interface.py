@@ -403,7 +403,7 @@ try:
     from commands.board import BoardCommands
     from commands.board.origin import BoardOriginCommands
     from commands.board.outline import TEXT_STYLES
-    from commands.component import ComponentCommands
+    from commands.component import ComponentCommands, requested_position
     from commands.connection_schematic import ConnectionManager
     from commands.datasheet_manager import DatasheetManager
     from commands.design_rules import DesignRuleCommands
@@ -6480,10 +6480,15 @@ print("ok")
         """IPC handler for move_component - moves component with real-time UI update"""
         try:
             reference = params.get("reference", params.get("componentId", ""))
-            position = params.get("position", {})
-            x = position.get("x", 0) if isinstance(position, dict) else params.get("x", 0)
-            y = position.get("y", 0) if isinstance(position, dict) else params.get("y", 0)
-            unit = position.get("unit", "mm") if isinstance(position, dict) else "mm"
+            position = requested_position(params)
+            if not position:
+                # Without this the move went to (0, 0)
+                return {
+                    "success": False,
+                    "message": "Missing parameters",
+                    "errorDetails": "position (or x and y in mm) is required",
+                }
+            x, y, unit = position["x"], position["y"], position["unit"]
             rotation = params.get("rotation")
 
             # Convert to mm since ipc_backend.move_component expects mm
