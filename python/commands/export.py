@@ -567,9 +567,15 @@ class ExportCommands:
             output_path = os.path.abspath(os.path.expanduser(output_path))
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-            # Get all components
+            # Get all components, leaving out footprints marked "Exclude from
+            # bill of materials" (mounting holes, logos, test points), as
+            # KiCad's own BOM export does.
             components = []
+            excluded = []
             for module in self.board.GetFootprints():
+                if module.IsExcludedFromBOM():
+                    excluded.append(module.GetReference())
+                    continue
                 component = {
                     "reference": module.GetReference(),
                     "value": module.GetValue(),
@@ -625,6 +631,7 @@ class ExportCommands:
                     "format": format,
                     "componentCount": len(components),
                 },
+                "excludedFromBom": sorted(excluded),
             }
 
         except Exception as e:
