@@ -511,3 +511,30 @@ def test_group_components_names_an_unnamed_group_by_uuid_with_real_pcbnew() -> N
     assert result["success"] is False, result
     assert "(in '')" not in result["message"]
     assert unnamed.m_Uuid.AsString() in result["message"]
+
+
+def test_get_net_pads_lists_only_the_boards_layers_for_a_through_hole_pad() -> None:
+    """A PTH pad's layer set holds every copper layer KiCad supports; the
+    payload lists only those the board has, not In1.Cu..In30.Cu."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    board.SetCopperLayerCount(4)
+    net = pcbnew.NETINFO_ITEM(board, "N1")
+    board.Add(net)
+
+    fp = _placed_footprint(pcbnew, board, "J1", 10)
+    pad = pcbnew.PAD(fp)
+    pad.SetNumber("1")
+    pad.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+    pad.SetLayerSet(pcbnew.PAD.PTHMask())
+    pad.SetDrillSize(pcbnew.VECTOR2I(pcbnew.FromMM(1.0), pcbnew.FromMM(1.0)))
+    fp.Add(pad)
+    pad.SetNet(net)
+
+    result = ComponentCommands(board=board).get_net_pads({"net": "N1"})
+    assert result["success"] is True, result
+    assert result["padCount"] == 1
+    copper = [name for name in result["pads"][0]["layers"] if name.endswith(".Cu")]
+    assert sorted(copper) == ["B.Cu", "F.Cu", "In1.Cu", "In2.Cu"], result["pads"][0]["layers"]
