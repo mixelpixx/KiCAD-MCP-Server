@@ -477,6 +477,15 @@ class BoardOutlineCommands:
                 fp_name = footprint_lib_id
             module.SetFPID(pcbnew.LIB_ID(lib_name, fp_name))
 
+            # Like every footprint in KiCad's MountingHole library, a hole is not
+            # a part to buy or place: keep it out of the BOM and the position
+            # (pick-and-place) files.
+            module.SetAttributes(
+                module.GetAttributes()
+                | pcbnew.FP_EXCLUDE_FROM_BOM
+                | pcbnew.FP_EXCLUDE_FROM_POS_FILES
+            )
+
             # Create the pad for the hole
             pad = pcbnew.PAD(module)
             pad.SetNumber(1)
