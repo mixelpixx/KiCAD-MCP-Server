@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pcbnew
 from commands.routing import (
     persist_net_assignment_to_project,
+    persist_netclass_to_project,
     register_membership_in_project_settings,
     set_net_class_in_memory,
 )
@@ -73,6 +74,41 @@ class DesignRuleCommands:
             if custom_values_set:
                 design_settings.UseCustomTrackViaSize(True)
 
+            # The custom track/via size is editor state: KiCad does not save it,
+            # so on its own the "default" width and via were gone after a save
+            # and reload. The saved defaults are the Default net class, which
+            # lives in the .kicad_pro. Update it in memory and in the file, as
+            # create_netclass does for its classes.
+            warnings: List[str] = []
+            default_props = {
+                "track_width": params.get("trackWidth"),
+                "via_diameter": params.get("viaDiameter"),
+                "via_drill": params.get("viaDrill"),
+            }
+            if any(v is not None for v in default_props.values()):
+                try:
+                    default_class = design_settings.m_NetSettings.GetDefaultNetclass()
+                    for key, setter in (
+                        ("track_width", "SetTrackWidth"),
+                        ("via_diameter", "SetViaDiameter"),
+                        ("via_drill", "SetViaDrill"),
+                    ):
+                        value = default_props[key]
+                        if value is not None:
+                            getattr(default_class, setter)(int(value * scale))
+                except Exception as exc:
+                    warnings.append(f"Default net class not updated in memory: {exc}")
+                pro_path = None
+                try:
+                    board_path = self.board.GetFileName()
+                    if board_path:
+                        pro_path = str(Path(board_path).with_suffix(".kicad_pro"))
+                except Exception:
+                    pro_path = None
+                persist = persist_netclass_to_project(pro_path, "Default", default_props)
+                if persist.get("warning"):
+                    warnings.append(persist["warning"])
+
             # Set micro via settings (use properties - methods removed in KiCAD 9.0)
             if "microViaDiameter" in params:
                 design_settings.m_MicroViasMinSize = int(params["microViaDiameter"] * scale)
@@ -123,11 +159,14 @@ class DesignRuleCommands:
                 "viasMinAnnularWidth": design_settings.m_ViasMinAnnularWidth / scale,
             }
 
-            return {
+            result = {
                 "success": True,
                 "message": "Updated design rules",
                 "rules": response_rules,
             }
+            if warnings:
+                result["warnings"] = warnings
+            return result
 
         except Exception as e:
             logger.error(f"Error setting design rules: {str(e)}")
