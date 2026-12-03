@@ -559,3 +559,34 @@ def test_check_courtyard_overlaps_ignores_the_courtyard_line_width_with_real_pcb
     pairs = [(o["a"], o["b"]) for o in result["overlaps"]]
     assert pairs == [("C1", "D1")], result["overlaps"]
     assert result["overlaps"][0]["overlap_x_mm"] == pytest.approx(0.1, abs=0.02)
+
+
+def test_tools_refuse_a_layer_the_board_does_not_have() -> None:
+    """GetLayerID() resolves In1.Cu on any board; on a two-layer board the tools
+    used to add a pour, a track or text there and report success."""
+    import pcbnew
+    from commands.board.outline import BoardOutlineCommands
+    from commands.routing import RoutingCommands
+
+    board = pcbnew.BOARD()
+    assert board.GetCopperLayerCount() == 2
+    net = pcbnew.NETINFO_ITEM(board, "GND")
+    board.Add(net)
+    routing = RoutingCommands(board)
+    square = [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}, {"x": 0, "y": 10}]
+
+    pour = routing.add_copper_pour({"net": "GND", "layer": "In1.Cu", "points": square})
+    assert pour["success"] is False and "not enabled" in pour["errorDetails"], pour
+    trace = routing.route_trace(
+        {"start": {"x": 0, "y": 0}, "end": {"x": 5, "y": 5}, "layer": "In2.Cu", "width": 0.2}
+    )
+    assert trace["success"] is False and "not enabled" in trace["errorDetails"], trace
+    text = BoardOutlineCommands(board).add_text(
+        {"text": "X", "position": {"x": 1, "y": 1}, "layer": "In1.Cu", "size": 1}
+    )
+    assert text["success"] is False and "not enabled" in text["errorDetails"], text
+    assert len(board.Zones()) == 0 and len(board.GetTracks()) == 0
+
+    # The board's own layers still work.
+    pour = routing.add_copper_pour({"net": "GND", "layer": "B.Cu", "points": square})
+    assert pour["success"] is True, pour
