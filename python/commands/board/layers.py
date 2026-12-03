@@ -170,6 +170,14 @@ class BoardLayerCommands:
                     "message": "Layer not found",
                     "errorDetails": f"Layer '{layer}' does not exist",
                 }
+            if not self.board.IsLayerEnabled(layer_id):
+                # GetLayerID knows every layer KiCad supports, In30.Cu included;
+                # only the enabled ones exist on this board.
+                return {
+                    "success": False,
+                    "message": "Layer not found",
+                    "errorDetails": f"Layer '{layer}' is not enabled on this board",
+                }
 
             # Set active layer
             self.board.SetActiveLayer(layer_id)
