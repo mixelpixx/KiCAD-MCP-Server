@@ -20,6 +20,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
   value such as `<1R` no longer breaks the table. JSON keeps `references` as a
   list.
 
+- **`set_design_rules` keeps the default track width and via size after a
+  save.** They were written only to the editor's custom track and via size,
+  which KiCad never saves, so a reopened board was back to its old defaults.
+  They now also go to the Default net class, both in the open board and in
+  the `.kicad_pro`, which is what a reopen in KiCad, kicad-cli or a new server
+  process reads. If either half can't be applied, the reply says so in a new
+  `warnings` list.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
