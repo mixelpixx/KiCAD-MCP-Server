@@ -849,7 +849,7 @@ COMPONENT_TOOLS = [
     {
         "name": "rotate_component",
         "title": "Rotate Component",
-        "description": "Rotates a component by specified angle. Rotation is cumulative with existing rotation.",
+        "description": "Sets a component's rotation to an absolute angle. The angle replaces the current rotation; it is not added to it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -859,7 +859,7 @@ COMPONENT_TOOLS = [
                 },
                 "angle": {
                     "type": "number",
-                    "description": "Rotation angle in degrees (positive = counterclockwise)",
+                    "description": "Absolute rotation angle in degrees (positive = counterclockwise)",
                 },
             },
             "required": ["reference", "angle"],
