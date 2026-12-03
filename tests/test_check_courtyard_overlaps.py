@@ -59,6 +59,10 @@ def _make_fp(ref, x_mm, y_mm, half_w_mm=2.0, half_h_mm=1.5, rotation_deg=0.0):
     bbox.GetRight.return_value = _mm_to_nm(x_mm + half_w_mm)
     bbox.GetBottom.return_value = _mm_to_nm(y_mm + half_h_mm)
     ct.BBox.return_value = bbox
+    chain = MagicMock()
+    chain.BBox.return_value = bbox
+    chain.Width.return_value = 0
+    ct.Outline.return_value = chain
     fp.GetCourtyard.return_value = ct
 
     fp_bbox = MagicMock()
@@ -305,6 +309,7 @@ def _make_multi_outline_fp(ref, x_mm, y_mm, outlines):
     for o in absolute:
         chain = MagicMock()
         chain.BBox.return_value = _mock_box(*o)
+        chain.Width.return_value = 0
         chains.append(chain)
     ct.Outline.side_effect = lambda i: chains[i]
     fp.GetCourtyard.return_value = ct
