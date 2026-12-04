@@ -2,6 +2,7 @@
 Project-related command implementations for KiCAD interface
 """
 
+import json
 import logging
 import os
 import shutil
@@ -39,6 +40,33 @@ def normalize_fs_path(path: Optional[str]) -> Optional[str]:
     except OSError:  # pragma: no cover - realpath is best effort
         pass
     return os.path.normcase(candidate)
+
+
+def _copy_template_project_rules(template_board_path: str, project_path: str) -> None:
+    """Copy design rules and net classes from the template's .kicad_pro.
+
+    KiCad keeps the board's design rules (minimum clearance, track widths, via
+    sizes, ...) and net classes in the project file, not in the .kicad_pcb, so
+    copying the template board's design settings alone loses them on save.
+    """
+    template_pro = Path(template_board_path).with_suffix(".kicad_pro")
+    if not template_pro.is_file():
+        return
+    try:
+        template_data = json.loads(template_pro.read_text(encoding="utf-8"))
+        project_data = json.loads(Path(project_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning(f"Could not read project rules from {template_pro}: {e}")
+        return
+    design_settings = template_data.get("board", {}).get("design_settings")
+    if design_settings:
+        project_data.setdefault("board", {})["design_settings"] = design_settings
+    classes = template_data.get("net_settings", {}).get("classes")
+    if classes:
+        project_data.setdefault("net_settings", {})["classes"] = classes
+    with open(project_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(project_data, f, indent=2)
+        f.write("\n")
 
 
 class ProjectCommands:
@@ -85,13 +113,19 @@ class ProjectCommands:
             board.GetTitleBlock().SetDate(current_date)
 
             # If template is specified, try to load it
+            template_board = None
             if template:
                 template_path = os.path.expanduser(template)
                 if os.path.exists(template_path):
                     template_board = pcbnew.LoadBoard(template_path)
-                    # Copy settings from template
+                    # Copy settings from template. The design settings carry the
+                    # copper layer count, enabled layers and stackup; the user
+                    # names and types of the layers live on the board itself
+                    # (pcbnew's BOARD has no SetLayerStack).
                     board.SetDesignSettings(template_board.GetDesignSettings())
-                    board.SetLayerStack(template_board.GetLayerStack())
+                    for layer_id in template_board.GetEnabledLayers().Seq():
+                        board.SetLayerName(layer_id, template_board.GetLayerName(layer_id))
+                        board.SetLayerType(layer_id, template_board.GetLayerType(layer_id))
 
             # Save the board
             board_path = project_path.replace(".kicad_pro", ".kicad_pcb")
@@ -164,6 +198,8 @@ class ProjectCommands:
             # full structure KiCad 10 itself writes for a new project, with the
             # sheets entry pointing at the real schematic root-sheet UUID.
             write_kicad_pro(project_path, sheet_uuid=schematic_root_uuid)
+            if template_board is not None:
+                _copy_template_project_rules(template_path, project_path)
 
             self.board = board
 
