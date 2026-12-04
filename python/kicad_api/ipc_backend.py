@@ -772,6 +772,44 @@ class IPCBoardAPI(BoardAPI):
             logger.error(f"Failed to get enabled layers: {e}")
             return []
 
+    def set_active_layer(self, layer_name: str) -> Dict[str, Any]:
+        """Make a layer the PCB editor's active layer.
+
+        The active layer is editor state, so this only exists on a live board.
+        """
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+
+        board = self._get_board()
+        try:
+            # Also resolves user-defined layer names (KiCad 10.0.6+).
+            layer = board.get_layer_by_name(layer_name)
+        except Exception:
+            # kipy enum names follow KiCad's canonical names (In3.Cu -> BL_In3_Cu).
+            enum_name = "BL_" + layer_name.replace(".", "_")
+            layer = (
+                BoardLayer.Value(enum_name)
+                if enum_name in BoardLayer.keys()
+                else BoardLayer.BL_UNDEFINED
+            )
+        if layer == BoardLayer.BL_UNDEFINED:
+            return {
+                "success": False,
+                "message": "Layer not found",
+                "errorDetails": f"Layer '{layer_name}' does not exist",
+            }
+        if layer not in board.get_enabled_layers():
+            return {
+                "success": False,
+                "message": "Layer not found",
+                "errorDetails": f"Layer '{layer_name}' is not enabled on this board",
+            }
+        board.set_active_layer(layer)
+        return {
+            "success": True,
+            "message": f"Set active layer to: {layer_name}",
+            "layer": {"name": layer_name, "id": int(board.get_active_layer())},
+        }
+
     def list_components(self) -> List[Dict[str, Any]]:
         """List all components (footprints) on the board."""
         try:
