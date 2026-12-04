@@ -2143,7 +2143,8 @@ class RoutingCommands:
             # Report the nets that were actually written, not the ones requested.
             nets_map = self.board.GetNetInfo().NetsByName()
             resolved_names = {n: resolve_board_net_name(nets_map, n) for n in nets}
-            found = [r for r in resolved_names.values() if r]
+            # "GND" and "/GND" can resolve to the same board net: list it once.
+            found = list(dict.fromkeys(r for r in resolved_names.values() if r))
             missing = [n for n, r in resolved_names.items() if not r]
             assigned: List[str] = []
             if found:
