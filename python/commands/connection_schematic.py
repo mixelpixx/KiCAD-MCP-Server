@@ -94,6 +94,51 @@ class ConnectionManager:
         return "label"
 
     @staticmethod
+    def _power_symbol_for_net(schematic_path: Path, net_name: str) -> Optional[str]:
+        """lib_id of a power symbol that already names ``net_name`` in the project.
+
+        Power symbols are global, but they are not global labels: a local label
+        of the same name on a sub-sheet stays on its own sheet-local net (#634).
+        """
+        from utils.symbol_instances import placed_power_symbols
+
+        try:
+            for sheet in ConnectionManager._project_sheets(schematic_path):
+                lib_id = placed_power_symbols(sheet.read_text(encoding="utf-8")).get(net_name)
+                if lib_id:
+                    return lib_id
+        except OSError as e:
+            logger.warning(f"Could not look for power symbol '{net_name}': {e}")
+        return None
+
+    @staticmethod
+    def _place_power_symbol(schematic_path: Path, lib_id: str, net_name: str, at: list) -> str:
+        """Place ``lib_id`` with its pin at ``at``; returns the reference it got."""
+        from commands.dynamic_symbol_loader import DynamicSymbolLoader
+        from utils.power_reference import allocate_power_reference
+
+        schematic_file = Path(schematic_path)
+        project_path = schematic_file.parent
+        for ancestor in schematic_file.parents:
+            if (ancestor / "sym-lib-table").exists() or any(ancestor.glob("*.kicad_pro")):
+                project_path = ancestor
+                break
+        library, symbol = lib_id.split(":", 1)
+        reference = allocate_power_reference(schematic_file) or "#PWR?"
+        # A power symbol's single pin sits at the symbol origin.
+        DynamicSymbolLoader(project_path=project_path).add_component(
+            schematic_file,
+            library,
+            symbol,
+            reference=reference,
+            value=net_name,
+            x=at[0],
+            y=at[1],
+            project_path=project_path,
+        )
+        return reference
+
+    @staticmethod
     def connect_to_net(
         schematic_path: Path, component_ref: str, pin_name: str, net_name: str
     ) -> Dict[str, Any]:
@@ -155,18 +200,27 @@ class ConnectionManager:
                 logger.error(msg)
                 return {"success": False, "message": msg}
 
-            # Add label at the end of the stub using WireManager
+            # End the stub on what names the net in this project: a global
+            # label, a power symbol, or else a local label.
             label_type = ConnectionManager._label_type_for_net(schematic_path, net_name)
-            label_success = WireManager.add_label(
+            power_lib_id = None
+            if label_type == "label":
+                power_lib_id = ConnectionManager._power_symbol_for_net(schematic_path, net_name)
+            power_reference = None
+            if power_lib_id:
+                label_type = "power_symbol"
+                power_reference = ConnectionManager._place_power_symbol(
+                    schematic_path, power_lib_id, net_name, stub_end
+                )
+            elif not WireManager.add_label(
                 schematic_path, net_name, stub_end, label_type=label_type
-            )
-            if not label_success:
+            ):
                 msg = f"Failed to add net label '{net_name}'"
                 logger.error(msg)
                 return {"success": False, "message": msg}
 
             logger.info(f"Connected {component_ref}/{pin_name} to net '{net_name}'")
-            return {
+            result = {
                 "success": True,
                 "message": f"Connected {component_ref}/{pin_name} to net '{net_name}'",
                 "pin_location": pin_loc,
@@ -174,6 +228,9 @@ class ConnectionManager:
                 "label_type": label_type,
                 "wire_stub": [pin_loc, stub_end],
             }
+            if power_lib_id:
+                result["power_symbol"] = {"reference": power_reference, "lib_id": power_lib_id}
+            return result
 
         except Exception as e:
             logger.error(f"Error connecting to net: {e}")

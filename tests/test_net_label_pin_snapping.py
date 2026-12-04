@@ -330,6 +330,90 @@ class TestConnectToNetRicherResponse:
         assert result["label_type"] == "label"
         assert mock_add_label.call_args.kwargs["label_type"] == "label"
 
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_net_named_by_a_power_symbol_gets_that_power_symbol(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        """Power symbols are global but are not global labels: a local label on
+        a sub-sheet left the pin on its own /child/+1V8 net (#634)."""
+        from commands.connection_schematic import ConnectionManager
+
+        (tmp_path / "board.kicad_pro").write_text("{}\n", encoding="utf-8")
+        (tmp_path / "board.kicad_sch").write_text(POWER_SHEET, encoding="utf-8")
+        child = tmp_path / "child.kicad_sch"
+        child.write_text("(kicad_sch)\n", encoding="utf-8")
+
+        with patch.object(
+            ConnectionManager, "_place_power_symbol", return_value="#PWR0002"
+        ) as place:
+            result = ConnectionManager.connect_to_net(child, "R99", "1", "+1V8")
+
+        assert result["success"] is True
+        assert result["label_type"] == "power_symbol"
+        assert result["power_symbol"] == {"reference": "#PWR0002", "lib_id": "MyLib:+1V8"}
+        place.assert_called_once_with(child, "MyLib:+1V8", "+1V8", result["label_location"])
+        mock_add_label.assert_not_called()
+
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_a_symbol_without_the_power_flag_does_not_name_the_net(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        from commands.connection_schematic import ConnectionManager
+
+        sheet = tmp_path / "board.kicad_sch"
+        sheet.write_text(POWER_SHEET.replace("\t\t\t(power)\n", ""), encoding="utf-8")
+
+        result = ConnectionManager.connect_to_net(sheet, "R1", "1", "+1V8")
+        assert result["label_type"] == "label"
+        assert mock_add_label.call_args.kwargs["label_type"] == "label"
+
+
+POWER_SHEET = """(kicad_sch
+\t(lib_symbols
+\t\t(symbol "MyLib:+1V8"
+\t\t\t(power)
+\t\t\t(property "Reference" "#PWR"
+\t\t\t)
+\t\t\t(property "Value" "+1V8"
+\t\t\t)
+\t\t)
+\t)
+\t(symbol
+\t\t(lib_id "MyLib:+1V8")
+\t\t(at 10 10 0)
+\t\t(unit 1)
+\t\t(property "Reference" "#PWR0001"
+\t\t)
+\t\t(property "Value" "+1V8"
+\t\t)
+\t)
+)
+"""
+
+
+@pytest.mark.unit
+def test_placed_power_symbols_maps_values_to_lib_ids() -> None:
+    from utils.symbol_instances import placed_power_symbols
+
+    assert placed_power_symbols(POWER_SHEET) == {"+1V8": "MyLib:+1V8"}
+    assert placed_power_symbols(POWER_SHEET.replace("\t\t\t(power)\n", "")) == {}
+
 
 # ---------------------------------------------------------------------------
 # 4. connect_passthrough – uses dict return correctly
