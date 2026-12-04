@@ -3084,8 +3084,10 @@ def _write_board_copy(board: Any, path: str) -> None:
 
 
 def _run_drc(cli: str, args: List[str], timeout_s: float) -> None:
+    # --all-track-errors: by default DRC reports only the first clearance error per
+    # track, so of several vias too close to one track some went unreported and stayed.
     subprocess.run(
-        [cli, "pcb", "drc", *args],
+        [cli, "pcb", "drc", "--all-track-errors", *args],
         capture_output=True,
         timeout=timeout_s,
         check=False,
