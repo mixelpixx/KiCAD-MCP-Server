@@ -101,6 +101,8 @@ def test_drc_child_gets_its_own_stdin_and_no_console(project, harness):
     routing._drc_reject_vias(project, [_via("a", 1, 1)])
     ((cmd, kwargs),) = harness["calls"]
     assert cmd[:3] == ["/usr/bin/kicad-cli", "pcb", "drc"] and "--refill-zones" in cmd
+    # one error per track by default: several vias next to one track went unreported
+    assert "--all-track-errors" in cmd
     assert kwargs["stdin"] is subprocess.DEVNULL
     assert "creationflags" in kwargs
     assert 0 < kwargs["timeout"] <= routing._DRC_VERIFY_BUDGET_S
@@ -122,6 +124,7 @@ def test_without_refill_zone_violations_are_ignored(project, harness):
     removed, note = routing._drc_reject_vias(project, [a, b])
     assert [r["x"] for r in removed] == [2.0]  # the stale fill is no evidence against via a
     assert "--refill-zones" not in harness["calls"][1][0]
+    assert "--all-track-errors" in harness["calls"][1][0]
     assert note and "refill" in note
 
 
