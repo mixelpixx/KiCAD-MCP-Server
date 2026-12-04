@@ -5,9 +5,9 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 263
-**Tools indexed for keyword discovery:** 263 in 21 categories
-**Last updated:** 2026-11-22
+**Tools registered on the server:** 265
+**Tools indexed for keyword discovery:** 265 in 21 categories
+**Last updated:** 2026-12-04
 
 ## How to read this document
 
@@ -147,7 +147,7 @@ _Source: `src/tools/routing.ts`_
 
 ---
 
-## Design Rules and DRC (9 tools)
+## Design Rules and DRC (11 tools)
 
 _Source: `src/tools/design-rules.ts`_
 
@@ -159,6 +159,8 @@ _Source: `src/tools/design-rules.ts`_
 | `assign_net_to_class`         | Assign net to a net class                                                                                                                       | `drc`     |
 | `set_layer_constraints`       | Set layer-specific constraints                                                                                                                  | `drc`     |
 | `set_voltage_clearance_rules` | Clearance/creepage rules graded by working voltage between net classes                                                                          | `drc`     |
+| `analyze_copper_resistance`   | (no description in source)                                                                                                                      | `drc`     |
+| `check_track_widths`          | List the track widths used on each net and flag nets routed in more than one width.                                                             | `drc`     |
 | `check_clearance`             | Check clearance between two items                                                                                                               | `drc`     |
 | `audit_via_nets`              | Compare every via's net in the saved board with a reference board (a .kicad_pcb file or a git revision such as HEAD) and list vias whose net... | `drc`     |
 | `get_drc_violations`          | Get DRC violation list (filter by severity)                                                                                                     | `drc`     |
@@ -545,7 +547,7 @@ _Source: `src/tools/toolboxes.ts`_
 | `board.ts`               | Board Management                       | 22      |
 | `component.ts`           | Component Management                   | 27      |
 | `routing.ts`             | Routing                                | 19      |
-| `design-rules.ts`        | Design Rules and DRC                   | 9       |
+| `design-rules.ts`        | Design Rules and DRC                   | 11      |
 | `export.ts`              | Export and Fabrication Output          | 27      |
 | `schematic.ts`           | Schematic                              | 50      |
 | `schematic-batch.ts`     | Schematic Batch Operations             | 9       |
@@ -568,18 +570,18 @@ _Source: `src/tools/toolboxes.ts`_
 | `digikey-api.ts`         | digikey-api.ts                         | 3       |
 | `gui-driver.ts`          | gui-driver.ts                          | 12      |
 | `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| **Total**                |                                        | **263** |
+| **Total**                |                                        | **265** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 263 of the 263 registered tools.
+These are the categories `search_tools` searches. They cover 265 of the 265 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
 | `board`                    | 18            |
 | `component`                | 23            |
 | `export`                   | 27            |
-| `drc`                      | 10            |
+| `drc`                      | 12            |
 | `schematic`                | 39            |
 | `library`                  | 9             |
 | `symbol_library`           | 17            |
@@ -597,6 +599,6 @@ These are the categories `search_tools` searches. They cover 263 of the 263 regi
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
-| **Indexed total**          | **263**       |
+| **Indexed total**          | **265**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **263**       |
+| **Registered total**       | **265**       |

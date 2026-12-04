@@ -4446,6 +4446,66 @@ ANALYSIS_TOOLS = [
             "required": ["net"],
         },
     },
+    {
+        "name": "analyze_copper_resistance",
+        "title": "Analyze Copper Resistance",
+        "description": (
+            "DC resistance of one net's copper between pairs of pads, by a 2-D "
+            "finite-difference solve: the net's tracks, arcs, pads and zone fills are "
+            "rasterised per copper layer, vias and plated holes join the layers as plated "
+            "barrels across the stack-up gaps, and the Laplace equation is solved with 1 V "
+            "and 0 V on the two pads. Copper at 1.72e-8 ohm m (20 C), thickness from the "
+            "board stack-up. Reports mOhm, and with current the drop and loss. A pair whose "
+            "pads are not joined by copper is reported as not connected."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "net": {
+                    "type": "string",
+                    "description": "Net name (NAME also finds /NAME), or a pad REF.PAD on the net",
+                },
+                "pairs": {
+                    "type": "array",
+                    "description": 'Pad pairs as "REF.PAD": [["U1.3", "J1.1"], ...]',
+                    "items": {"type": "array", "items": {"type": "string"}},
+                },
+                "current": {"type": "number", "description": "Current (A) for drop and loss"},
+                "cellMm": {"type": "number", "description": "Grid cell size (mm), default 0.1"},
+                "copperUm": {
+                    "type": "object",
+                    "description": 'Copper thickness override per layer (um), e.g. {"F.Cu": 70}',
+                },
+                "platingUm": {
+                    "type": "number",
+                    "description": "Via barrel plating thickness (um), default 25",
+                },
+            },
+            "required": ["net", "pairs"],
+        },
+    },
+    {
+        "name": "check_track_widths",
+        "title": "Check Track Widths",
+        "description": (
+            "Lists the track widths used on each net and flags nets routed in more than "
+            "one width (a neck-down on a power net)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "nets": {
+                    "type": "array",
+                    "description": "Only these nets (default all)",
+                    "items": {"type": "string"},
+                },
+                "onlyMultiple": {
+                    "type": "boolean",
+                    "description": "List only the nets with more than one width",
+                },
+            },
+        },
+    },
 ]
 
 # The worker's Python-direct tools/list must expose the same arguments as the MCP server.

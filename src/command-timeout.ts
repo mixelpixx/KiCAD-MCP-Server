@@ -53,6 +53,8 @@ export const LONG_RUNNING_COMMANDS = [
   // had failed.
   "batch_move_components",
   "batch_set_schematic_property_positions",
+  // A sparse solve per pad pair; a large pour at a fine cell size takes minutes.
+  "analyze_copper_resistance",
 ] as const;
 
 /**

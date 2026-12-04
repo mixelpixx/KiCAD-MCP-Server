@@ -4,6 +4,25 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### New Tools
+
+- **`analyze_copper_resistance` and `check_track_widths`: what a net's
+  copper really does.** `analyze_copper_resistance` gives the DC resistance
+  between pairs of pads (`REF.PAD`) of one net from a 2-D finite-difference
+  solve: the net's tracks, arcs, pads and zone fills are rasterised per copper
+  layer (0.1 mm cells by default), vias and plated holes join the layers as
+  plated barrels across the stack-up's dielectric gaps, and the Laplace
+  equation is solved with SciPy. Pours, neck-downs, thermal spokes and via
+  count are all in the result, which a sum of L/W over the tracks misses. With
+  a current it also gives the drop and the loss; pads that copper does not
+  join are reported as not connected. Copper thickness comes from the board
+  stack-up and can be overridden per layer. A 10 mm x 1 mm strip of 35 um
+  copper gives the textbook 4.9 mOhm. The net can be named by one of its pads
+  (`D23.1`). `check_track_widths` lists each net's track widths and flags
+  nets routed in more than one. Both are read-only. The solver needs `numpy`
+  and `scipy`, now in `requirements.txt`; without them the tool says so and
+  the server runs as before.
+
 ### Bug Fixes
 
 - **`export_bom` leaves out footprints marked "Exclude from bill of
