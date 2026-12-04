@@ -140,7 +140,7 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
   // ------------------------------------------------------
   server.tool(
     "set_active_layer",
-    "Set the currently active PCB layer by name (e.g. F.Cu, B.Cu).",
+    "Set the active layer of the PCB editor in a running KiCad (IPC backend) by name (e.g. F.Cu, B.Cu). Fails without a live KiCad: the active layer is editor state.",
     {
       layer: z.string().describe("Layer name to set as active"),
     },

@@ -1585,7 +1585,9 @@ class RoutingCommands:
             bbox_box = None
             if bbox:
                 bbox_unit = bbox.get("unit", "mm")
-                bbox_scale = scale if bbox_unit == "mm" else 25400000
+                bbox_scale = (
+                    scale if bbox_unit == "mm" else (25400 if bbox_unit == "mil" else 25400000)
+                )
                 bbox_box = (
                     int(bbox.get("x1", 0) * bbox_scale),
                     int(bbox.get("y1", 0) * bbox_scale),
