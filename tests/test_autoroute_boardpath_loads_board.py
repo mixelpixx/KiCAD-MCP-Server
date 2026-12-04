@@ -22,6 +22,7 @@ HANDLERS = (
     "board_commands",
     "component_commands",
     "net_copper_commands",
+    "copper_resistance_commands",
     "routing_commands",
     "stackup_commands",
     "via_summary_commands",

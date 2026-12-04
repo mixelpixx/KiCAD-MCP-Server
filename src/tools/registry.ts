@@ -123,6 +123,8 @@ export const toolCategories: ToolCategory[] = [
       "assign_net_to_class",
       "set_layer_constraints",
       "set_voltage_clearance_rules",
+      "analyze_copper_resistance",
+      "check_track_widths",
       "check_clearance",
       "audit_via_nets",
       "get_drc_violations",

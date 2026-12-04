@@ -44,6 +44,12 @@ module = [
     "win32con",
     "win32gui",
     "win32process",
+    # Imported by utils/copper_resistance.py. The pre-commit mypy hook runs in
+    # its own venv without them.
+    "numpy",
+    "numpy.*",
+    "scipy",
+    "scipy.*",
 ]
 ignore_missing_imports = true
 
