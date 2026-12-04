@@ -45,7 +45,13 @@ def test_handler_reads_schema_key_traceUuid():
     iface = _make_iface()
     iface._ipc_modify_trace({"traceUuid": "abc-123", "width": 0.3})
     _, kwargs = iface.ipc_board_api.modify_track.call_args
-    assert kwargs == {"uuid": "abc-123", "width": 0.3, "layer": None, "net_name": None}
+    assert kwargs == {
+        "uuid": "abc-123",
+        "width": 0.3,
+        "layer": None,
+        "net_name": None,
+        "position": None,
+    }
 
 
 def test_handler_accepts_legacy_uuid_key():
