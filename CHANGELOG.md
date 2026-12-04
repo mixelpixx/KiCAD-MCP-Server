@@ -125,6 +125,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   back as success with no report. It now fails with the reason, and the
   report's folder is created if it doesn't exist.
 
+- **`connect_to_net` connects a sub-sheet pin to a global net.** It always
+  placed a local label, so a pin on a sub-sheet connected to a net that the
+  project names with a global label ended up alone on a sheet-local net (for
+  example `/RP2040/in2`), and KiCad's ERC reported `same_local_global_label`.
+  When any schematic in the project folder already has a global label of that
+  name, it now places a global label. The reply's new `label_type` field says
+  which kind was used.
+
+- **`rotate_component`'s JSON-RPC description says the angle is absolute.** It
+  said the rotation was added to the current one, while both backends set the
+  angle outright: a part at 90° with `angle: 45` ends at 45°, not 135°.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
