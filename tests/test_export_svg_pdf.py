@@ -183,3 +183,54 @@ def test_pdf_unknown_color_mode_is_refused(plotter, tmp_path):
     assert result["success"] is False
     assert "colorMode" in result["message"]
     plotter.OpenPlotfile.assert_not_called()
+
+
+@pytest.mark.unit
+def test_pdf_fails_when_kicad_cannot_open_the_plot_file(plotter, tmp_path):
+    plotter.OpenPlotfile.return_value = False
+
+    result = _commands().export_pdf({"outputPath": str(tmp_path / "board.pdf")})
+
+    assert result["success"] is False
+    plotter.PlotLayer.assert_not_called()
+
+
+@pytest.mark.unit
+def test_pdf_fails_when_no_layer_was_plotted(plotter, tmp_path):
+    written = tmp_path / "demo-board.pdf"
+    written.write_bytes(b"%PDF")
+    plotter.GetPlotFileName.return_value = str(written)
+
+    result = _commands().export_pdf(
+        {"outputPath": str(tmp_path / "board.pdf"), "layers": ["Nope.Layer"]}
+    )
+
+    assert result["success"] is False
+    assert result["errorDetails"] == "No layer was plotted"
+
+
+@pytest.mark.unit
+def test_pdf_fails_when_plot_layer_returns_false(plotter, tmp_path):
+    written = tmp_path / "demo-board.pdf"
+    written.write_bytes(b"%PDF")
+    plotter.GetPlotFileName.return_value = str(written)
+    plotter.PlotLayer.return_value = False
+
+    result = _commands().export_pdf({"outputPath": str(tmp_path / "board.pdf"), "layers": ["F.Cu"]})
+
+    assert result["success"] is False
+    assert result["errorDetails"] == "No layer was plotted"
+
+
+@pytest.mark.unit
+def test_pdf_strips_extension_with_splitext_regardless_of_case(plotter, tmp_path):
+    import pcbnew
+
+    written = tmp_path / "demo-my.pdf.board.pdf"
+    written.write_bytes(b"%PDF")
+    plotter.GetPlotFileName.return_value = str(written)
+
+    result = _commands().export_pdf({"outputPath": str(tmp_path / "my.pdf.board.PDF")})
+
+    assert result["success"] is True, result
+    plotter.OpenPlotfile.assert_called_once_with("my.pdf.board", pcbnew.PLOT_FORMAT_PDF, "")
