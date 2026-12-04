@@ -7,6 +7,7 @@ import math
 from typing import Any, Dict, Optional
 
 import pcbnew
+from commands.component import requested_position
 from utils.board_items import delete_board_item
 
 logger = logging.getLogger("kicad_interface")
@@ -545,7 +546,7 @@ class BoardOutlineCommands:
                 }
 
             text = params.get("text")
-            position = params.get("position")
+            position = requested_position(params)
             layer = params.get("layer", "F.SilkS")
             size = params.get("size", 1.0)
             thickness = params.get("thickness", 0.15)
@@ -563,14 +564,14 @@ class BoardOutlineCommands:
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "text and position are required",
+                    "errorDetails": "text and position (or x and y in mm) are required",
                 }
 
             # Convert to internal units (nanometers)
             scale = (
                 1000000
-                if position.get("unit", "mm") == "mm"
-                else (25400 if position.get("unit", "mm") == "mil" else 25400000)
+                if position["unit"] == "mm"
+                else (25400 if position["unit"] == "mil" else 25400000)
             )  # mm, mil, or inch to nm
             x_nm = int(position["x"] * scale)
             y_nm = int(position["y"] * scale)
