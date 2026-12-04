@@ -608,12 +608,17 @@ class ExportCommands:
                 components = list(grouped.values())
 
             # Export based on format
+            default_fieldnames = (
+                ["value", "footprint", "quantity", "references"]
+                if group_by_value
+                else ["reference", "value", "footprint", "layer"]
+            )
             if format == "CSV":
-                self._export_bom_csv(output_path, components)
+                self._export_bom_csv(output_path, components, fieldnames=default_fieldnames)
             elif format == "XML":
                 self._export_bom_xml(output_path, components)
             elif format == "HTML":
-                self._export_bom_html(output_path, components)
+                self._export_bom_html(output_path, components, fieldnames=default_fieldnames)
             elif format == "JSON":
                 self._export_bom_json(output_path, components)
             else:
@@ -650,12 +655,22 @@ class ExportCommands:
             return ", ".join(str(v) for v in value)
         return str(value)
 
-    def _export_bom_csv(self, path: str, components: List[Dict[str, Any]]) -> None:
+    def _export_bom_csv(
+        self,
+        path: str,
+        components: List[Dict[str, Any]],
+        fieldnames: Optional[List[str]] = None,
+    ) -> None:
         """Export BOM to CSV format"""
         import csv
 
+        headers = (
+            list(components[0].keys())
+            if components
+            else (fieldnames or ["reference", "value", "footprint", "layer"])
+        )
         with open(path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=components[0].keys())
+            writer = csv.DictWriter(f, fieldnames=headers)
             writer.writeheader()
             writer.writerows(
                 {key: self._bom_cell(value) for key, value in comp.items()} for comp in components
@@ -674,15 +689,25 @@ class ExportCommands:
         tree = ET.ElementTree(root)
         tree.write(path, encoding="utf-8", xml_declaration=True)
 
-    def _export_bom_html(self, path: str, components: List[Dict[str, Any]]) -> None:
+    def _export_bom_html(
+        self,
+        path: str,
+        components: List[Dict[str, Any]],
+        fieldnames: Optional[List[str]] = None,
+    ) -> None:
         """Export BOM to HTML format"""
         from html import escape
 
+        headers = (
+            list(components[0].keys())
+            if components
+            else (fieldnames or ["reference", "value", "footprint", "layer"])
+        )
         html = ["<html><head><title>Bill of Materials</title></head><body>"]
         html.append("<table border='1'><tr>")
         # Headers
-        for key in components[0].keys():
-            html.append(f"<th>{key}</th>")
+        for key in headers:
+            html.append(f"<th>{escape(str(key))}</th>")
         html.append("</tr>")
         # Data
         for comp in components:
