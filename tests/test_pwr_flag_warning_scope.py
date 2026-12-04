@@ -38,6 +38,10 @@ is_rail = SchematicBatchCommands._is_power_net_name
         "VIN",
         "VBUS",
         "PWR",
+        "+5VA",
+        "+3V3A",
+        "3V3",
+        "+1V8_IO",
     ],
 )
 def test_rail_names(name):
@@ -46,7 +50,21 @@ def test_rail_names(name):
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "name", ["LED_PWR", "PWR_GOOD", "VIN_SENSE", "VBUS_DET", "UHP_12VAUX", "CAN_TERM", "SW_A"]
+    "name",
+    [
+        "LED_PWR",
+        "PWR_GOOD",
+        "VIN_SENSE",
+        "VBUS_DET",
+        "UHP_12VAUX",
+        "CAN_TERM",
+        "SW_A",
+        "GND_SENSE",
+        "VCC_EN",
+        "+5V_PG",
+        "VDD_OK",
+        "/GND_SNS",
+    ],
 )
 def test_signal_names(name):
     assert not is_rail(name)
@@ -76,3 +94,29 @@ def test_flag_on_a_label_directly(tmp_path):
     sch.write_text(SHEET, encoding="utf-8")
     assert SchematicBatchCommands._sheet_label_nets_at(str(sch), [(120.0, 60.0)]) == {"GND"}
     assert SchematicBatchCommands._sheet_label_nets_at(str(sch), [(10.0, 10.0)]) == set()
+
+
+TEE_SHEET = """(kicad_sch (version 20250114) (generator "eeschema")
+  (wire (pts (xy 100 50) (xy 120 50)) (stroke (width 0)) (uuid "w1"))
+  (wire (pts (xy 110 50) (xy 110 40)) (stroke (width 0)) (uuid "w2"))
+  (junction (at 110 50) (diameter 0) (color 0 0 0 0) (uuid "j1"))
+  (label "+12V" (at 115 50 0) (effects (font (size 1.27 1.27))) (uuid "l1"))
+  (label "SPARE" (at 130 50 0) (effects (font (size 1.27 1.27))) (uuid "l2"))
+)
+"""
+
+
+@pytest.mark.unit
+def test_flag_joined_through_a_t_junction(tmp_path):
+    """The flag's stub ends in the middle of the rail wire; the label sits mid-wire too."""
+    sch = tmp_path / "s.kicad_sch"
+    sch.write_text(TEE_SHEET, encoding="utf-8")
+    assert SchematicBatchCommands._sheet_label_nets_at(str(sch), [(110.0, 40.0)]) == {"+12V"}
+
+
+@pytest.mark.unit
+def test_flag_on_the_through_wire_reaches_the_branch(tmp_path):
+    sheet = TEE_SHEET.replace("(at 115 50 0)", "(at 110 45 0)")
+    sch = tmp_path / "s.kicad_sch"
+    sch.write_text(sheet, encoding="utf-8")
+    assert SchematicBatchCommands._sheet_label_nets_at(str(sch), [(100.0, 50.0)]) == {"+12V"}

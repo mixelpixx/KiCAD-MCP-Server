@@ -863,7 +863,34 @@ class SchematicBatchCommands:
     # those three count only as the whole name or with a digit (VIN2).
     _RAIL_PREFIXES = ("GND", "AGND", "DGND", "PGND", "VCC", "VDD", "AVCC")
     _RAIL_EXACT = ("VIN", "VBUS", "VBAT", "PWR", "POWER")
-    _RAIL_VOLTAGE_RE = re.compile(r"^[+-]\d+(?:\.\d+)?V\d*(?:$|_)")
+    # +5V, +3V3, +3.3V, +5VA, +3V3A, -12V, +12V_IN; also unsigned 3V3 / 5V.
+    _RAIL_VOLTAGE_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?V\d*[A-Z]?(?:$|_)")
+    # A rail word followed by one of these is a signal about the rail, not the
+    # rail: GND_SENSE, VCC_EN, +5V_PG, VDD_OK.
+    _SIGNAL_WORDS = frozenset(
+        (
+            "SENSE",
+            "SNS",
+            "EN",
+            "ENA",
+            "ENABLE",
+            "DET",
+            "DETECT",
+            "GOOD",
+            "PG",
+            "PGOOD",
+            "OK",
+            "FB",
+            "MON",
+            "ADC",
+            "CTRL",
+            "ON",
+            "OFF",
+            "FAULT",
+            "FLT",
+            "ALERT",
+        )
+    )
 
     @classmethod
     def _is_power_net_name(cls, name: str) -> bool:
@@ -873,6 +900,8 @@ class SchematicBatchCommands:
         word: LED_PWR, PWR_GOOD, VIN_SENSE.
         """
         n = name.rsplit("/", 1)[-1].upper()
+        if any(t in cls._SIGNAL_WORDS for t in n.split("_")[1:]):
+            return False
         if cls._RAIL_VOLTAGE_RE.match(n):
             return True
         if any(n.startswith(p) for p in cls._RAIL_PREFIXES):
@@ -881,7 +910,11 @@ class SchematicBatchCommands:
 
     @staticmethod
     def _sheet_label_nets_at(sch_path, points) -> set:
-        """Names of the labels at ``points`` or reached from them along wires."""
+        """Names of the labels at ``points`` or reached from them along wires.
+
+        Wires join where an end of one lies anywhere on another (a T-junction),
+        not only end to end, and a label counts wherever it sits on a reached wire.
+        """
         with open(sch_path, "r", encoding="utf-8") as f:
             data = sexpdata.loads(f.read())
 
@@ -905,16 +938,33 @@ class SchematicBatchCommands:
                 xy = [p for p in (pts or [])[1:] if isinstance(p, list) and str(p[0]) == "xy"]
                 if len(xy) == 2:
                     wires.append((key(xy[0][1], xy[0][2]), key(xy[1][1], xy[1][2])))
-        seen = {key(x, y) for x, y in points}
-        todo = list(seen)
+
+        def on_wire(pt, wire) -> bool:
+            (ax, ay), (bx, by) = wire
+            px, py = pt
+            if (bx - ax) * (py - ay) != (by - ay) * (px - ax):
+                return False
+            return min(ax, bx) <= px <= max(ax, bx) and min(ay, by) <= py <= max(ay, by)
+
+        starts = {key(x, y) for x, y in points}
+        reached = [i for i, w in enumerate(wires) if any(on_wire(p, w) for p in starts)]
+        seen = set(reached)
+        todo = list(reached)
         while todo:
-            pt = todo.pop()
-            for a, b in wires:
-                other = b if a == pt else a if b == pt else None
-                if other is not None and other not in seen:
-                    seen.add(other)
-                    todo.append(other)
-        return {n for pt in seen for n in labels.get(pt, [])}
+            w = wires[todo.pop()]
+            for j, other in enumerate(wires):
+                if j in seen:
+                    continue
+                # Either wire's end on the other: end to end, or a T either way round.
+                if any(on_wire(e, w) for e in other) or any(on_wire(e, other) for e in w):
+                    seen.add(j)
+                    todo.append(j)
+        hits = set(starts)
+        names = set()
+        for pt, names_here in labels.items():
+            if pt in hits or any(on_wire(pt, wires[i]) for i in seen):
+                names.update(names_here)
+        return names
 
     @classmethod
     def _pwr_flag_warnings(cls, sch_path, locator, placed):
