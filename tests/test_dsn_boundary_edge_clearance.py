@@ -94,3 +94,46 @@ def test_apply_edge_clearance_insets_the_outline(tmp_path: Any) -> None:
     FreeroutingCommands(board=board)._apply_edge_clearance(str(dsn))
     pts = _ring(dsn.read_text(encoding="utf-8"))
     assert min(p[0] for p in pts) == 300  # 500 um edge clearance - 200 um track clearance
+
+
+def _pad(left_nm: int, top_nm: int, right_nm: int, bottom_nm: int) -> Any:
+    pad = MagicMock()
+    bb = pad.GetBoundingBox.return_value
+    bb.GetLeft.return_value, bb.GetTop.return_value = left_nm, top_nm
+    bb.GetRight.return_value, bb.GetBottom.return_value = right_nm, bottom_nm
+    return pad
+
+
+def _board_with_pads(*pads: Any) -> Any:
+    board = MagicMock()
+    board.GetDesignSettings.return_value.m_CopperEdgeClearance = 500_000  # nm
+    fp = MagicMock()
+    fp.Pads.return_value = list(pads)
+    board.GetFootprints.return_value = [fp]
+    return board
+
+
+def test_pad_inside_the_edge_band_keeps_the_outline(tmp_path: Any) -> None:
+    """A pad 0.025 mm from the edge would sit outside an inset boundary.
+
+    Freerouting 2.5 still connects such a pad, but on a 30 x 15 mm test board it then
+    put the exit track and a via 0.28 mm from the edge, where the uninset boundary
+    gave one 0.33 mm exit track. The outline is left unchanged when a pad is in
+    the band.
+    """
+    original = _dsn("0 0  100000 0  100000 -50000  0 -50000  0 0")
+    dsn = tmp_path / "board.dsn"
+    dsn.write_text(original, encoding="utf-8")
+    edge_pad = _pad(25_000, 7_100_000, 825_000, 7_900_000)  # 0603 pad at the left edge
+    inner_pad = _pad(10_000_000, 10_000_000, 11_000_000, 11_000_000)
+    FreeroutingCommands(board=_board_with_pads(inner_pad, edge_pad))._apply_edge_clearance(str(dsn))
+    assert dsn.read_text(encoding="utf-8") == original
+
+
+def test_pads_clear_of_the_band_still_get_the_inset(tmp_path: Any) -> None:
+    dsn = tmp_path / "board.dsn"
+    dsn.write_text(_dsn("0 0  100000 0  100000 -50000  0 -50000  0 0"), encoding="utf-8")
+    inner_pad = _pad(10_000_000, 10_000_000, 11_000_000, 11_000_000)
+    FreeroutingCommands(board=_board_with_pads(inner_pad))._apply_edge_clearance(str(dsn))
+    pts = _ring(dsn.read_text(encoding="utf-8"))
+    assert min(p[0] for p in pts) == 300

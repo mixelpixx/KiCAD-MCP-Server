@@ -710,13 +710,40 @@ def _inset_convex_ring(
     return out
 
 
-def _inset_board_boundary(dsn_text: str, inset_um: float) -> str:
+def _inside_convex_ring(pt: Tuple[float, float], ring: List[Tuple[float, float]]) -> bool:
+    """Whether ``pt`` lies inside (or on) a convex ring of either winding."""
+    n = len(ring)
+    side = 0.0
+    for i in range(n):
+        (x1, y1), (x2, y2) = ring[i], ring[(i + 1) % n]
+        cross = (x2 - x1) * (pt[1] - y1) - (y2 - y1) * (pt[0] - x1)
+        if abs(cross) < 1e-6:
+            continue
+        if side == 0.0:
+            side = cross
+        elif (cross > 0) != (side > 0):
+            return False
+    return True
+
+
+def _inset_board_boundary(
+    dsn_text: str,
+    inset_um: float,
+    keep_inside: Optional[List[Tuple[float, float]]] = None,
+) -> str:
     """Shrink a convex outer board boundary by ``inset_um``.
 
     Freerouting clears the outline by the ordinary track clearance only, so
     autorouted tracks along the board edge break the copper-to-edge clearance
     (0.5 mm by default). Insetting the boundary by the difference keeps them out.
     Concave outlines are left unchanged.
+
+    ``keep_inside`` lists points (DSN coordinates: um, y up) that must stay inside
+    the boundary, the corners of every pad. When a pad sits in the band the inset
+    would cut off (card-edge fingers, castellated holes, a part placed at the
+    edge) the boundary is left as is: Freerouting 2.5 still reaches such a pad,
+    but squeezes its exit tracks and vias closer to the edge than the uninset
+    boundary does.
     """
     if inset_um <= 0:
         return dsn_text
@@ -727,6 +754,9 @@ def _inset_board_boundary(dsn_text: str, inset_um: float) -> str:
         inset = _inset_convex_ring(pts, inset_um)
         if inset is None:
             logger.info("Board outline is not convex; edge clearance left to the DRC")
+            return m.group(0)
+        if keep_inside and not all(_inside_convex_ring(p, inset) for p in keep_inside):
+            logger.info("Pads sit within the copper-to-edge band; outline left to the DRC")
             return m.group(0)
         inset.append(inset[0])
         body = "  ".join(f"{x:.1f} {y:.1f}" for x, y in inset)
@@ -1414,6 +1444,22 @@ class FreeroutingCommands:
             logger.info(f"Applied project net classes to board: {report['applied']}")
         return report
 
+    def _pad_corners_um(self) -> List[Tuple[float, float]]:
+        """Bounding-box corners of every pad, in the DSN frame (um, y negated)."""
+        corners: List[Tuple[float, float]] = []
+        try:
+            for fp in self.board.GetFootprints():
+                for pad in fp.Pads():
+                    bb = pad.GetBoundingBox()
+                    xs = (bb.GetLeft(), bb.GetRight())
+                    ys = (bb.GetTop(), bb.GetBottom())
+                    if not all(isinstance(v, (int, float)) for v in xs + ys):
+                        continue  # test doubles
+                    corners.extend((x / 1000.0, -y / 1000.0) for x in xs for y in ys)
+        except Exception as e:
+            logger.debug(f"pad positions unavailable for the edge-clearance inset: {e}")
+        return corners
+
     def _apply_edge_clearance(self, dsn_path: str) -> None:
         """Apply the board's copper-to-edge clearance to the exported DSN (holes and outline)."""
         try:
@@ -1426,7 +1472,7 @@ class FreeroutingCommands:
             m = re.search(r"\(rule\s*\(width [\d.]+\)\s*\(clearance ([\d.]+)\)", text)
             track_um = float(m.group(1)) if m else 0.0
             grown = _grow_hole_keepouts(text, edge_um - track_um)
-            grown = _inset_board_boundary(grown, edge_um - track_um)
+            grown = _inset_board_boundary(grown, edge_um - track_um, self._pad_corners_um())
             if grown != text:
                 with open(dsn_path, "w", encoding="utf-8", newline="") as fh:
                     fh.write(grown)
