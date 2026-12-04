@@ -137,6 +137,36 @@ All notable changes to the KiCAD MCP Server project are documented here.
   said the rotation was added to the current one, while both backends set the
   angle outright: a part at 90° with `angle: 45` ends at 45°, not 135°.
 
+- **`add_board_text` and `place_component` accept the flat `x`/`y` their
+  JSON-RPC schemas declare.** Both handlers only read a nested `position`, so a
+  call with `x` and `y` was refused. `place_component` also reads the
+  `footprint` parameter, and over IPC `componentId` is now the footprint to
+  load, as the tool schema says, instead of being used as the reference. The
+  IPC `add_board_text` refuses an unknown unit instead of reading it as mm.
+
+- **A `boundingBox` in mil is read as mil.** `query_zones` read any unit other
+  than mm as inch, and the IPC `query_traces` read mil as mm, so the box was
+  1000 or 39.37 times too large.
+
+- **`set_active_layer` works over IPC and explains itself on SWIG.** The SWIG
+  board has no active layer, so the call always failed with an attribute
+  error. It is now sent to the PCB editor over IPC, and without the editor it
+  says that the board has to be open in KiCad with the IPC API enabled.
+
+- **The IPC `add_mounting_hole` reads `position: {x, y, unit}`.** It ignored
+  the position's unit and its nested form.
+
+- **Routing between pads finds the pads.** Pad-based route points called
+  `FindPadByName`, which KiCad's footprints don't have, so they always failed.
+  A missing component or pad is now named in the error.
+
+- **kipy loads on Linux systems with their own Python packages installed.**
+  The server put `/usr/lib/python3/dist-packages` ahead of its own packages,
+  so on Ubuntu with `python3-zstandard` installed, kipy picked up the system's
+  copy and failed with "No module named 'zstandard.backend_c'", and the IPC
+  backend couldn't load. The system's shared package folders now come last;
+  pcbnew is still found there.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
