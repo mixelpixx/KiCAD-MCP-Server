@@ -41,6 +41,67 @@ All notable changes to the KiCAD MCP Server project are documented here.
   the same "exclude from BOM" and "exclude from position files" attributes
   as every footprint in KiCad's `MountingHole` library.
 
+- **`check_courtyard_overlaps`: virtual rotations turned the wrong way.** A
+  `[x, y, rot]` placement rotated the courtyard clockwise on screen, but KiCad
+  turns footprints counter-clockwise, so a courtyard that is not centred on its
+  anchor (a connector with pin 1 at the origin, a fuse clip, an axial part)
+  was checked on the wrong side of the anchor: real overlaps were missed and
+  false ones reported. The comment claimed the direction did not matter.
+
+- **`create_netclass` / `assign_net_to_class`: bare names find root-sheet
+  nets.** A local label on the root sheet (the `batch_connect` default) gives
+  the board net `/NAME`, so `nets: ["GND"]` assigned nothing ("nets not on the
+  board"). A name that is not on the board now resolves to `/NAME` when that
+  exists; the result lists the board names, each once even when both `GND`
+  and `/GND` were passed.
+
+- **`autoroute`: tracks along the board edge kept the copper-to-edge
+  clearance.** The exported DSN grew hole keepouts by the board's
+  copper-to-edge clearance but left the outer boundary as is, so Freerouting
+  routed tracks within the track clearance of the outline and DRC reported
+  `copper_edge_clearance`. A convex outline (rectangle, rounded rectangle) is
+  now inset by the difference; a concave one (an L-shaped board), or one with
+  a pad inside that band (card-edge fingers, castellated holes), is left to
+  the DRC as before.
+
+- **`add_gnd_stitching_vias`: vias next to pad corners and in rounded board
+  corners.** Pads were modelled as a circle of half their longer side, which
+  leaves the corners of a rectangular pad outside it, so vias were placed
+  0.1 mm from them. They now use half the diagonal. The edge guard used only
+  the outline's bounding box, so a via could land inside a rounded corner;
+  candidates are now also checked against the real Edge.Cuts outline.
+  `edgeMargin` is now the gap from the via's copper to the edge (it was
+  measured to the via centre), so both checks use the same distance and the
+  outer grid row is kept on a real outline.
+
+- **`batch_connect`: PWR_FLAG warning on flagged rails and on signals.** The
+  warning matched flags only against labels of the current batch, so a rail
+  flagged in an earlier batch (or through a stub wire) was reported again by
+  every later batch. A flag now counts wherever it sits on the sheet, joined
+  by wires end to end or through a T-junction. Rails are recognised by name
+  shape (`+12V`, `+3V3_A`, `+5VA`, `GND_ISO`, `VDD_IO`, `VIN`) instead of a
+  substring test that also caught `LED_PWR` or `VIN_SENSE`; a rail name
+  followed by a signal word (`GND_SENSE`, `VCC_EN`, `+5V_PG`) is a signal.
+
+- **`batch_add_components`: placed power symbols showed their `#PWRnn`.** Field
+  auto-placement moved Reference/Value with `visible=True`, which removed the
+  library's `(hide yes)`; every power symbol's reference appeared on the
+  sheet (79 on one board). Moving a field now keeps its visibility, and power
+  symbols keep the library's field layout.
+
+- **`add_gnd_stitching_vias`: vias renamed to +12V / +3V3 on a 4-layer board.**
+  A via with no track takes the net of the zone fill it sits in when KiCad
+  rebuilds connectivity, unless it is a "free" via. Placed into the existing
+  fill of an inner power plane, a GND stitching via became a +12V via on the
+  next save (81 of 199 on one board). Stitching vias are now free, as KiCad's
+  own via stitching makes them.
+
+- **`add_gnd_stitching_vias`: vias inside keep-outs.** Rule areas that forbid
+  vias (antenna or module keep-outs) were ignored, and DRC reported "items not
+  allowed". Candidates inside such an area are skipped, including the rule
+  areas that come with a footprint (such as `RF_Module:ESP-12E`'s antenna
+  keep-out).
+
 - **`move_component` accepts the flat `x`/`y` its schema declares.** The tool
   schema sends `x` and `y` at the top level, but the handler only read a
   nested `position`, so every move made that way was refused, and a `position`

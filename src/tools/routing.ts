@@ -398,7 +398,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
       edgeMargin: z
         .number()
         .optional()
-        .describe("Keep-out from the board edge in mm (default 0.5)."),
+        .describe("Gap between a via's copper and the board edge in mm (default 0.5)."),
       maxVias: z
         .number()
         .int()
