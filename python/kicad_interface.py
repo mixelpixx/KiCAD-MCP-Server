@@ -893,6 +893,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_board_outline": "_ipc_add_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
+        "set_active_layer": "_ipc_set_active_layer",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -1542,7 +1543,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "place_component_array",
         "replace_board_outline",
         "route_differential_pair",
-        "set_active_layer",
         "set_board_origin",
         "set_design_rules",
         "set_net_color",
@@ -6922,6 +6922,25 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_set_active_layer(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for set_active_layer - changes the PCB editor's active layer"""
+        layer = params.get("layer")
+        if not layer:
+            return {
+                "success": False,
+                "message": "No layer specified",
+                "errorDetails": "layer parameter is required",
+            }
+        try:
+            return self.ipc_board_api.set_active_layer(layer)
+        except Exception as e:
+            logger.error(f"IPC set_active_layer error: {e}")
+            return {
+                "success": False,
+                "message": "Failed to set active layer",
+                "errorDetails": str(e),
+            }
 
     def _ipc_rotate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for rotate_component - rotates component with real-time UI update"""
