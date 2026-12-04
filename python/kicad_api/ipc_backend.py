@@ -1141,8 +1141,9 @@ class IPCBoardAPI(BoardAPI):
             loaded_fp.SetPosition(pcbnew.VECTOR2I(int(x * scale), int(y * scale)))
             loaded_fp.SetOrientationDegrees(rotation)
 
-            # Set reference
-            loaded_fp.SetReference(reference)
+            # Set reference if provided; otherwise keep the library's own
+            if reference:
+                loaded_fp.SetReference(reference)
 
             # Set value if provided
             if value:
