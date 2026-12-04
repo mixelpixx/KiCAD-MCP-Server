@@ -235,7 +235,10 @@ def _set_courtyard(fp, left, top, right, bottom):
     bbox.GetTop.return_value = _mm_to_nm(top)
     bbox.GetRight.return_value = _mm_to_nm(right)
     bbox.GetBottom.return_value = _mm_to_nm(bottom)
-    fp.GetCourtyard.return_value.BBox.return_value = bbox
+    ct = fp.GetCourtyard.return_value
+    ct.BBox.return_value = bbox
+    # main reads each outline's own box (without the line width), not BBox()
+    ct.Outline.return_value.BBox.return_value = bbox
 
 
 @pytest.mark.unit
