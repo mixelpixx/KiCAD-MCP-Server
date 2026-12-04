@@ -222,7 +222,7 @@ The net's tracks, arcs, pads and zone fills are rasterised on each copper layer 
 
 Per pair: resistance (mOhm), with 'current' the drop (mV) and loss (mW), the copper cells and layers in the conducting copper. Pads that copper does not join give connected false; a pad with no cell under it (smaller than a cell) is an error for that pair.
 
-Limits: DC at 20 C (rho 1.72e-8 ohm m), uniform thickness per layer, geometry resolved to one cell, a barrel touches one cell per layer, pads are equipotential. A 10 mm x 1 mm strip of 35 um copper gives the textbook 4.9 mOhm. Time grows with copper cells: roughly 2 s for 160 000 cells, 10-15 s for 640 000; refused above 1.5 million (use a larger cellMm). Needs numpy and scipy in the server's Python.`,
+Limits: DC, rho 1.72e-8 ohm m at 20 C scaled to tempC by 1 + 0.00393/K x (T - 20) (about +20 % at 70 C; the solve adds no self-heating), uniform thickness per layer, geometry resolved to one cell, a barrel touches one cell per layer, pads are equipotential. A 10 mm x 1 mm strip of 35 um copper gives the textbook 4.9 mOhm. Time grows with copper cells: roughly 2 s for 160 000 cells, 10-15 s for 640 000; refused above 1.5 million (use a larger cellMm). Needs numpy and scipy in the server's Python.`,
     {
       net: z
         .string()
@@ -242,6 +242,11 @@ Limits: DC at 20 C (rho 1.72e-8 ohm m), uniform thickness per layer, geometry re
           'Copper thickness per layer (um) instead of the stack-up, e.g. {"F.Cu": 70} for plated outer copper',
         ),
       platingUm: z.number().positive().optional().describe("Via barrel plating (um), default 25"),
+      tempC: z
+        .number()
+        .gt(-273.15)
+        .optional()
+        .describe("Copper temperature (C), default 20; e.g. 70 for a warm power net"),
     },
     async (args) => {
       const result = await callKicadScript("analyze_copper_resistance", args);
