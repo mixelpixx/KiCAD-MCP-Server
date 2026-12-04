@@ -6705,7 +6705,7 @@ print("ok")
             def point_in_bbox(point: Dict[str, Any]) -> bool:
                 if not bbox:
                     return True
-                unit_scale = 25.4 if bbox.get("unit", "mm") == "inch" else 1.0
+                unit_scale = {"inch": 25.4, "mil": 0.0254}.get(bbox.get("unit", "mm"), 1.0)
                 x1 = bbox.get("x1", 0) * unit_scale
                 y1 = bbox.get("y1", 0) * unit_scale
                 x2 = bbox.get("x2", 0) * unit_scale
