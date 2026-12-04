@@ -279,6 +279,35 @@ class TestConnectToNetRicherResponse:
     @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
     @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
     @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_sub_sheet_in_a_subfolder_finds_the_global_label(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        """Sub-sheets can live below the project folder; the global label on
+        the root sheet one folder up still names the net."""
+        from commands.connection_schematic import ConnectionManager
+
+        (tmp_path / "board.kicad_pro").write_text("{}\n", encoding="utf-8")
+        (tmp_path / "board.kicad_sch").write_text(
+            '(kicad_sch\n\t(global_label "in2"\n\t\t(shape input)\n\t)\n)\n', encoding="utf-8"
+        )
+        (tmp_path / "sheets").mkdir()
+        child = tmp_path / "sheets" / "rp2040.kicad_sch"
+        child.write_text("(kicad_sch)\n", encoding="utf-8")
+
+        result = ConnectionManager.connect_to_net(child, "R99", "1", "in2")
+        assert result["success"] is True
+        assert result["label_type"] == "global_label"
+        assert mock_add_label.call_args.kwargs["label_type"] == "global_label"
+
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
     def test_other_nets_keep_a_local_label(
         self,
         mock_pin_loc: Any,

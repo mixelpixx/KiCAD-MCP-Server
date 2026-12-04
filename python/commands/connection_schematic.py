@@ -61,6 +61,20 @@ class ConnectionManager:
             return None
 
     @staticmethod
+    def _project_sheets(schematic_path: Path) -> List[Path]:
+        """Schematic files of the project that owns ``schematic_path``.
+
+        Sub-sheets can live in any folder below the project, so search from the
+        folder holding the nearest .kicad_pro at or above the sheet. Without a
+        project file, only the sheet's own folder is searched.
+        """
+        sheet_dir = Path(os.path.abspath(schematic_path)).parent
+        for directory in [sheet_dir, *sheet_dir.parents]:
+            if any(directory.glob("*.kicad_pro")):
+                return sorted(directory.rglob("*.kicad_sch"))
+        return sorted(sheet_dir.glob("*.kicad_sch"))
+
+    @staticmethod
     def _label_type_for_net(schematic_path: Path, net_name: str) -> str:
         """Label kind for a new connection to ``net_name``.
 
@@ -72,7 +86,7 @@ class ConnectionManager:
         """
         needle = f'(global_label "{net_name}"'
         try:
-            for sheet in Path(schematic_path).parent.glob("*.kicad_sch"):
+            for sheet in ConnectionManager._project_sheets(schematic_path):
                 if needle in sheet.read_text(encoding="utf-8"):
                     return "global_label"
         except OSError as e:
