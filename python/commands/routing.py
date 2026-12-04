@@ -2528,11 +2528,15 @@ class RoutingCommands:
             y_nm = int(point_spec["y"] * scale)
             return pcbnew.VECTOR2I(x_nm, y_nm)
         elif "pad" in point_spec and "componentRef" in point_spec:
-            module = self.board.FindFootprintByReference(point_spec["componentRef"])
-            if module:
-                pad = module.FindPadByName(point_spec["pad"])
-                if pad:
-                    return pad.GetPosition()
+            ref = point_spec["componentRef"]
+            module = self.board.FindFootprintByReference(ref)
+            if not module:
+                raise ValueError(f"Component {ref} not found")
+            # KiCad's FOOTPRINT has FindPadByNumber; there is no FindPadByName.
+            pad = module.FindPadByNumber(str(point_spec["pad"]))
+            if not pad:
+                raise ValueError(f"Pad {point_spec['pad']} not found on {ref}")
+            return pad.GetPosition()
         raise ValueError("Invalid point specification")
 
     def _point_to_track_distance(self, point: pcbnew.VECTOR2I, track: pcbnew.PCB_TRACK) -> float:
