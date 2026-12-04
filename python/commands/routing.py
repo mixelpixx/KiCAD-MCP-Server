@@ -304,6 +304,19 @@ def _project_file_for(board: Any) -> Optional[str]:
     return None
 
 
+def resolve_board_net_name(nets_map: Any, name: str) -> Optional[str]:
+    """Board net name for ``name``: the exact name, else the root-sheet local net.
+
+    A local label on the root sheet (batch_connect's default labelType) gives
+    the net "/NAME" on the board, so a caller passing "NAME" means "/NAME".
+    """
+    if nets_map.has_key(name):
+        return name
+    if not name.startswith("/") and nets_map.has_key("/" + name):
+        return "/" + name
+    return None
+
+
 def set_net_class_in_memory(net: Any, netclass: Any) -> None:
     """Put *net* in *netclass* on the live board.
 
@@ -2129,8 +2142,10 @@ class RoutingCommands:
             # and from the in-memory settings that KiCad 9 writes back on save.
             # Report the nets that were actually written, not the ones requested.
             nets_map = self.board.GetNetInfo().NetsByName()
-            found = [n for n in nets if nets_map.has_key(n)]
-            missing = [n for n in nets if not nets_map.has_key(n)]
+            resolved_names = {n: resolve_board_net_name(nets_map, n) for n in nets}
+            # "GND" and "/GND" can resolve to the same board net: list it once.
+            found = list(dict.fromkeys(r for r in resolved_names.values() if r))
+            missing = [n for n, r in resolved_names.items() if not r]
             assigned: List[str] = []
             if found:
                 for net_name in found:
@@ -2162,7 +2177,9 @@ class RoutingCommands:
             }
             if nets:
                 result["netsAssigned"] = assigned
-                result["netsNotAssigned"] = [n for n in nets if n not in assigned]
+                result["netsNotAssigned"] = [
+                    n for n in nets if resolved_names.get(n) not in assigned
+                ]
             if persist.get("projectFile"):
                 result["projectFile"] = persist["projectFile"]
             if warnings:
@@ -2602,7 +2619,8 @@ class RoutingCommands:
             densifyRefs: list of refs for ``around_refs``. Default [].
             densifyRadius: how many grid cells around each ref to try.
                 Default 2 (5x5 candidate field per ref).
-            edgeMargin: distance from board edge mm. Default 0.5.
+            edgeMargin: gap in mm between a via's copper and the board
+                edge (bounding box and the real outline). Default 0.5.
             maxVias: maximum total placements (across all strategies).
                 Default unlimited.
             dryRun: don't write, just return placements.
@@ -2704,10 +2722,26 @@ class RoutingCommands:
                 "message": "Board outline is missing or empty",
                 "errorDetails": "Define Edge.Cuts before stitching vias",
             }
-        x_min = edge_bb.GetLeft() + edge_margin_nm
-        y_min = edge_bb.GetTop() + edge_margin_nm
-        x_max = edge_bb.GetRight() - edge_margin_nm
-        y_max = edge_bb.GetBottom() - edge_margin_nm
+        # Real outline (rounded corners, notches) for the edge guard, as segments.
+        edge_segments = _board_outline_segments(self.board)
+        left, top = edge_bb.GetLeft(), edge_bb.GetTop()
+        right, bottom = edge_bb.GetRight(), edge_bb.GetBottom()
+        if edge_segments:
+            # GetBoardEdgesBoundingBox() includes half the Edge.Cuts line width;
+            # the outline polygon runs along the line centres. Take the limits from
+            # the polygon so both guards measure from the same edge.
+            xs = [c for x1, _, x2, _ in edge_segments for c in (x1, x2)]
+            ys = [c for _, y1, _, y2 in edge_segments for c in (y1, y2)]
+            left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
+        # edgeMargin is the gap from the via's copper to the edge, so the via
+        # centre sits edgeMargin + radius in. The outline guard below uses the
+        # same distance: with a smaller inset here the whole first grid row and
+        # column landed inside the band the outline guard refuses.
+        edge_inset_nm = edge_margin_nm + via_radius_nm
+        x_min = left + edge_inset_nm
+        y_min = top + edge_inset_nm
+        x_max = right - edge_inset_nm
+        y_max = bottom - edge_inset_nm
         if x_max <= x_min or y_max <= y_min:
             return {
                 "success": False,
@@ -2718,7 +2752,7 @@ class RoutingCommands:
         # --- Gather obstacles (everything on a non-GND net we must dodge) ---
         # Tracks: list of (x1, y1, x2, y2, half_width)
         # Vias:   list of (cx, cy, radius)
-        # Pads:   list of (cx, cy, half_extent) — bbox-circle approximation
+        # Pads:   list of (cx, cy, half_extent) — circle through the pad corners
         obstacle_tracks: List[tuple] = []
         obstacle_vias: List[tuple] = []
         obstacle_pads: List[tuple] = []
@@ -2767,8 +2801,10 @@ class RoutingCommands:
                     continue
                 p = pad.GetPosition()
                 sz = pad.GetSize()
-                half_extent = max(sz.x, sz.y) // 2
-                # Inflate for pad-shape variation (round vs rect)
+                # Half the diagonal: the circle that holds a rectangular pad at
+                # any rotation. Half the longer side (the old value) leaves the
+                # corners outside, and vias landed next to them.
+                half_extent = int(math.ceil(math.hypot(sz.x, sz.y) / 2))
                 obstacle_pads.append((p.x, p.y, half_extent))
 
         logger.info(
@@ -2795,12 +2831,47 @@ class RoutingCommands:
                         return True
             return False
 
+        # Rule areas that forbid vias (antenna or module keep-outs): a stitching via
+        # inside one is a DRC error ("items not allowed"). BOARD.Zones() holds only
+        # board-level zones; a module's keep-out (e.g. RF_Module:ESP-12E) lives in
+        # its footprint's Zones(), in board coordinates.
+        rule_area_candidates = list(self.board.Zones())
+        for fp in self.board.GetFootprints():
+            try:
+                rule_area_candidates.extend(fp.Zones())
+            except Exception:
+                continue
+        via_keepouts = []
+        for z in rule_area_candidates:
+            try:
+                # pcbnew returns real booleans; anything else (a test double) is not a keep-out
+                if z.GetIsRuleArea() is True and z.GetDoNotAllowVias() is True:
+                    via_keepouts.append(z.Outline())
+            except Exception:
+                continue
+
+        def in_via_keepout(x_nm: int, y_nm: int) -> bool:
+            pt = pcbnew.VECTOR2I(x_nm, y_nm)
+            for outline in via_keepouts:
+                try:
+                    if outline.Collide(pt, via_radius_nm) is True:
+                        return True
+                except Exception:
+                    continue
+            return False
+
         # --- Collision check closure (all-layer) ---
         placed_via_centres: List[tuple] = []  # nm coords of vias placed this call
 
         def can_place(x_nm: int, y_nm: int) -> bool:
             # Boundary
             if not (x_min <= x_nm <= x_max and y_min <= y_nm <= y_max):
+                return False
+            if via_keepouts and in_via_keepout(x_nm, y_nm):
+                return False
+            # The bbox test alone lets a via into a rounded corner: keep the via's
+            # copper edgeMargin away from the real outline as well.
+            if edge_segments and not _clear_of_segments(x_nm, y_nm, edge_segments, edge_inset_nm):
                 return False
 
             # Distance against placed-this-call vias (avoid clumping)
@@ -2825,7 +2896,10 @@ class RoutingCommands:
                 if dx * dx + dy * dy < min_dist * min_dist:
                     return False
 
-            # Pads (bbox-circle approximation, intentionally conservative)
+            # Pads: circle through the pad corners (half the diagonal). Holds at any
+            # pad rotation, but is generous for long thin pads (0.3 x 2 mm becomes
+            # a circle ~2 mm across); an exact rotated-rectangle distance would be
+            # tighter.
             for px, py, ph in obstacle_pads:
                 min_dist = via_radius_nm + ph + clearance_nm
                 dx = x_nm - px
@@ -2896,6 +2970,12 @@ class RoutingCommands:
                 via.SetDrill(via_drill_nm)
                 via.SetLayerPair(f_cu, b_cu)
                 via.SetNet(gnd_net)
+                # A stitching via touches no track, only zones. KiCad's connectivity
+                # gives such a via the net of the copper it sits in unless it is a
+                # "free" via: placed into an existing fill of an inner power plane
+                # (4-layer board), it became a +12V / +3V3 via on the next save.
+                if hasattr(via, "SetIsFree"):
+                    via.SetIsFree(True)
                 self.board.Add(via)
 
         return {
@@ -3043,6 +3123,47 @@ def _arc_polyline_points(track: Any) -> List[Tuple[int, int]]:
             )
         )
     return points
+
+
+def _board_outline_segments(board: Any) -> List[Tuple[int, int, int, int]]:
+    """Edge.Cuts outline as straight segments in nm (arcs polygonised), or [] if unavailable."""
+    try:
+        outline = pcbnew.SHAPE_POLY_SET()
+        try:
+            # KiCad 9 and 10: (aOutlines, bool aInferOutlineIfNecessary, aErrorHandler=None, ...).
+            ok = board.GetBoardPolygonOutlines(outline, False)
+        except TypeError:
+            # KiCad 8: the second parameter is an OUTLINE_ERROR_HANDLER*, so SWIG
+            # rejects False with TypeError; call it with the outline alone.
+            ok = board.GetBoardPolygonOutlines(outline)
+        if not ok:
+            return []
+        count = outline.OutlineCount()
+        if not isinstance(count, int):  # pcbnew stub in tests
+            return []
+        segments = []
+        for i in range(count):
+            chains = [outline.Outline(i)] + [
+                outline.Hole(i, h) for h in range(outline.HoleCount(i))
+            ]
+            for chain in chains:
+                for k in range(chain.SegmentCount()):
+                    seg = chain.CSegment(k)
+                    segments.append((int(seg.A.x), int(seg.A.y), int(seg.B.x), int(seg.B.y)))
+        return segments
+    except Exception as exc:  # stubs / old builds: the bbox guard still applies
+        logger.debug(f"board outline segments unavailable: {exc}")
+        return []
+
+
+def _clear_of_segments(
+    x: int, y: int, segments: List[Tuple[int, int, int, int]], min_dist: float
+) -> bool:
+    """True when (x, y) is at least ``min_dist`` from every segment."""
+    return all(
+        _point_to_segment_distance_nm(x, y, x1, y1, x2, y2) >= min_dist
+        for x1, y1, x2, y2 in segments
+    )
 
 
 def _point_to_segment_distance_nm(px: int, py: int, x1: int, y1: int, x2: int, y2: int) -> float:

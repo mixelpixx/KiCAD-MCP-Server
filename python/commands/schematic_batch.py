@@ -27,6 +27,7 @@ from commands.schematic_text_utils import (
     _find_placed_symbol_block,
     _find_project_root,
     _move_property_in_block,
+    _property_hidden,
     _straight_ahead,
 )
 from commands.wire_manager import REPLACE_TOLERANCE_MM, WireManager
@@ -202,12 +203,16 @@ class SchematicBatchCommands:
                     block_text, block_start, block_end = _find_placed_symbol_block(
                         raw_content, reference, unit
                     )
-                    if auto_position_fields and block_text:
+                    # Power symbols keep the library's field layout (their reference is
+                    # hidden and their value sits on the symbol's axis); moving a field
+                    # keeps its visibility: forcing it visible showed every power
+                    # symbol's #PWRnn reference on the sheet.
+                    if auto_position_fields and block_text and not str(symbol).startswith("power:"):
                         cx, cy = _snap(x), _snap(y)
                         new_block = block_text
                         for prop, px, py, pa in _field_positions_for_pins(cx, cy, all_pins):
                             new_block, _ = _move_property_in_block(
-                                new_block, prop, px, py, pa, True
+                                new_block, prop, px, py, pa, not _property_hidden(new_block, prop)
                             )
                         if new_block != block_text:
                             raw_content = (
@@ -853,31 +858,126 @@ class SchematicBatchCommands:
             logger.warning(f"kept-wire check failed: {e}")
         return out
 
+    # Rails a net name can start with: GND_ISO, VDD_IO, VCCA, ... Signals named
+    # after a rail they sense (VIN_SENSE, VBUS_DET) start with VIN/VBUS/VBAT, so
+    # those three count only as the whole name or with a digit (VIN2).
+    _RAIL_PREFIXES = ("GND", "AGND", "DGND", "PGND", "VCC", "VDD", "AVCC")
+    _RAIL_EXACT = ("VIN", "VBUS", "VBAT", "PWR", "POWER")
+    # +5V, +3V3, +3.3V, +5VA, +3V3A, -12V, +12V_IN; also unsigned 3V3 / 5V.
+    _RAIL_VOLTAGE_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?V\d*[A-Z]?(?:$|_)")
+    # A rail word followed by one of these is a signal about the rail, not the
+    # rail: GND_SENSE, VCC_EN, +5V_PG, VDD_OK.
+    _SIGNAL_WORDS = frozenset(
+        (
+            "SENSE",
+            "SNS",
+            "EN",
+            "ENA",
+            "ENABLE",
+            "DET",
+            "DETECT",
+            "GOOD",
+            "PG",
+            "PGOOD",
+            "OK",
+            "FB",
+            "MON",
+            "ADC",
+            "CTRL",
+            "ON",
+            "OFF",
+            "FAULT",
+            "FLT",
+            "ALERT",
+        )
+    )
+
+    @classmethod
+    def _is_power_net_name(cls, name: str) -> bool:
+        """Whether a net name reads as a supply rail (+12V, +3V3_A, GND, VDD_IO).
+
+        The old substring test also caught signals that merely contain a rail
+        word: LED_PWR, PWR_GOOD, VIN_SENSE.
+        """
+        n = name.rsplit("/", 1)[-1].upper()
+        if any(t in cls._SIGNAL_WORDS for t in n.split("_")[1:]):
+            return False
+        if cls._RAIL_VOLTAGE_RE.match(n):
+            return True
+        if any(n.startswith(p) for p in cls._RAIL_PREFIXES):
+            return True
+        return any(n == e or re.match(rf"^{e}\d+$", n) for e in cls._RAIL_EXACT)
+
     @staticmethod
-    def _pwr_flag_warnings(sch_path, locator, placed):
-        """Warn about power nets that have no PWR_FLAG attached."""
-        keywords = {
-            "VCC",
-            "VDD",
-            "VIN",
-            "VBUS",
-            "VBAT",
-            "GND",
-            "AGND",
-            "DGND",
-            "PGND",
-            "+5V",
-            "+3V3",
-            "+12V",
-            "+3.3V",
-            "+5.0V",
-            "PWR",
-            "POWER",
-            "AVCC",
-        }
+    def _sheet_label_nets_at(sch_path, points) -> set:
+        """Names of the labels at ``points`` or reached from them along wires.
+
+        Wires join where an end of one lies anywhere on another (a T-junction),
+        not only end to end, and a label counts wherever it sits on a reached wire.
+        """
+        with open(sch_path, "r", encoding="utf-8") as f:
+            data = sexpdata.loads(f.read())
+
+        def key(x, y):
+            return (round(float(x) * 100), round(float(y) * 100))
+
+        labels: Dict[tuple, List[str]] = {}
+        wires: List[tuple] = []
+        for item in data:
+            if not (isinstance(item, list) and item):
+                continue
+            kind = str(item[0])
+            if kind in ("label", "global_label", "hierarchical_label") and len(item) > 1:
+                at = next((p for p in item[1:] if isinstance(p, list) and str(p[0]) == "at"), None)
+                if at is not None:
+                    labels.setdefault(key(at[1], at[2]), []).append(str(item[1]))
+            elif kind == "wire":
+                pts = next(
+                    (p for p in item[1:] if isinstance(p, list) and str(p[0]) == "pts"), None
+                )
+                xy = [p for p in (pts or [])[1:] if isinstance(p, list) and str(p[0]) == "xy"]
+                if len(xy) == 2:
+                    wires.append((key(xy[0][1], xy[0][2]), key(xy[1][1], xy[1][2])))
+
+        def on_wire(pt, wire) -> bool:
+            (ax, ay), (bx, by) = wire
+            px, py = pt
+            if (bx - ax) * (py - ay) != (by - ay) * (px - ax):
+                return False
+            return min(ax, bx) <= px <= max(ax, bx) and min(ay, by) <= py <= max(ay, by)
+
+        starts = {key(x, y) for x, y in points}
+        reached = [i for i, w in enumerate(wires) if any(on_wire(p, w) for p in starts)]
+        seen = set(reached)
+        todo = list(reached)
+        while todo:
+            w = wires[todo.pop()]
+            for j, other in enumerate(wires):
+                if j in seen:
+                    continue
+                # Either wire's end on the other: end to end, or a T either way round.
+                if any(on_wire(e, w) for e in other) or any(on_wire(e, other) for e in w):
+                    seen.add(j)
+                    todo.append(j)
+        hits = set(starts)
+        names = set()
+        for pt, names_here in labels.items():
+            if pt in hits or any(on_wire(pt, wires[i]) for i in seen):
+                names.update(names_here)
+        return names
+
+    @classmethod
+    def _pwr_flag_warnings(cls, sch_path, locator, placed):
+        """Warn about power nets that have no PWR_FLAG attached.
+
+        A flag counts wherever it is on the sheet: on a label placed by this
+        batch, or on a label an earlier batch placed (at its pin or at the end
+        of a stub wire). Checking only this batch's labels warned about every
+        flagged rail that a later batch touched.
+        """
         try:
             placed_nets = {p["net"] for p in placed}
-            power_nets = {n for n in placed_nets if any(kw in n.upper() for kw in keywords)}
+            power_nets = {n for n in placed_nets if cls._is_power_net_name(n)}
             if not power_nets:
                 return []
             pwr_flag_nets: set = set()
@@ -891,18 +991,22 @@ class SchematicBatchCommands:
                     if "PWR_FLAG" in (sym.lib_id.value if hasattr(sym, "lib_id") else "")
                     and hasattr(sym.property, "Reference")
                 ]
+                flag_pins = []
                 for pref in pwr_flag_refs:
                     ppin = locator.get_pin_location(sch_path, pref, "1")
                     if not ppin:
                         all_p = locator.get_all_symbol_pins(sch_path, pref) or {}
                         ppin = next(iter(all_p.values())) if all_p else None
                     if ppin:
+                        flag_pins.append((float(ppin[0]), float(ppin[1])))
                         for pl in placed:
                             if (
                                 abs(pl["position"]["x"] - ppin[0]) < 0.5
                                 and abs(pl["position"]["y"] - ppin[1]) < 0.5
                             ):
                                 pwr_flag_nets.add(pl["net"])
+                if flag_pins:
+                    pwr_flag_nets |= cls._sheet_label_nets_at(sch_path, flag_pins)
             except Exception:
                 pass
             missing = sorted(power_nets - pwr_flag_nets)

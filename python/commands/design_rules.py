@@ -14,6 +14,7 @@ from commands.routing import (
     persist_net_assignment_to_project,
     persist_netclass_to_project,
     register_membership_in_project_settings,
+    resolve_board_net_name,
     set_net_class_in_memory,
 )
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
@@ -487,6 +488,7 @@ class DesignRuleCommands:
 
             netinfo = self.board.GetNetInfo()
             nets_map = netinfo.NetsByName()
+            net_name = resolve_board_net_name(nets_map, net_name) or net_name
             if not nets_map.has_key(net_name):
                 return {
                     "success": False,
@@ -884,6 +886,9 @@ class DesignRuleCommands:
                 # Save text report if requested
                 if report_path:
                     report_path = os.path.abspath(os.path.expanduser(report_path))
+                    report_dir = os.path.dirname(report_path)
+                    if report_dir:
+                        os.makedirs(report_dir, exist_ok=True)
                     cmd_report = [
                         kicad_cli,
                         "pcb",
@@ -897,13 +902,22 @@ class DesignRuleCommands:
                         *drc_flags,
                         board_file,
                     ]
-                    subprocess.run(
+                    report_result = subprocess.run(
                         cmd_report,
                         capture_output=True,
+                        text=True,
                         timeout=timeout_sec,
                         stdin=subprocess.DEVNULL,
                         creationflags=windows_no_console_flags(),
                     )
+                    if report_result.returncode != 0:
+                        details = self._cli_error_details(report_result)
+                        logger.error(f"DRC report export failed: {details}")
+                        return {
+                            "success": False,
+                            "message": "DRC report export failed",
+                            "errorDetails": details,
+                        }
 
                 # Return summary only (not full violations list)
                 return {
