@@ -15,8 +15,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
 
-np = pytest.importorskip("numpy")
-pytest.importorskip("scipy")
+# exc_type=ImportError: on Windows an earlier test may have put KiCad's bundled
+# site-packages first on sys.path, and under another Python version its numpy
+# raises ImportError (not ModuleNotFoundError), which importorskip would let
+# through and abort collection of the whole suite.
+np = pytest.importorskip("numpy", exc_type=ImportError)
+pytest.importorskip("scipy", exc_type=ImportError)
 
 from utils.copper_resistance import (  # noqa: E402
     RHO_CU,
@@ -385,6 +389,70 @@ def test_check_track_widths_flags_nets_with_two_widths(fake_pcbnew):
     assert by_net["GND"]["multipleWidths"] is False and by_net["GND"]["trackCount"] == 1
     only = cmd.check_track_widths({"nets": ["VIN"], "onlyMultiple": True})
     assert [n["net"] for n in only["nets"]] == ["/VIN"]
+    assert "warnings" not in only
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_check_track_widths_warns_about_names_that_match_no_net(fake_pcbnew):
+    t = _shape_item("GND", [0], (0, 0, 1, 1))
+    t.GetWidth = lambda: _nm(0.5)
+    cmd = fake_pcbnew.CopperResistanceCommands(_board([t], [], ["GND"]))
+    result = cmd.check_track_widths({"nets": ["GND", "GDN"]})
+    assert result["success"]
+    assert [n["net"] for n in result["nets"]] == ["GND"]
+    assert result["warnings"] == ["no board net matches GDN"]
+
+
+def _strip_board():
+    track = _shape_item("N", [0], (0, 0, 10, 1))
+    pads = [_pad("N", "1", (0, 0, 0.5, 1)), _pad("N", "2", (9.5, 0, 10, 1))]
+    return _board([track], [_fp("R1", pads)], ["N"])
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+@pytest.mark.parametrize(
+    "extra,match",
+    [
+        ({"platingUm": -25}, "platingUm"),
+        ({"platingUm": 0}, "platingUm"),
+        ({"platingUm": float("nan")}, "platingUm"),
+        ({"cellMm": 0}, "cellMm"),
+        ({"cellMm": float("inf")}, "cellMm"),
+        ({"cellMm": "0.1"}, "cellMm"),
+        ({"copperUm": {"F.Cu": -35}}, "copperUm"),
+        ({"copperUm": {"F.Cu": 0}}, "copperUm"),
+        ({"copperUm": {"F.Cu": float("nan")}}, "copperUm"),
+        ({"copperUm": [35]}, "copperUm"),
+        ({"current": -1}, "current"),
+        ({"current": float("inf")}, "current"),
+        ({"current": True}, "current"),
+        ({"tempC": -300}, "tempC"),
+        ({"tempC": float("nan")}, "tempC"),
+    ],
+)
+def test_numbers_are_checked_in_python_too(fake_pcbnew, extra, match):
+    cmd = fake_pcbnew.CopperResistanceCommands(_strip_board())
+    result = cmd.analyze_copper_resistance({"net": "N", "pairs": [["R1.1", "R1.2"]], **extra})
+    assert result["success"] is False
+    assert result["message"] == "Invalid parameter"
+    assert match in result["errorDetails"]
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_temperature_scales_the_resistance_by_copper_alpha(fake_pcbnew):
+    cmd = fake_pcbnew.CopperResistanceCommands(_strip_board())
+    args = {"net": "N", "pairs": [["R1.1", "R1.2"]], "current": 1.0}
+    base = cmd.analyze_copper_resistance(args)
+    warm = cmd.analyze_copper_resistance({**args, "tempC": 70})
+    assert base["tempC"] == 20 and warm["tempC"] == 70
+    r20 = base["pairs"][0]["resistanceMilliohm"]
+    factor = 1 + 0.00393 * 50  # about +20 % at 70 C
+    assert warm["pairs"][0]["resistanceMilliohm"] == pytest.approx(r20 * factor, rel=1e-4)
+    assert warm["pairs"][0]["dropMv"] == pytest.approx(r20 * factor, rel=1e-3)
+    assert "70 C" in warm["basis"]
 
 
 # --- real pcbnew -------------------------------------------------------------- #
