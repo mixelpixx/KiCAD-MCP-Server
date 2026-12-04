@@ -884,6 +884,9 @@ class DesignRuleCommands:
                 # Save text report if requested
                 if report_path:
                     report_path = os.path.abspath(os.path.expanduser(report_path))
+                    report_dir = os.path.dirname(report_path)
+                    if report_dir:
+                        os.makedirs(report_dir, exist_ok=True)
                     cmd_report = [
                         kicad_cli,
                         "pcb",
@@ -897,13 +900,22 @@ class DesignRuleCommands:
                         *drc_flags,
                         board_file,
                     ]
-                    subprocess.run(
+                    report_result = subprocess.run(
                         cmd_report,
                         capture_output=True,
+                        text=True,
                         timeout=timeout_sec,
                         stdin=subprocess.DEVNULL,
                         creationflags=windows_no_console_flags(),
                     )
+                    if report_result.returncode != 0:
+                        details = self._cli_error_details(report_result)
+                        logger.error(f"DRC report export failed: {details}")
+                        return {
+                            "success": False,
+                            "message": "DRC report export failed",
+                            "errorDetails": details,
+                        }
 
                 # Return summary only (not full violations list)
                 return {
