@@ -307,6 +307,18 @@ def _apply_visibility(block: str, property_name: str, visible: bool) -> str:
     return block[:ps] + prop_sub + block[pe + 1 :]
 
 
+def _property_hidden(block: str, property_name: str) -> bool:
+    """Whether a placed symbol's property carries a hide flag (v10 top-level or in effects)."""
+    m = re.search(r'\(property\s+"' + re.escape(property_name) + r'"', block)
+    if not m:
+        return False
+    pe = _find_matching_paren(block, m.start())
+    if pe < 0:
+        return False
+    sub = re.sub(r'"(?:[^"\\]|\\.)*"', '""', block[m.start() : pe + 1])
+    return bool(re.search(r"\(hide(?:\s+yes)?\)", sub) or re.search(r"\s+hide(?=[\s)])", sub))
+
+
 def _move_property_in_block(block_text, property_name, x, y, angle, visible) -> Tuple[str, int]:
     """Replace a property's (at ...) and apply visibility. Returns (new_block, n_substitutions)."""
     prop_pat = re.compile(

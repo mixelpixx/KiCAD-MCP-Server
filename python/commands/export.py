@@ -250,8 +250,13 @@ class ExportCommands:
             # Open plot for writing
             # Note: For PDF, all layers are combined into a single file
             # KiCAD prepends the board filename to the plot file name
-            base_name = os.path.basename(output_path).replace(".pdf", "")
-            plotter.OpenPlotfile(base_name, pcbnew.PLOT_FORMAT_PDF, "")
+            base_name = os.path.splitext(os.path.basename(output_path))[0]
+            if not plotter.OpenPlotfile(base_name, pcbnew.PLOT_FORMAT_PDF, ""):
+                return {
+                    "success": False,
+                    "message": "Failed to export PDF file",
+                    "errorDetails": f"KiCad could not open a plot file in {os.path.dirname(output_path)}",
+                }
 
             # Plot specified layers or all enabled layers
             plotted_layers = []
@@ -260,26 +265,30 @@ class ExportCommands:
                     layer_id = self.board.GetLayerID(layer_name)
                     if layer_id >= 0:
                         plotter.SetLayer(layer_id)
-                        plotter.PlotLayer()
-                        plotted_layers.append(layer_name)
+                        if plotter.PlotLayer():
+                            plotted_layers.append(layer_name)
             else:
                 for layer_id in range(pcbnew.PCB_LAYER_ID_COUNT):
                     if self.board.IsLayerEnabled(layer_id):
                         layer_name = self.board.GetLayerName(layer_id)
                         plotter.SetLayer(layer_id)
-                        plotter.PlotLayer()
-                        plotted_layers.append(layer_name)
+                        if plotter.PlotLayer():
+                            plotted_layers.append(layer_name)
 
             # KiCad prefixes the board name to the file; ask it for the name
             # rather than rebuilding it, then close the plot to finalize the PDF.
             actual_output_path = _plot_file_name(plotter, self.board, output_path, base_name, "pdf")
             plotter.ClosePlot()
 
-            if not os.path.isfile(actual_output_path):
+            if not plotted_layers or not os.path.isfile(actual_output_path):
                 return {
                     "success": False,
                     "message": "Failed to export PDF file",
-                    "errorDetails": f"{actual_output_path} was not written",
+                    "errorDetails": (
+                        "No layer was plotted"
+                        if not plotted_layers
+                        else f"{actual_output_path} was not written"
+                    ),
                 }
 
             return {
@@ -608,12 +617,17 @@ class ExportCommands:
                 components = list(grouped.values())
 
             # Export based on format
+            default_fieldnames = (
+                ["value", "footprint", "quantity", "references"]
+                if group_by_value
+                else ["reference", "value", "footprint", "layer"]
+            )
             if format == "CSV":
-                self._export_bom_csv(output_path, components)
+                self._export_bom_csv(output_path, components, fieldnames=default_fieldnames)
             elif format == "XML":
                 self._export_bom_xml(output_path, components)
             elif format == "HTML":
-                self._export_bom_html(output_path, components)
+                self._export_bom_html(output_path, components, fieldnames=default_fieldnames)
             elif format == "JSON":
                 self._export_bom_json(output_path, components)
             else:
@@ -650,12 +664,22 @@ class ExportCommands:
             return ", ".join(str(v) for v in value)
         return str(value)
 
-    def _export_bom_csv(self, path: str, components: List[Dict[str, Any]]) -> None:
+    def _export_bom_csv(
+        self,
+        path: str,
+        components: List[Dict[str, Any]],
+        fieldnames: Optional[List[str]] = None,
+    ) -> None:
         """Export BOM to CSV format"""
         import csv
 
+        headers = (
+            list(components[0].keys())
+            if components
+            else (fieldnames or ["reference", "value", "footprint", "layer"])
+        )
         with open(path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=components[0].keys())
+            writer = csv.DictWriter(f, fieldnames=headers)
             writer.writeheader()
             writer.writerows(
                 {key: self._bom_cell(value) for key, value in comp.items()} for comp in components
@@ -674,15 +698,25 @@ class ExportCommands:
         tree = ET.ElementTree(root)
         tree.write(path, encoding="utf-8", xml_declaration=True)
 
-    def _export_bom_html(self, path: str, components: List[Dict[str, Any]]) -> None:
+    def _export_bom_html(
+        self,
+        path: str,
+        components: List[Dict[str, Any]],
+        fieldnames: Optional[List[str]] = None,
+    ) -> None:
         """Export BOM to HTML format"""
         from html import escape
 
+        headers = (
+            list(components[0].keys())
+            if components
+            else (fieldnames or ["reference", "value", "footprint", "layer"])
+        )
         html = ["<html><head><title>Bill of Materials</title></head><body>"]
         html.append("<table border='1'><tr>")
         # Headers
-        for key in components[0].keys():
-            html.append(f"<th>{key}</th>")
+        for key in headers:
+            html.append(f"<th>{escape(str(key))}</th>")
         html.append("</tr>")
         # Data
         for comp in components:
