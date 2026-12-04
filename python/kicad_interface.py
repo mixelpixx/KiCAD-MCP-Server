@@ -6443,12 +6443,17 @@ print("ok")
     def _ipc_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for place_component - places component with real-time UI update"""
         try:
-            reference = params.get("reference", params.get("componentId", ""))
-            footprint = params.get("footprint", "")
-            position = params.get("position", {})
-            x = position.get("x", 0) if isinstance(position, dict) else params.get("x", 0)
-            y = position.get("y", 0) if isinstance(position, dict) else params.get("y", 0)
-            unit = position.get("unit", "mm") if isinstance(position, dict) else "mm"
+            # componentId is the footprint to load (zod schema); the JSON-RPC
+            # schema calls it footprint. Neither is a reference designator.
+            reference = params.get("reference") or ""
+            footprint = params.get("footprint") or params.get("componentId") or ""
+            position = requested_position(params)
+            if not footprint or position is None:
+                return {
+                    "success": False,
+                    "message": "componentId (or footprint) and position (or x/y) are required",
+                }
+            x, y, unit = position["x"], position["y"], position["unit"]
             rotation = params.get("rotation", 0)
             layer = params.get("layer", "F.Cu")
             value = params.get("value", "")
