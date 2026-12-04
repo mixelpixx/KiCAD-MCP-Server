@@ -234,6 +234,9 @@ class _PairBoard:
     def GetLayerID(self, name: str) -> int:
         return 0
 
+    def IsLayerEnabled(self, layer_id: int) -> bool:
+        return True
+
     def GetNetInfo(self):
         return self._netinfo
 
@@ -367,6 +370,9 @@ class _ViaBoard:
 
     def GetLayerID(self, name: str) -> int:
         return {"F.Cu": 0, "B.Cu": 2}.get(name, -1)
+
+    def IsLayerEnabled(self, layer_id: int) -> bool:
+        return layer_id in (0, 2)
 
     def Add(self, item) -> None:
         self.added.append(item)

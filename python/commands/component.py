@@ -42,6 +42,22 @@ def _point_inside(x: float, y: float, box: Tuple[float, float, float, float]) ->
     return x1 <= x <= x2 and y1 <= y <= y2
 
 
+def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The ``{x, y, unit}`` a move asks for, or None when it gives no position.
+
+    The zod schema sends ``position: {x, y, unit}``; the JSON-RPC schema in
+    ``tool_schemas.py`` declares flat ``x`` and ``y`` in millimetres. Accept
+    both, and default the unit to mm.
+    """
+    position = params.get("position")
+    if not isinstance(position, dict) or not position:
+        position = params
+    x, y = position.get("x"), position.get("y")
+    if x is None or y is None:
+        return None
+    return {"x": x, "y": y, "unit": position.get("unit", "mm")}
+
+
 def _pad_number_key(number: str) -> Tuple:
     """Sort pad 2 before pad 10. A plain string sort does the opposite."""
     pieces = re.split(r"(\d+)", number or "")
@@ -296,7 +312,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
 
             reference = params.get("reference")
-            position = params.get("position")
+            position = requested_position(params)
             rotation = params.get("rotation")
             layer = params.get("layer")
 
@@ -304,7 +320,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "reference and position are required",
+                    "errorDetails": "reference and position (or x and y in mm) are required",
                 }
 
             # Find the component

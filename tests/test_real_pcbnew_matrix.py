@@ -561,6 +561,60 @@ def test_check_courtyard_overlaps_ignores_the_courtyard_line_width_with_real_pcb
     assert result["overlaps"][0]["overlap_x_mm"] == pytest.approx(0.1, abs=0.02)
 
 
+def test_add_mounting_hole_keeps_the_hole_out_of_bom_and_position_files(tmp_path: Path) -> None:
+    """Every footprint in KiCad's MountingHole library has
+    (attr exclude_from_pos_files exclude_from_bom); a hole the tool makes should too."""
+    import pcbnew
+    from commands.board.outline import BoardOutlineCommands
+
+    board = pcbnew.BOARD()
+    commands = BoardOutlineCommands(board)
+    for plated in (False, True):
+        result = commands.add_mounting_hole(
+            {"position": {"x": 10, "y": 10, "unit": "mm"}, "diameter": 3.2, "plated": plated}
+        )
+        assert result["success"] is True, result
+
+    path = tmp_path / "holes.kicad_pcb"
+    pcbnew.SaveBoard(str(path), board)
+    holes = list(pcbnew.LoadBoard(str(path)).GetFootprints())
+    assert len(holes) == 2
+    for hole in holes:
+        assert hole.IsExcludedFromBOM(), hole.GetReference()
+        assert hole.IsExcludedFromPosFiles(), hole.GetReference()
+
+
+def test_tools_refuse_a_layer_the_board_does_not_have() -> None:
+    """GetLayerID() resolves In1.Cu on any board; on a two-layer board the tools
+    used to add a pour, a track or text there and report success."""
+    import pcbnew
+    from commands.board.outline import BoardOutlineCommands
+    from commands.routing import RoutingCommands
+
+    board = pcbnew.BOARD()
+    assert board.GetCopperLayerCount() == 2
+    net = pcbnew.NETINFO_ITEM(board, "GND")
+    board.Add(net)
+    routing = RoutingCommands(board)
+    square = [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 10, "y": 10}, {"x": 0, "y": 10}]
+
+    pour = routing.add_copper_pour({"net": "GND", "layer": "In1.Cu", "points": square})
+    assert pour["success"] is False and "not enabled" in pour["errorDetails"], pour
+    trace = routing.route_trace(
+        {"start": {"x": 0, "y": 0}, "end": {"x": 5, "y": 5}, "layer": "In2.Cu", "width": 0.2}
+    )
+    assert trace["success"] is False and "not enabled" in trace["errorDetails"], trace
+    text = BoardOutlineCommands(board).add_text(
+        {"text": "X", "position": {"x": 1, "y": 1}, "layer": "In1.Cu", "size": 1}
+    )
+    assert text["success"] is False and "not enabled" in text["errorDetails"], text
+    assert len(board.Zones()) == 0 and len(board.GetTracks()) == 0
+
+    # The board's own layers still work.
+    pour = routing.add_copper_pour({"net": "GND", "layer": "B.Cu", "points": square})
+    assert pour["success"] is True, pour
+
+
 def test_set_design_rules_defaults_survive_save_and_reload(tmp_path: Path) -> None:
     """The custom track/via size set_design_rules used to rely on is editor state
     that KiCad does not save; the Default net class carries the values over."""
