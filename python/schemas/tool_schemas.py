@@ -463,7 +463,11 @@ BOARD_TOOLS = [
     {
         "name": "set_active_layer",
         "title": "Set Active Layer",
-        "description": "Sets the currently active layer for drawing operations.",
+        "description": (
+            "Sets the active layer of the PCB editor in a running KiCad (IPC "
+            "backend). The active layer is editor state, so without a live KiCad "
+            "the call fails."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {

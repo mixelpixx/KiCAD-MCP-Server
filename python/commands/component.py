@@ -167,9 +167,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
-            # Get parameters
-            component_id = params.get("componentId")
-            position = params.get("position")
+            # Get parameters. The JSON-RPC schema names the footprint to load
+            # "footprint" and gives flat x/y; the zod schema sends componentId
+            # and position.
+            component_id = params.get("componentId") or params.get("footprint")
+            position = requested_position(params)
             reference = params.get("reference")
             value = params.get("value")
             footprint = params.get("footprint")
@@ -180,7 +182,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "componentId and position are required",
+                    "errorDetails": "componentId (or footprint) and position (or x/y) are required",
                 }
 
             # Find footprint using library manager

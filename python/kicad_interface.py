@@ -893,6 +893,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_board_outline": "_ipc_add_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
+        "set_active_layer": "_ipc_set_active_layer",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -1542,7 +1543,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "place_component_array",
         "replace_board_outline",
         "route_differential_pair",
-        "set_active_layer",
         "set_board_origin",
         "set_design_rules",
         "set_net_color",
@@ -6330,9 +6330,23 @@ print("ok")
         """IPC handler for add_text/add_board_text - adds text with real-time UI update"""
         try:
             text = params.get("text", "")
-            position = params.get("position", {})
-            x = position.get("x", 0) if isinstance(position, dict) else params.get("x", 0)
-            y = position.get("y", 0) if isinstance(position, dict) else params.get("y", 0)
+            position = requested_position(params)
+            if not text or not position:
+                # Without this the text went to (0, 0)
+                return {
+                    "success": False,
+                    "message": "Missing parameters",
+                    "errorDetails": "text and position (or x and y in mm) are required",
+                }
+            # ipc_board_api.add_text expects mm
+            to_mm = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
+            if to_mm is None:
+                return {
+                    "success": False,
+                    "message": f"unit must be mm, mil or inch, got {position['unit']!r}",
+                }
+            x = position["x"] * to_mm
+            y = position["y"] * to_mm
             layer = params.get("layer", "F.SilkS")
             size = params.get("size", 1.0)
             rotation = params.get("rotation", 0)
@@ -6429,12 +6443,17 @@ print("ok")
     def _ipc_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for place_component - places component with real-time UI update"""
         try:
-            reference = params.get("reference", params.get("componentId", ""))
-            footprint = params.get("footprint", "")
-            position = params.get("position", {})
-            x = position.get("x", 0) if isinstance(position, dict) else params.get("x", 0)
-            y = position.get("y", 0) if isinstance(position, dict) else params.get("y", 0)
-            unit = position.get("unit", "mm") if isinstance(position, dict) else "mm"
+            # componentId is the footprint to load (zod schema); the JSON-RPC
+            # schema calls it footprint. Neither is a reference designator.
+            reference = params.get("reference") or ""
+            footprint = params.get("footprint") or params.get("componentId") or ""
+            position = requested_position(params)
+            if not footprint or position is None:
+                return {
+                    "success": False,
+                    "message": "componentId (or footprint) and position (or x/y) are required",
+                }
+            x, y, unit = position["x"], position["y"], position["unit"]
             rotation = params.get("rotation", 0)
             layer = params.get("layer", "F.Cu")
             value = params.get("value", "")
@@ -6705,7 +6724,7 @@ print("ok")
             def point_in_bbox(point: Dict[str, Any]) -> bool:
                 if not bbox:
                     return True
-                unit_scale = 25.4 if bbox.get("unit", "mm") == "inch" else 1.0
+                unit_scale = {"inch": 25.4, "mil": 0.0254}.get(bbox.get("unit", "mm"), 1.0)
                 x1 = bbox.get("x1", 0) * unit_scale
                 y1 = bbox.get("y1", 0) * unit_scale
                 x2 = bbox.get("x2", 0) * unit_scale
@@ -6932,6 +6951,25 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_set_active_layer(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for set_active_layer - changes the PCB editor's active layer"""
+        layer = params.get("layer")
+        if not layer:
+            return {
+                "success": False,
+                "message": "No layer specified",
+                "errorDetails": "layer parameter is required",
+            }
+        try:
+            return self.ipc_board_api.set_active_layer(layer)
+        except Exception as e:
+            logger.error(f"IPC set_active_layer error: {e}")
+            return {
+                "success": False,
+                "message": "Failed to set active layer",
+                "errorDetails": str(e),
+            }
 
     def _ipc_rotate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for rotate_component - rotates component with real-time UI update"""
