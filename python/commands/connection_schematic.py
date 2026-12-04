@@ -61,6 +61,39 @@ class ConnectionManager:
             return None
 
     @staticmethod
+    def _project_sheets(schematic_path: Path) -> List[Path]:
+        """Schematic files of the project that owns ``schematic_path``.
+
+        Sub-sheets can live in any folder below the project, so search from the
+        folder holding the nearest .kicad_pro at or above the sheet. Without a
+        project file, only the sheet's own folder is searched.
+        """
+        sheet_dir = Path(os.path.abspath(schematic_path)).parent
+        for directory in [sheet_dir, *sheet_dir.parents]:
+            if any(directory.glob("*.kicad_pro")):
+                return sorted(directory.rglob("*.kicad_sch"))
+        return sorted(sheet_dir.glob("*.kicad_sch"))
+
+    @staticmethod
+    def _label_type_for_net(schematic_path: Path, net_name: str) -> str:
+        """Label kind for a new connection to ``net_name``.
+
+        A local label only reaches the rest of its own sheet. When the project
+        already names the net with a global label, a local label of the same
+        name is not part of that global net on other sheets, and KiCad's ERC
+        reports it (same_local_global_label). Use a global label then, and a
+        local label otherwise.
+        """
+        needle = f'(global_label "{net_name}"'
+        try:
+            for sheet in ConnectionManager._project_sheets(schematic_path):
+                if needle in sheet.read_text(encoding="utf-8"):
+                    return "global_label"
+        except OSError as e:
+            logger.warning(f"Could not look for global label '{net_name}': {e}")
+        return "label"
+
+    @staticmethod
     def connect_to_net(
         schematic_path: Path, component_ref: str, pin_name: str, net_name: str
     ) -> Dict[str, Any]:
@@ -123,8 +156,9 @@ class ConnectionManager:
                 return {"success": False, "message": msg}
 
             # Add label at the end of the stub using WireManager
+            label_type = ConnectionManager._label_type_for_net(schematic_path, net_name)
             label_success = WireManager.add_label(
-                schematic_path, net_name, stub_end, label_type="label"
+                schematic_path, net_name, stub_end, label_type=label_type
             )
             if not label_success:
                 msg = f"Failed to add net label '{net_name}'"
@@ -137,6 +171,7 @@ class ConnectionManager:
                 "message": f"Connected {component_ref}/{pin_name} to net '{net_name}'",
                 "pin_location": pin_loc,
                 "label_location": stub_end,
+                "label_type": label_type,
                 "wire_stub": [pin_loc, stub_end],
             }
 

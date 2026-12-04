@@ -248,6 +248,88 @@ class TestConnectToNetRicherResponse:
         assert result["success"] is False
         assert "message" in result
 
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_net_named_by_a_global_label_gets_a_global_label(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        """A local label on a sub-sheet is not part of a global net of the same
+        name: KiCad puts the pin on its own /child/+3V3 net."""
+        from commands.connection_schematic import ConnectionManager
+
+        (tmp_path / "root.kicad_sch").write_text(
+            '(kicad_sch\n\t(global_label "+3V3"\n\t\t(shape input)\n\t)\n)\n', encoding="utf-8"
+        )
+        child = tmp_path / "child.kicad_sch"
+        child.write_text("(kicad_sch)\n", encoding="utf-8")
+
+        result = ConnectionManager.connect_to_net(child, "R99", "1", "+3V3")
+        assert result["success"] is True
+        assert result["label_type"] == "global_label"
+        assert mock_add_label.call_args.kwargs["label_type"] == "global_label"
+
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_sub_sheet_in_a_subfolder_finds_the_global_label(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        """Sub-sheets can live below the project folder; the global label on
+        the root sheet one folder up still names the net."""
+        from commands.connection_schematic import ConnectionManager
+
+        (tmp_path / "board.kicad_pro").write_text("{}\n", encoding="utf-8")
+        (tmp_path / "board.kicad_sch").write_text(
+            '(kicad_sch\n\t(global_label "in2"\n\t\t(shape input)\n\t)\n)\n', encoding="utf-8"
+        )
+        (tmp_path / "sheets").mkdir()
+        child = tmp_path / "sheets" / "rp2040.kicad_sch"
+        child.write_text("(kicad_sch)\n", encoding="utf-8")
+
+        result = ConnectionManager.connect_to_net(child, "R99", "1", "in2")
+        assert result["success"] is True
+        assert result["label_type"] == "global_label"
+        assert mock_add_label.call_args.kwargs["label_type"] == "global_label"
+
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_other_nets_keep_a_local_label(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        from commands.connection_schematic import ConnectionManager
+
+        sheet = tmp_path / "board.kicad_sch"
+        sheet.write_text(
+            '(kicad_sch\n\t(global_label "+3V3"\n\t\t(shape input)\n\t)\n'
+            '\t(label "+3V3_EN"\n\t)\n)\n',
+            encoding="utf-8",
+        )
+
+        result = ConnectionManager.connect_to_net(sheet, "R1", "1", "+3V3_EN")
+        assert result["success"] is True
+        assert result["label_type"] == "label"
+        assert mock_add_label.call_args.kwargs["label_type"] == "label"
+
 
 # ---------------------------------------------------------------------------
 # 4. connect_passthrough – uses dict return correctly
