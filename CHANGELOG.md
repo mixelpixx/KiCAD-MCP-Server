@@ -41,6 +41,29 @@ All notable changes to the KiCAD MCP Server project are documented here.
   the same "exclude from BOM" and "exclude from position files" attributes
   as every footprint in KiCad's `MountingHole` library.
 
+- **`move_component` accepts the flat `x`/`y` its schema declares.** The tool
+  schema sends `x` and `y` at the top level, but the handler only read a
+  nested `position`, so every move made that way was refused, and a `position`
+  without a `unit` failed with `KeyError: 'unit'`. Both forms now work, with
+  `unit` defaulting to millimetres. With KiCad running, a move that gave no
+  position no longer lands the part at (0, 0) and reports success: it is
+  refused.
+
+- **`export_bom` writes CSV and HTML for a board with nothing to list.** A board
+  whose footprints are all excluded from the BOM, or that has none, failed with
+  "list index out of range". The file is now written with the same column
+  headers a non-empty export has.
+
+- **`export_pdf` reports a plot that produced nothing.** Asking only for layers
+  that don't exist returned success with an empty PDF. It now fails with "No
+  layer was plotted", and a failed plot step is reported instead of ignored.
+  An output name such as `board.PDF` is no longer turned into `board_PDF.pdf`.
+
+- **`run_drc` fails when the text report can't be written.** The report step's
+  result was ignored, so a `reportPath` that couldn't be written still came
+  back as success with no report. It now fails with the reason, and the
+  report's folder is created if it doesn't exist.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
