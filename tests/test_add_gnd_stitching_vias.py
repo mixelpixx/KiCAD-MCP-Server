@@ -92,11 +92,12 @@ def _pad(net_code, x, y, size_x_mm=1.0, size_y_mm=1.0):
     return p
 
 
-def _footprint(ref, x_mm, y_mm, pads=()):
+def _footprint(ref, x_mm, y_mm, pads=(), zones=()):
     fp = MagicMock()
     fp.GetReference.return_value = ref
     fp.GetPosition.return_value = _vector(x_mm, y_mm)
     fp.Pads.return_value = list(pads)
+    fp.Zones.return_value = list(zones)
     return fp
 
 
@@ -171,18 +172,19 @@ def test_grid_strategy_fills_empty_board():
     )
     assert out["success"], out
     placed = out["placed"]
-    # Grid from 0.5 to 19.5 stepping 5 -> {0.5, 5.5, 10.5, 15.5} -> 4*4 = 16
+    # edgeMargin is measured to the via copper (0.6 mm via -> centre 0.8 mm in):
+    # grid from 0.8 to 19.2 stepping 5 -> {0.8, 5.8, 10.8, 15.8} -> 4*4 = 16
     assert len(placed) == 16
     assert out["summary"]["placed_count"] == 16
     # All placements inside the edge bounds
     for p in placed:
-        assert 0.5 <= p["x"] <= 19.5 and 0.5 <= p["y"] <= 19.5
+        assert 0.8 <= p["x"] <= 19.2 and 0.8 <= p["y"] <= 19.2
 
 
 @pytest.mark.unit
 def test_collision_blocks_via_near_signal_track():
     # Signal track on B.Cu (net code 2) crossing the middle of the board.
-    track = _track(net_code=2, x1=0, y1=10, x2=20, y2=10, width_mm=0.5)
+    track = _track(net_code=2, x1=0, y1=10.5, x2=20, y2=10.5, width_mm=0.5)
     board = _board(width_mm=20, height_mm=20, tracks=[track])
     no_collision = _cmd(_board(width_mm=20, height_mm=20)).add_gnd_stitching_vias(
         {
@@ -202,15 +204,15 @@ def test_collision_blocks_via_near_signal_track():
     )
     assert len(with_collision["placed"]) < len(
         no_collision["placed"]
-    ), "track at y=10 must block at least one grid point"
-    # Specifically the row at y=10.5 should be blocked (the only one within
+    ), "track at y=10.5 must block at least one grid point"
+    # Specifically the row at y=10.8 should be blocked (the only one within
     # the track's collision distance for a 5mm grid).
     for p in with_collision["placed"]:
         # via radius 0.3 + track half-width 0.25 + clearance 0.2 = 0.75mm
-        # the track is at y=10, so any via with |y - 10| < 0.75 should be blocked
+        # the track is at y=10.5, so any via with |y - 10.5| < 0.75 should be blocked
         assert (
-            abs(p["y"] - 10) >= 0.749
-        ), f"via at y={p['y']} should have been blocked by track at y=10"
+            abs(p["y"] - 10.5) >= 0.749
+        ), f"via at y={p['y']} should have been blocked by track at y=10.5"
 
 
 @pytest.mark.unit
@@ -661,6 +663,47 @@ def test_via_next_to_a_rectangular_pad_corner_is_refused():
     assert corners == [], out["placed"]
 
 
+def _rect_outline(width_mm, height_mm, corner_radius_mm=0.0, arc_steps=16):
+    """Edge.Cuts outline as pcbnew returns it: closed chain of segments in nm.
+
+    With a corner radius the four corners are polygonised quarter circles.
+    """
+    import math
+
+    w, h, r = _mm(width_mm), _mm(height_mm), _mm(corner_radius_mm)
+    pts = []
+    if r == 0:
+        pts = [(0, 0), (w, 0), (w, h), (0, h)]
+    else:
+        corners = [(w - r, r, -90), (w - r, h - r, 0), (r, h - r, 90), (r, r, 180)]
+        for cx, cy, start in corners:
+            for k in range(arc_steps + 1):
+                a = math.radians(start + 90 * k / arc_steps)
+                pts.append((int(round(cx + r * math.cos(a))), int(round(cy + r * math.sin(a)))))
+    return [(x1, y1, x2, y2) for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1])]
+
+
+@pytest.mark.unit
+def test_full_rectangular_outline_keeps_the_outer_grid_row(monkeypatch):
+    """With the real outline the bbox and outline guards must agree.
+
+    The bbox guard used to put via centres edgeMargin from the edge while the
+    outline guard wanted edgeMargin + via radius, so every via in the first row
+    and column was dropped on a real board (16 -> 9 on a 20 x 20 mm board).
+    """
+    import commands.routing as routing
+
+    monkeypatch.setattr(routing, "_board_outline_segments", lambda board: _rect_outline(20, 20))
+    board = _board(width_mm=20, height_mm=20)
+    out = _cmd(board).add_gnd_stitching_vias(
+        {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5, "viaSize": 0.6, "dryRun": True}
+    )
+    assert out["success"], out
+    assert len(out["placed"]) == 16, out["placed"]
+    xs = sorted({p["x"] for p in out["placed"]})
+    assert xs[0] == pytest.approx(0.8)  # copper 0.5 mm from the edge
+
+
 @pytest.mark.unit
 def test_via_stays_clear_of_a_rounded_board_corner(monkeypatch):
     """The bbox guard alone puts a via into a rounded corner of the outline."""
@@ -668,25 +711,23 @@ def test_via_stays_clear_of_a_rounded_board_corner(monkeypatch):
 
     import commands.routing as routing
 
-    r = _mm(3.0)
-    arc = []  # quarter circle of the top-left corner, centre (3, 3) mm
-    for k in range(17):
-        a = math.pi + (math.pi / 2) * k / 16
-        arc.append((int(r + r * math.cos(a)), int(r + r * math.sin(a))))
-    segments = [(x1, y1, x2, y2) for (x1, y1), (x2, y2) in zip(arc, arc[1:])]
-    monkeypatch.setattr(routing, "_board_outline_segments", lambda board: segments)
-
+    monkeypatch.setattr(
+        routing, "_board_outline_segments", lambda board: _rect_outline(20, 20, corner_radius_mm=3)
+    )
     board = _board(width_mm=20, height_mm=20)
     out = _cmd(board).add_gnd_stitching_vias(
         {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5, "viaSize": 0.6, "dryRun": True}
     )
     assert out["success"], out
     placed = {(p["x"], p["y"]) for p in out["placed"]}
-    assert (0.5, 0.5) not in placed  # 2.9 mm from the arc centre: inside the rounding
-    assert (5.5, 0.5) in placed  # straight edge, unaffected
+    # (0.8, 0.8) is 3.11 mm from the arc centre (3, 3), so past the 3 mm rounding.
+    assert (0.8, 0.8) not in placed
+    # Along the straight edges the copper sits exactly edgeMargin from the outline.
+    assert (5.8, 0.8) in placed and (0.8, 5.8) in placed
+    assert len(placed) == 16 - 1
     for x, y in placed:
-        d = 3.0 - math.hypot(x - 3.0, y - 3.0) if x < 3 and y < 3 else 99
-        assert d >= 0.5 + 0.3 - 1e-6 or d == 99
+        if x < 3 and y < 3:  # only the top-left grid corner falls in a rounded corner
+            assert 3.0 - math.hypot(x - 3, y - 3) >= 0.5 + 0.3 - 1e-3
 
 
 @pytest.mark.unit
@@ -751,3 +792,116 @@ def test_no_stitching_via_in_a_keepout_that_forbids_vias(monkeypatch):
     assert out["success"], out
     xs = {p["x"] for p in out["placed"]}
     assert xs and min(xs) > 10 + 0.3 - 1e-6, xs
+
+
+@pytest.mark.unit
+def test_no_stitching_via_in_a_footprint_keepout(monkeypatch):
+    """A module's own keep-out lives in FOOTPRINT.Zones(), not BOARD.Zones().
+
+    KiCad's RF_Module:ESP-12E carries such a rule area with (vias not_allowed).
+    """
+    monkeypatch.setattr(pcbnew, "VECTOR2I", lambda x, y: SimpleNamespace(x=x, y=y))
+
+    class _Outline:
+        def Collide(self, pt, margin=0):
+            return pt.x < _mm(10) + margin
+
+    keepout = MagicMock()
+    keepout.GetNetCode.return_value = 0
+    keepout.GetIsRuleArea.return_value = True
+    keepout.GetDoNotAllowVias.return_value = True
+    keepout.Outline.return_value = _Outline()
+    module = _footprint("U1", 5, 5, zones=[keepout])
+    board = _board(width_mm=20, height_mm=20, footprints=[module])
+    out = _cmd(board).add_gnd_stitching_vias(
+        {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5, "viaSize": 0.6, "dryRun": True}
+    )
+    assert out["success"], out
+    xs = {p["x"] for p in out["placed"]}
+    assert xs and min(xs) > 10 + 0.3 - 1e-6, xs
+
+
+class _FakeChain:
+    def __init__(self, pts):
+        self._segs = [
+            SimpleNamespace(A=SimpleNamespace(x=a[0], y=a[1]), B=SimpleNamespace(x=b[0], y=b[1]))
+            for a, b in zip(pts, pts[1:] + pts[:1])
+        ]
+
+    def SegmentCount(self):
+        return len(self._segs)
+
+    def CSegment(self, k):
+        return self._segs[k]
+
+
+class _FakePolySet:
+    """Just enough of SHAPE_POLY_SET for _board_outline_segments."""
+
+    outlines = []  # list of (outline_pts, [hole_pts, ...])
+
+    def OutlineCount(self):
+        return len(self.outlines)
+
+    def Outline(self, i):
+        return _FakeChain(self.outlines[i][0])
+
+    def HoleCount(self, i):
+        return len(self.outlines[i][1])
+
+    def Hole(self, i, h):
+        return _FakeChain(self.outlines[i][1][h])
+
+
+@pytest.mark.unit
+def test_board_outline_segments_reads_outline_and_holes(monkeypatch):
+    import commands.routing as routing
+
+    square = [(0, 0), (100, 0), (100, 100), (0, 100)]
+    slot = [(40, 40), (60, 40), (60, 60)]
+    monkeypatch.setattr(_FakePolySet, "outlines", [(square, [slot])])
+    monkeypatch.setattr(pcbnew, "SHAPE_POLY_SET", _FakePolySet, raising=False)
+    board = MagicMock()
+    calls = []
+
+    def _outlines(poly, *args):
+        calls.append(args)
+        return True
+
+    board.GetBoardPolygonOutlines.side_effect = _outlines
+    segs = routing._board_outline_segments(board)
+    assert calls == [(False,)]
+    assert len(segs) == 4 + 3
+    assert (0, 0, 100, 0) in segs and (0, 100, 0, 0) in segs
+    assert (60, 60, 40, 40) in segs
+
+
+@pytest.mark.unit
+def test_board_outline_segments_falls_back_for_kicad_8(monkeypatch):
+    """KiCad 8's second parameter is an OUTLINE_ERROR_HANDLER*: False raises TypeError."""
+    import commands.routing as routing
+
+    monkeypatch.setattr(_FakePolySet, "outlines", [([(0, 0), (10, 0), (10, 10)], [])])
+    monkeypatch.setattr(pcbnew, "SHAPE_POLY_SET", _FakePolySet, raising=False)
+    board = MagicMock()
+    calls = []
+
+    def _outlines(poly, *args):
+        calls.append(args)
+        if args:
+            raise TypeError("argument 3 of type 'OUTLINE_ERROR_HANDLER *'")
+        return True
+
+    board.GetBoardPolygonOutlines.side_effect = _outlines
+    assert len(routing._board_outline_segments(board)) == 3
+    assert calls == [(False,), ()]
+
+
+@pytest.mark.unit
+def test_board_outline_segments_empty_when_outline_fails(monkeypatch):
+    import commands.routing as routing
+
+    monkeypatch.setattr(pcbnew, "SHAPE_POLY_SET", _FakePolySet, raising=False)
+    board = MagicMock()
+    board.GetBoardPolygonOutlines.return_value = False
+    assert routing._board_outline_segments(board) == []

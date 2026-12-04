@@ -2618,7 +2618,8 @@ class RoutingCommands:
             densifyRefs: list of refs for ``around_refs``. Default [].
             densifyRadius: how many grid cells around each ref to try.
                 Default 2 (5x5 candidate field per ref).
-            edgeMargin: distance from board edge mm. Default 0.5.
+            edgeMargin: gap in mm between a via's copper and the board
+                edge (bounding box and the real outline). Default 0.5.
             maxVias: maximum total placements (across all strategies).
                 Default unlimited.
             dryRun: don't write, just return placements.
@@ -2720,10 +2721,26 @@ class RoutingCommands:
                 "message": "Board outline is missing or empty",
                 "errorDetails": "Define Edge.Cuts before stitching vias",
             }
-        x_min = edge_bb.GetLeft() + edge_margin_nm
-        y_min = edge_bb.GetTop() + edge_margin_nm
-        x_max = edge_bb.GetRight() - edge_margin_nm
-        y_max = edge_bb.GetBottom() - edge_margin_nm
+        # Real outline (rounded corners, notches) for the edge guard, as segments.
+        edge_segments = _board_outline_segments(self.board)
+        left, top = edge_bb.GetLeft(), edge_bb.GetTop()
+        right, bottom = edge_bb.GetRight(), edge_bb.GetBottom()
+        if edge_segments:
+            # GetBoardEdgesBoundingBox() includes half the Edge.Cuts line width;
+            # the outline polygon runs along the line centres. Take the limits from
+            # the polygon so both guards measure from the same edge.
+            xs = [c for x1, _, x2, _ in edge_segments for c in (x1, x2)]
+            ys = [c for _, y1, _, y2 in edge_segments for c in (y1, y2)]
+            left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
+        # edgeMargin is the gap from the via's copper to the edge, so the via
+        # centre sits edgeMargin + radius in. The outline guard below uses the
+        # same distance: with a smaller inset here the whole first grid row and
+        # column landed inside the band the outline guard refuses.
+        edge_inset_nm = edge_margin_nm + via_radius_nm
+        x_min = left + edge_inset_nm
+        y_min = top + edge_inset_nm
+        x_max = right - edge_inset_nm
+        y_max = bottom - edge_inset_nm
         if x_max <= x_min or y_max <= y_min:
             return {
                 "success": False,
@@ -2734,7 +2751,7 @@ class RoutingCommands:
         # --- Gather obstacles (everything on a non-GND net we must dodge) ---
         # Tracks: list of (x1, y1, x2, y2, half_width)
         # Vias:   list of (cx, cy, radius)
-        # Pads:   list of (cx, cy, half_extent) — bbox-circle approximation
+        # Pads:   list of (cx, cy, half_extent) — circle through the pad corners
         obstacle_tracks: List[tuple] = []
         obstacle_vias: List[tuple] = []
         obstacle_pads: List[tuple] = []
@@ -2794,10 +2811,6 @@ class RoutingCommands:
             f"{len(obstacle_vias)} vias, {len(obstacle_pads)} pads to avoid"
         )
 
-        # --- Board outline segments (rounded corners, notches) for the edge guard ---
-        edge_segments = _board_outline_segments(self.board)
-        min_edge_nm = edge_margin_nm + via_radius_nm
-
         # --- In-zone test (cached per call) ---
         gnd_zones = [z for z in self.board.Zones() if z.GetNetCode() == gnd_net_code]
 
@@ -2818,9 +2831,17 @@ class RoutingCommands:
             return False
 
         # Rule areas that forbid vias (antenna or module keep-outs): a stitching via
-        # inside one is a DRC error ("items not allowed").
+        # inside one is a DRC error ("items not allowed"). BOARD.Zones() holds only
+        # board-level zones; a module's keep-out (e.g. RF_Module:ESP-12E) lives in
+        # its footprint's Zones(), in board coordinates.
+        rule_area_candidates = list(self.board.Zones())
+        for fp in self.board.GetFootprints():
+            try:
+                rule_area_candidates.extend(fp.Zones())
+            except Exception:
+                continue
         via_keepouts = []
-        for z in self.board.Zones():
+        for z in rule_area_candidates:
             try:
                 # pcbnew returns real booleans; anything else (a test double) is not a keep-out
                 if z.GetIsRuleArea() is True and z.GetDoNotAllowVias() is True:
@@ -2849,7 +2870,7 @@ class RoutingCommands:
                 return False
             # The bbox test alone lets a via into a rounded corner: keep the via's
             # copper edgeMargin away from the real outline as well.
-            if edge_segments and not _clear_of_segments(x_nm, y_nm, edge_segments, min_edge_nm):
+            if edge_segments and not _clear_of_segments(x_nm, y_nm, edge_segments, edge_inset_nm):
                 return False
 
             # Distance against placed-this-call vias (avoid clumping)
@@ -2874,7 +2895,10 @@ class RoutingCommands:
                 if dx * dx + dy * dy < min_dist * min_dist:
                     return False
 
-            # Pads (bbox-circle approximation, intentionally conservative)
+            # Pads: circle through the pad corners (half the diagonal). Holds at any
+            # pad rotation, but is generous for long thin pads (0.3 x 2 mm becomes
+            # a circle ~2 mm across); an exact rotated-rectangle distance would be
+            # tighter.
             for px, py, ph in obstacle_pads:
                 min_dist = via_radius_nm + ph + clearance_nm
                 dx = x_nm - px
@@ -3105,9 +3129,12 @@ def _board_outline_segments(board: Any) -> List[Tuple[int, int, int, int]]:
     try:
         outline = pcbnew.SHAPE_POLY_SET()
         try:
-            ok = board.GetBoardPolygonOutlines(outline, False)  # KiCad 9/10
+            # KiCad 9 and 10: (aOutlines, bool aInferOutlineIfNecessary, aErrorHandler=None, ...).
+            ok = board.GetBoardPolygonOutlines(outline, False)
         except TypeError:
-            ok = board.GetBoardPolygonOutlines(outline)  # older builds
+            # KiCad 8: the second parameter is an OUTLINE_ERROR_HANDLER*, so SWIG
+            # rejects False with TypeError; call it with the outline alone.
+            ok = board.GetBoardPolygonOutlines(outline)
         if not ok:
             return []
         count = outline.OutlineCount()

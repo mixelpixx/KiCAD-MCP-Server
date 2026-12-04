@@ -1780,7 +1780,9 @@ ROUTING_TOOLS = [
                 },
                 "edgeMargin": {
                     "type": "number",
-                    "description": ("Keep-out from the board edge in mm. Default 0.5."),
+                    "description": (
+                        "Gap between a via's copper and the board edge in mm. Default 0.5."
+                    ),
                     "default": 0.5,
                 },
                 "maxVias": {
