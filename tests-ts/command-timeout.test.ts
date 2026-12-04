@@ -25,6 +25,11 @@ describe("computeCommandTimeout", () => {
     expect(computeCommandTimeout("export_variant_bom")).toBeGreaterThan(120_000);
   });
 
+  it("lets a large copper-resistance solve finish", () => {
+    // A sparse solve per pad pair; a big pour at a fine cell size takes minutes.
+    expect(computeCommandTimeout("analyze_copper_resistance", {})).toBe(LONG_COMMAND_TIMEOUT_MS);
+  });
+
   it("gives size-bound commands the blanket long allowance", () => {
     for (const command of LONG_RUNNING_COMMANDS) {
       expect(computeCommandTimeout(command, {})).toBe(LONG_COMMAND_TIMEOUT_MS);

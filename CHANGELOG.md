@@ -19,9 +19,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
   stack-up and can be overridden per layer. A 10 mm x 1 mm strip of 35 um
   copper gives the textbook 4.9 mOhm. The net can be named by one of its pads
   (`D23.1`). `check_track_widths` lists each net's track widths and flags
-  nets routed in more than one. Both are read-only. The solver needs `numpy`
-  and `scipy`, now in `requirements.txt`; without them the tool says so and
-  the server runs as before.
+  nets routed in more than one, with a warning for a name that matches no
+  board net. Both are read-only. The result is at 20 C by default; `tempC`
+  scales it with copper's 0.00393/K coefficient (about +20 % at 70 C). The
+  numbers are checked in Python too: a zero, negative or non-finite
+  `platingUm`, `copperUm`, `cellMm`, `current` or `tempC` is refused.
+  - **New dependency: `scipy`** (with `numpy`), now in `requirements.txt`.
+    Without them the tool says so and the rest of the server runs as before.
+    KiCad 10's bundled Python on Windows ships `numpy` but not `scipy`, so
+    an existing Windows install needs `setup-windows.ps1` run again, or
+    `scipy` pip-installed into KiCad's Python.
 
 ### Bug Fixes
 

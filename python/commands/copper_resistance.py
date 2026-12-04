@@ -28,6 +28,8 @@ from utils.board_nets import (
 
 DEFAULT_CELL_MM = 0.1
 PLATING_UM = 25.0
+REFERENCE_TEMP_C = 20.0  # RHO_CU in utils.copper_resistance is at this temperature
+ALPHA_CU = 0.00393  # 1/K, temperature coefficient of copper resistance near 20 C
 Polygon = Sequence[Sequence[Tuple[float, float]]]
 
 logger = logging.getLogger("kicad_interface")
@@ -43,6 +45,43 @@ def _failure(message: str, details: str) -> Dict[str, Any]:
 
 def _mm(nm: Any) -> float:
     return float(nm) / 1e6
+
+
+class InvalidParameter(ValueError):
+    """A caller-supplied number that cannot be used."""
+
+
+def _number(value: Any, what: str, default: float, minimum: Optional[float] = 0.0) -> float:
+    """*value* as a finite float, *default* when it is None.
+
+    ``minimum`` is exclusive: the value must be greater than it. The zod schema
+    already checks these, but the Python worker can be called directly.
+    """
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidParameter(f"{what} must be a number, got {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise InvalidParameter(f"{what} must be finite, got {value!r}")
+    if minimum is not None and number <= minimum:
+        raise InvalidParameter(f"{what} must be greater than {minimum:g}, got {value!r}")
+    return number
+
+
+def _copper_override(raw: Any) -> Dict[str, float]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise InvalidParameter(
+            f'copperUm must map layer names to um, e.g. {{"F.Cu": 70}}, got {raw!r}'
+        )
+    return {str(layer): _number(um, f"copperUm[{layer!r}]", 0.0) for layer, um in raw.items()}
+
+
+def resistance_at(r20: float, temp_c: float) -> float:
+    """Copper resistance at *temp_c* from its value at 20 C (linear, alpha 0.00393/K)."""
+    return r20 * (1.0 + ALPHA_CU * (temp_c - REFERENCE_TEMP_C))
 
 
 def polyset_polygons(polyset: Any) -> List[Polygon]:
@@ -256,6 +295,8 @@ class CopperResistanceCommands:
             return _failure("No board is loaded", "Load or create a board first")
         try:
             return self._analyze(params)
+        except InvalidParameter as exc:
+            return _failure("Invalid parameter", str(exc))
         except ImportError as exc:
             return _failure(
                 "numpy and scipy are needed",
@@ -293,14 +334,16 @@ class CopperResistanceCommands:
                 "No board net has that name, and it is not a pad (REF.PAD) on a net",
             )
         current = params.get("current")
-        if current is not None and (
-            isinstance(current, bool) or not isinstance(current, (int, float)) or current < 0
-        ):
-            return _failure("Invalid current", "current must be a number of amperes, 0 or more")
-        cell = float(params.get("cellMm") or DEFAULT_CELL_MM)
-        plating = float(params.get("platingUm") or PLATING_UM) * 1e-6
+        if current is not None:
+            current = _number(current, "current (A)", 0.0, minimum=None)
+            if current < 0:
+                raise InvalidParameter(f"current must be 0 A or more, got {current:g}")
+        cell = _number(params.get("cellMm"), "cellMm", DEFAULT_CELL_MM)
+        plating = _number(params.get("platingUm"), "platingUm", PLATING_UM) * 1e-6
+        temp_c = _number(params.get("tempC"), "tempC", REFERENCE_TEMP_C, minimum=-273.15)
+        copper_um = _copper_override(params.get("copperUm"))
 
-        copper = NetCopper(self.board, net, params.get("copperUm") or {})
+        copper = NetCopper(self.board, net, copper_um)
         model = CopperModel(
             copper.layer_names,
             copper.thickness,
@@ -340,7 +383,7 @@ class CopperResistanceCommands:
                 entry["resistanceMilliohm"] = None
                 warnings.append(f"{a_key} and {b_key} are not connected in copper on {net}")
             else:
-                r = solved["resistance"]
+                r = resistance_at(solved["resistance"], temp_c)
                 entry["connected"] = True
                 entry["resistanceMilliohm"] = round(r * 1e3, 4)
                 if current is not None:
@@ -354,6 +397,7 @@ class CopperResistanceCommands:
             "net": net,
             "netRequested": requested,
             "cellMm": cell,
+            "tempC": temp_c,
             "copperCells": model.n,
             "layers": [
                 {"name": n, "copperUm": round(t * 1e6, 2)}
@@ -362,9 +406,10 @@ class CopperResistanceCommands:
             "barrels": len(copper.barrels),
             "pairs": results,
             "basis": (
-                "2-D finite-difference DC solve: copper at 1.72e-8 ohm m (20 C), "
-                f"{cell:g} mm cells, barrels {plating * 1e6:g} um plating across the "
-                "stack-up gaps"
+                "2-D finite-difference DC solve: copper at 1.72e-8 ohm m at 20 C, scaled "
+                f"to {temp_c:g} C by 1 + 0.00393/K x (T - 20 C); {cell:g} mm cells, barrels "
+                f"{plating * 1e6:g} um plating across the stack-up gaps. The copper "
+                "temperature is the caller's: the solve adds no self-heating"
             ),
         }
         if warnings:
@@ -378,13 +423,17 @@ class CopperResistanceCommands:
             return _failure("No board is loaded", "Load or create a board first")
         try:
             wanted: Optional[set] = None
+            warnings: List[str] = []
             if params.get("nets"):
                 names = board_net_names(self.board)
                 pad_nets = board_pad_nets(self.board)
                 wanted = set()
                 for n in params["nets"]:
                     resolved = resolve_net_or_pad(names, str(n), pad_nets)
-                    wanted.add(resolved or str(n))
+                    if resolved is None:
+                        warnings.append(f"no board net matches {n}")
+                    else:
+                        wanted.add(resolved)
             tracks = []
             for item in self.board.GetTracks():
                 if is_via(item):
@@ -398,12 +447,15 @@ class CopperResistanceCommands:
             flagged = [n["net"] for n in nets if n["multipleWidths"]]
             if params.get("onlyMultiple"):
                 nets = [n for n in nets if n["multipleWidths"]]
-            return {
+            result: Dict[str, Any] = {
                 "success": True,
                 "message": f"{len(flagged)} nets with more than one track width",
                 "multipleWidthNets": flagged,
                 "nets": nets,
             }
+            if warnings:
+                result["warnings"] = warnings
+            return result
         except Exception as exc:
             logger.error(f"check_track_widths failed: {exc}")
             return _failure("Failed to check track widths", str(exc))

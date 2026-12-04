@@ -1233,6 +1233,13 @@ moves when a version is released. `main` also has fixes that are not released
 yet; clone without `--branch stable` to use it. To update an install later, run
 `git pull` in the clone, then `npm install` and `npm run build` again.
 
+`analyze_copper_resistance` needs `numpy` and `scipy` (in `requirements.txt`)
+in the Python that runs the server; every other tool works without them. When
+updating an existing install, install the requirements again. KiCad 10's
+bundled Python on Windows ships `numpy` but not `scipy`: re-run
+`setup-windows.ps1`, or install it into KiCad's Python directly, for example
+`& "C:\Program Files\KiCad\10.0\bin\python.exe" -m pip install scipy`.
+
 ### Linux (Ubuntu/Debian)
 
 ```bash

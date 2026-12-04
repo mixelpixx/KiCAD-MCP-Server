@@ -159,8 +159,8 @@ _Source: `src/tools/design-rules.ts`_
 | `assign_net_to_class`         | Assign net to a net class                                                                                                                       | `drc`     |
 | `set_layer_constraints`       | Set layer-specific constraints                                                                                                                  | `drc`     |
 | `set_voltage_clearance_rules` | Clearance/creepage rules graded by working voltage between net classes                                                                          | `drc`     |
-| `analyze_copper_resistance`   | (no description in source)                                                                                                                      | `drc`     |
-| `check_track_widths`          | List the track widths used on each net and flag nets routed in more than one width.                                                             | `drc`     |
+| `analyze_copper_resistance`   | DC resistance, drop and loss between pads of one net from a 2-D solve of its tracks, pours and vias                                             | `drc`     |
+| `check_track_widths`          | Track widths used on each net; flags nets routed in more than one width                                                                         | `drc`     |
 | `check_clearance`             | Check clearance between two items                                                                                                               | `drc`     |
 | `audit_via_nets`              | Compare every via's net in the saved board with a reference board (a .kicad_pcb file or a git revision such as HEAD) and list vias whose net... | `drc`     |
 | `get_drc_violations`          | Get DRC violation list (filter by severity)                                                                                                     | `drc`     |

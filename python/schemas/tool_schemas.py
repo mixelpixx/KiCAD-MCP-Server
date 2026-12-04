@@ -4460,8 +4460,8 @@ ANALYSIS_TOOLS = [
             "finite-difference solve: the net's tracks, arcs, pads and zone fills are "
             "rasterised per copper layer, vias and plated holes join the layers as plated "
             "barrels across the stack-up gaps, and the Laplace equation is solved with 1 V "
-            "and 0 V on the two pads. Copper at 1.72e-8 ohm m (20 C), thickness from the "
-            "board stack-up. Reports mOhm, and with current the drop and loss. A pair whose "
+            "and 0 V on the two pads. Copper at 1.72e-8 ohm m at 20 C (tempC scales it), "
+            "thickness from the board stack-up. Reports mOhm, and with current the drop and loss. A pair whose "
             "pads are not joined by copper is reported as not connected."
         ),
         "inputSchema": {
@@ -4485,6 +4485,13 @@ ANALYSIS_TOOLS = [
                 "platingUm": {
                     "type": "number",
                     "description": "Via barrel plating thickness (um), default 25",
+                },
+                "tempC": {
+                    "type": "number",
+                    "description": (
+                        "Copper temperature (C), default 20; resistance scales by "
+                        "1 + 0.00393/K x (T - 20), about +20 % at 70 C"
+                    ),
                 },
             },
             "required": ["net", "pairs"],
