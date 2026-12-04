@@ -6886,11 +6886,21 @@ print("ok")
             from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
-            board = self.ipc_board_api._get_board()
-
-            x = params.get("x", 0)
-            y = params.get("y", 0)
+            # Both schemas send position {x, y, unit}; flat x/y still works.
+            position = requested_position(params)
+            if position is None:
+                return {"success": False, "message": "position (x, y) is required"}
+            mm_per_unit = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
+            if mm_per_unit is None:
+                return {
+                    "success": False,
+                    "message": f"Unknown unit {position['unit']!r}; use mm, mil or inch",
+                }
+            x = position["x"] * mm_per_unit
+            y = position["y"] * mm_per_unit
             diameter = params.get("diameter", 3.2)  # M3 hole default
+
+            board = self.ipc_board_api._get_board()
 
             commit = board.begin_commit()
 
