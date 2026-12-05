@@ -43,8 +43,8 @@ The [Model Context Protocol](https://modelcontextprotocol.io/) is an open standa
 
 **Key Capabilities:**
 
-- 263 tools registered, every one of them indexed for keyword discovery
-- 263 tools across 21 categories with JSON Schema validation
+- 265 tools registered, every one of them indexed for keyword discovery
+- 265 tools across 21 categories with JSON Schema validation
 - Keyword tool discovery via `search_tools` / `get_category_tools`
 - Optional toolboxes: start with a 37-tool core and open the rest by category,
   to save context and stay under client tool limits
@@ -951,10 +951,10 @@ Access project state without executing tools:
 
 ## Available Tools
 
-The server exposes every tool directly, so your assistant can call any of them without a discovery step -- just ask for what you want to accomplish. All **263 tools** are also indexed into 21 functional categories, so `search_tools` and `get_category_tools` can find one by keyword, and each category doubles as a [toolbox](#toolboxes).
+The server exposes every tool directly, so your assistant can call any of them without a discovery step -- just ask for what you want to accomplish. All **265 tools** are also indexed into 21 functional categories, so `search_tools` and `get_category_tools` can find one by keyword, and each category doubles as a [toolbox](#toolboxes).
 
 The lists below are a curated tour of the most useful tools, not the full set.
-For the complete, generated reference of all 263 tools -- including how each one
+For the complete, generated reference of all 265 tools -- including how each one
 is discovered -- see [Tool Inventory](docs/TOOL_INVENTORY.md).
 For a worked example of per-variant DNP, field overrides and BOM export, see
 [KiCad 10 design variants](docs/DESIGN_VARIANTS.md).
@@ -1232,6 +1232,13 @@ These steps install the latest release from the `stable` branch, which only
 moves when a version is released. `main` also has fixes that are not released
 yet; clone without `--branch stable` to use it. To update an install later, run
 `git pull` in the clone, then `npm install` and `npm run build` again.
+
+`analyze_copper_resistance` needs `numpy` and `scipy` (in `requirements.txt`)
+in the Python that runs the server; every other tool works without them. When
+updating an existing install, install the requirements again. KiCad 10's
+bundled Python on Windows ships `numpy` but not `scipy`: re-run
+`setup-windows.ps1`, or install it into KiCad's Python directly, for example
+`& "C:\Program Files\KiCad\10.0\bin\python.exe" -m pip install scipy`.
 
 ### Linux (Ubuntu/Debian)
 
@@ -1943,8 +1950,8 @@ How many Basic parts are available?
 
 - **JSON-RPC 2.0 Transport:** Bi-directional communication via STDIO
 - **Protocol Version:** MCP 2025-06-18
-- **Capabilities:** Tools (263), Resources (23)
-- **Tool discovery:** keyword search catalogue indexing 263 tools in 21 categories
+- **Capabilities:** Tools (265), Resources (23)
+- **Tool discovery:** keyword search catalogue indexing 265 tools in 21 categories
 - **Error Handling:** Standard JSON-RPC error codes
 
 ### TypeScript Server (`src/`)
@@ -2094,7 +2101,7 @@ npm run format
 
 See [STATUS_SUMMARY.md](docs/STATUS_SUMMARY.md) for the complete status matrix and [CHANGELOG.md](CHANGELOG.md) for detailed release notes.
 
-**Working Features (263 tools):**
+**Working Features (265 tools):**
 
 - Project management with snapshot checkpointing
 - Complete board design (outline, layers, zones, mounting holes, text, SVG logos)

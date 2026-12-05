@@ -405,6 +405,7 @@ try:
     from commands.board.outline import TEXT_STYLES
     from commands.component import ComponentCommands, requested_position
     from commands.connection_schematic import ConnectionManager
+    from commands.copper_resistance import CopperResistanceCommands
     from commands.datasheet_manager import DatasheetManager
     from commands.design_rules import DesignRuleCommands
     from commands.digikey import (
@@ -517,6 +518,7 @@ class KiCADInterface(SchematicHandlersMixin):
         self.board_origin_commands = BoardOriginCommands()
         self.component_commands = ComponentCommands(self.board, self.footprint_library)
         self.net_copper_commands = NetCopperCommands(self.board)
+        self.copper_resistance_commands = CopperResistanceCommands(self.board)
         self.routing_commands = RoutingCommands(self.board)
         self.stackup_commands = StackupCommands(self.board, self)
         self.via_summary_commands = ViaSummaryCommands(self.board)
@@ -636,6 +638,10 @@ class KiCADInterface(SchematicHandlersMixin):
             "delete_trace": self.routing_commands.delete_trace,
             "query_traces": self.routing_commands.query_traces,
             "summarize_net_copper": self.net_copper_commands.summarize_net_copper,
+            "analyze_copper_resistance": (
+                self.copper_resistance_commands.analyze_copper_resistance
+            ),
+            "check_track_widths": self.copper_resistance_commands.check_track_widths,
             "query_zones": self.routing_commands.query_zones,
             "get_stackup": self.stackup_commands.get_stackup,
             "summarize_vias": self.via_summary_commands.summarize_vias,
@@ -1570,10 +1576,12 @@ class KiCADInterface(SchematicHandlersMixin):
     # Board reads with no IPC route: they answer from the server's SWIG copy or
     # the board file. While IPC owns the live board the reply says so (#606).
     _BOARD_READS_WITHOUT_IPC = {
+        "analyze_copper_resistance",
         "audit_via_nets",
         "check_clearance",
         "check_courtyard_overlaps",
         "check_placement_clearance",
+        "check_track_widths",
         "estimate_airwire_lengths",
         "export_3d",
         "export_3d_cli",
@@ -2203,6 +2211,7 @@ class KiCADInterface(SchematicHandlersMixin):
         self.board_commands.board = self.board
         self.component_commands.board = self.board
         self.net_copper_commands.board = self.board
+        self.copper_resistance_commands.board = self.board
         self.routing_commands.board = self.board
         self.stackup_commands.board = self.board
         self.via_summary_commands.board = self.board
