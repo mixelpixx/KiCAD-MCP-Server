@@ -334,6 +334,20 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"Could not find component: {reference}",
                 }
 
+            # The board may have renamed its copper layers (e.g. "top_layer"),
+            # so resolve the target to a layer ID rather than comparing names:
+            # GetLayerID() accepts both the canonical and the board's own name.
+            to_back = None
+            if layer:
+                layer_id = self.board.GetLayerID(layer)
+                if layer_id not in (pcbnew.F_Cu, pcbnew.B_Cu):
+                    return {
+                        "success": False,
+                        "message": "Invalid layer",
+                        "errorDetails": f"A footprint can only be on F.Cu or B.Cu, not {layer}",
+                    }
+                to_back = layer_id == pcbnew.B_Cu
+
             # Set new position
             scale = (
                 1000000
@@ -349,13 +363,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                 angle = pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T)
                 module.SetOrientation(angle)
 
-            # Flip to target layer if specified
-            if layer:
-                current_layer = self.board.GetLayerName(module.GetLayer())
-                if layer == "B.Cu" and current_layer != "B.Cu":
-                    module.Flip(module.GetPosition(), False)
-                elif layer == "F.Cu" and current_layer != "F.Cu":
-                    module.Flip(module.GetPosition(), False)
+            # Flip to the target side if it isn't already there
+            if to_back is not None and module.IsFlipped() != to_back:
+                module.Flip(module.GetPosition(), False)
 
             return {
                 "success": True,
