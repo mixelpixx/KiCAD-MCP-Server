@@ -6671,17 +6671,19 @@ print("ok")
         """
         try:
             trace_uuid = params.get("traceUuid") or params.get("uuid")
-            if not trace_uuid:
+            position = params.get("position")
+            if not trace_uuid and not position:
                 return {
                     "success": False,
                     "message": "Missing trace identifier",
-                    "errorDetails": "Provide 'traceUuid' to identify the trace",
+                    "errorDetails": "Provide 'traceUuid' or 'position' to identify the trace",
                 }
             return self.ipc_board_api.modify_track(
                 uuid=trace_uuid,
                 width=params.get("width"),
                 layer=params.get("layer"),
                 net_name=params.get("net"),
+                position=position,
             )
         except Exception as e:
             logger.error(f"IPC modify_trace error: {e}")
