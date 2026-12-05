@@ -1517,13 +1517,12 @@ class IPCBoardAPI(BoardAPI):
             arc.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
             arc.width = from_mm(width)
 
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-            }
-            arc.layer = layer_map.get(layer, BoardLayer.BL_F_Cu)
+            # kipy enum names follow KiCad's layer names (In3.Cu -> BL_In3_Cu).
+            enum_name = "BL_" + layer.replace(".", "_")
+            if not layer.endswith(".Cu") or enum_name not in BoardLayer.keys():
+                logger.error(f"Failed to add arc track: '{layer}' is not a copper layer")
+                return False
+            arc.layer = BoardLayer.Value(enum_name)
 
             if net_name:
                 nets = board.get_nets()
