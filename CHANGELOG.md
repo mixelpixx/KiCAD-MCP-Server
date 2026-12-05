@@ -167,6 +167,25 @@ All notable changes to the KiCAD MCP Server project are documented here.
   backend couldn't load. The system's shared package folders now come last;
   pcbnew is still found there.
 
+- **`create_project` with a `template` works, and copies the design
+  rules.** It called `BOARD.SetLayerStack`, which pcbnew doesn't have, so
+  every call with a template failed. MCP clients also couldn't send `template`,
+  because the tool schema didn't declare it. The copper layers, layer names and
+  layer types are now copied from the template board. The design rules and net
+  classes are copied from the `.kicad_pro` next to it, where KiCad keeps them;
+  DRC exclusions and a `.kicad_dru` are not copied.
+
+- **Symbol search reads folder libraries.** `search_symbols`,
+  `list_library_symbols` and `get_symbol_info` found nothing in a library that
+  is a folder of `.kicad_sym` files (KiCad 10's unpacked `.kicad_symdir`
+  format), because the folder was opened as a file. Each file in the folder is
+  now read, and editing one is picked up on the next call.
+
+- **The IPC `modify_trace` can pick a trace by `position`.** With KiCad running,
+  only `traceUuid` was accepted, although the JSON-RPC schema also declares
+  `position`. It now takes the nearest track or via within 1 mm, the same as
+  the SWIG handler and `delete_trace`.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
