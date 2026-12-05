@@ -5979,19 +5979,43 @@ print("ok")
     def _ipc_route_arc_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_arc_trace - adds copper arc with real-time UI update"""
         try:
-            start = params.get("start", {})
-            mid = params.get("mid", {})
-            end = params.get("end", {})
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
             net = params.get("net")
 
-            start_x = start.get("x", 0)
-            start_y = start.get("y", 0)
-            mid_x = mid.get("x", 0)
-            mid_y = mid.get("y", 0)
-            end_x = end.get("x", 0)
-            end_y = end.get("y", 0)
+            # Each point is {x, y, unit}, as on the SWIG path (_get_point).
+            mm_per_unit = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}
+            points_mm = {}
+            for name in ("start", "mid", "end"):
+                point = params.get(name)
+                if not isinstance(point, dict) or "x" not in point or "y" not in point:
+                    return {
+                        "success": False,
+                        "message": "Missing parameters",
+                        "errorDetails": "start, mid and end points (x, y) are required",
+                    }
+                unit = point.get("unit", "mm")
+                if unit not in mm_per_unit:
+                    return {
+                        "success": False,
+                        "message": "Invalid unit",
+                        "errorDetails": f"Unknown unit {unit!r} in {name}; use mm, mil or inch",
+                    }
+                points_mm[name] = (
+                    point["x"] * mm_per_unit[unit],
+                    point["y"] * mm_per_unit[unit],
+                )
+            start_x, start_y = points_mm["start"]
+            mid_x, mid_y = points_mm["mid"]
+            end_x, end_y = points_mm["end"]
+
+            if not re.fullmatch(r"(F|B|In([1-9]|[12][0-9]|30))\.Cu", str(layer)):
+                return {
+                    "success": False,
+                    "message": "Invalid layer",
+                    "errorDetails": f"'{layer}' is not a copper layer name "
+                    "(expected F.Cu, B.Cu or In1.Cu..In30.Cu)",
+                }
 
             if not hasattr(self.ipc_board_api, "add_arc_track"):
                 return {
