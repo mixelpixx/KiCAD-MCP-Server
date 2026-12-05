@@ -40,6 +40,8 @@ def _swig_place(params, monkeypatch):
     module = MagicMock(name="footprint")
     monkeypatch.setattr(_pcbnew_stub, "FootprintLoad", MagicMock(return_value=module))
     monkeypatch.setattr(_pcbnew_stub, "VECTOR2I", MagicMock(name="VECTOR2I"))
+    monkeypatch.setattr(_pcbnew_stub, "F_Cu", 0, raising=False)
+    monkeypatch.setattr(_pcbnew_stub, "B_Cu", 2, raising=False)
     commands = ComponentCommands(board=board, library_manager=library_manager)
     return commands.place_component(params), board, library_manager
 

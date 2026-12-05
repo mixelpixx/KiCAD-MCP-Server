@@ -185,6 +185,17 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "componentId (or footprint) and position (or x/y) are required",
                 }
 
+            # The board may have renamed its copper layers (e.g. "bottom_layer"),
+            # so resolve the side by layer ID: GetLayerID() accepts both the
+            # canonical and the board's own name.
+            layer_id = self.board.GetLayerID(layer)
+            if layer_id not in (pcbnew.F_Cu, pcbnew.B_Cu):
+                return {
+                    "success": False,
+                    "message": "Invalid layer",
+                    "errorDetails": f"A footprint can only be on F.Cu or B.Cu, not {layer}",
+                }
+
             # Find footprint using library manager
             # component_id can be "Library:Footprint" or just "Footprint"
             footprint_result = self.library_manager.find_footprint(component_id)
@@ -269,17 +280,12 @@ class ComponentCommands(PlacementOptimizerCommands):
             angle = pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T)
             module.SetOrientation(angle)
 
-            # Set layer for F.Cu (or non-B.Cu) before adding to board
-            if layer != "B.Cu":
-                layer_id = self.board.GetLayerID(layer)
-                if layer_id >= 0:
-                    module.SetLayer(layer_id)
-
             # Add to board first — Flip() requires board context in KiCAD 9
             self.board.Add(module)
 
-            # Flip to B.Cu after add (board context needed, otherwise hangs 30s)
-            if layer == "B.Cu":
+            # Flip to B.Cu after add (board context needed, otherwise hangs 30s).
+            # SetLayer() alone would leave the pads and graphics on the front.
+            if layer_id == pcbnew.B_Cu:
                 if not module.IsFlipped():
                     module.Flip(module.GetPosition(), False)
 
