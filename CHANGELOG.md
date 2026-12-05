@@ -186,6 +186,24 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `position`. It now takes the nearest track or via within 1 mm, the same as
   the SWIG handler and `delete_trace`.
 
+- **The IPC `route_arc_trace` reads each point's unit and draws on the
+  requested layer.** With KiCad running, every point was read as mm, so a
+  point in mil landed 39.37 times too far out. A missing point became (0, 0)
+  and the call still reported success. Any layer other than F.Cu, B.Cu, In1.Cu
+  and In2.Cu was drawn on F.Cu. Points now use their own unit, a missing point
+  or an unknown unit is refused, and In3.Cu to In30.Cu are drawn where asked; a
+  non-copper or unknown layer is refused.
+
+- **`place_component` and `move_component` work on boards with renamed copper
+  layers.** Both decided the side by comparing names with "F.Cu" and "B.Cu",
+  but a board can rename them (KiCad's `pic_programmer` demo uses `top_layer`
+  and `bottom_layer`). Placing on `bottom_layer` marked the footprint as back
+  but left its pads and silkscreen on the front. Moving a part to `F.Cu` on such
+  a board flipped it to the back, and moving it to `B.Cu` twice flipped it
+  twice. The side is now resolved by layer ID, so either name works. A layer
+  other than the front or back copper is refused, and a refused move leaves
+  the part where it was.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
