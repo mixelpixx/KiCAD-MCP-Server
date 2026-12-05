@@ -43,6 +43,27 @@ def test_rules_and_net_classes_are_copied(tmp_path: Path) -> None:
     }
 
 
+def test_drc_exclusions_of_the_template_board_are_not_copied(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "tpl.kicad_pro",
+        {
+            "board": {
+                "design_settings": {
+                    "rules": {"min_clearance": 0.3},
+                    "drc_exclusions": ["clearance|1000000|2000000|uuid-a|uuid-b"],
+                }
+            }
+        },
+    )
+    project = tmp_path / "new.kicad_pro"
+    _write(project, {"board": {}})
+
+    copy_rules(str(tmp_path / "tpl.kicad_pcb"), str(project))
+
+    data = json.loads(project.read_text(encoding="utf-8"))
+    assert data["board"]["design_settings"] == {"rules": {"min_clearance": 0.3}}
+
+
 def test_template_without_a_project_file_leaves_the_project_alone(tmp_path: Path) -> None:
     project = tmp_path / "new.kicad_pro"
     _write(project, {"board": {}})

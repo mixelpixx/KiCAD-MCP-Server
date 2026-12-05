@@ -40,7 +40,7 @@ PROJECT_TOOLS = [
                 },
                 "template": {
                     "type": "string",
-                    "description": "Optional path to template board file to copy settings from",
+                    "description": "Optional path to a template .kicad_pcb. Its copper layers, layer names and types are copied, and the design rules and net classes from the .kicad_pro next to it. Custom rules in a .kicad_dru are not copied.",
                 },
                 "paper": {
                     "type": "string",

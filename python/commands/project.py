@@ -60,6 +60,8 @@ def _copy_template_project_rules(template_board_path: str, project_path: str) ->
         return
     design_settings = template_data.get("board", {}).get("design_settings")
     if design_settings:
+        # DRC exclusions name items on the template board; they mean nothing here.
+        design_settings = {k: v for k, v in design_settings.items() if k != "drc_exclusions"}
         project_data.setdefault("board", {})["design_settings"] = design_settings
     classes = template_data.get("net_settings", {}).get("classes")
     if classes:
@@ -121,8 +123,15 @@ class ProjectCommands:
                     # Copy settings from template. The design settings carry the
                     # copper layer count, enabled layers and stackup; the user
                     # names and types of the layers live on the board itself
-                    # (pcbnew's BOARD has no SetLayerStack).
-                    board.SetDesignSettings(template_board.GetDesignSettings())
+                    # (pcbnew's BOARD has no SetLayerStack). BOARD.SetDesignSettings
+                    # is new in KiCad 10, so on KiCad 8 and 9 copy the layer count
+                    # and enabled layers directly; the design rules come from the
+                    # template's .kicad_pro below on every version.
+                    if hasattr(board, "SetDesignSettings"):
+                        board.SetDesignSettings(template_board.GetDesignSettings())
+                    else:
+                        board.SetCopperLayerCount(template_board.GetCopperLayerCount())
+                        board.SetEnabledLayers(template_board.GetEnabledLayers())
                     for layer_id in template_board.GetEnabledLayers().Seq():
                         board.SetLayerName(layer_id, template_board.GetLayerName(layer_id))
                         board.SetLayerType(layer_id, template_board.GetLayerType(layer_id))

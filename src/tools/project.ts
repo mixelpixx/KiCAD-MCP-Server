@@ -18,8 +18,20 @@ export function registerProjectTools(server: McpServer, callKicadScript: Functio
         .optional()
         .describe("Schematic paper size (default A4): A5-A0, A-E, USLetter, USLegal, USLedger"),
       portrait: z.boolean().optional().describe("Portrait schematic sheet (default: landscape)"),
+      template: z
+        .string()
+        .optional()
+        .describe(
+          "Optional path to a template .kicad_pcb. Its copper layers, layer names and types are copied, and the design rules and net classes from the .kicad_pro next to it. Custom rules in a .kicad_dru are not copied.",
+        ),
     },
-    async (args: { path: string; name: string; paper?: string; portrait?: boolean }) => {
+    async (args: {
+      path: string;
+      name: string;
+      paper?: string;
+      portrait?: boolean;
+      template?: string;
+    }) => {
       const result = await callKicadScript("create_project", args);
       return {
         content: [
