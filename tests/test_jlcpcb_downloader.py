@@ -652,3 +652,75 @@ def test_download_yaqwsx_uses_resolved_absolute_7z_path(tmp_path, monkeypatch):
 
     assert out.exists()
     assert extract_cmds == [seven_zip]  # the absolute path was used, not a bare "7z"
+
+
+def _make_source_with_tables(path: Path, tables: dict) -> None:
+    """Create a source SQLite whose tables are named by the keys of ``tables``.
+
+    Each value is the number of rows. Every table has the columns the converter
+    reads, so any of them can be picked and converted.
+    """
+    con = sqlite3.connect(str(path))
+    for name, rows in tables.items():
+        quoted = '"' + name.replace('"', '""') + '"'
+        con.execute(f"CREATE TABLE {quoted} (lcsc INTEGER, mfr TEXT, price TEXT)")
+        for i in range(rows):
+            con.execute(f"INSERT INTO {quoted} VALUES (?, ?, '[]')", (1000 + i, f"PART-{i}"))
+    con.commit()
+    con.close()
+
+
+def test_pick_source_relation_keeps_a_table_whose_name_has_a_bracket(tmp_path):
+    """A legitimate table name with ``]`` must not be skipped as unreadable."""
+    source = tmp_path / "bracket.sqlite3"
+    _make_source_with_tables(source, {"big]one": 50, "small": 5})
+
+    con = sqlite3.connect(str(source))
+    try:
+        assert jlcpcb_downloader._pick_source_relation(con) == "big]one"
+    finally:
+        con.close()
+
+
+def test_pick_source_relation_does_not_run_sql_hidden_in_a_table_name(tmp_path):
+    """A name that closes the bracket must not fake its own row count."""
+    source = tmp_path / "injected.sqlite3"
+    # Read as SQL, this name counts ``tiny`` joined to 100 rows: 200, not 2.
+    fake = (
+        "tiny] CROSS JOIN (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL "
+        "SELECT i + 1 FROM c WHERE i < 100) SELECT i FROM c) --"
+    )
+    _make_source_with_tables(source, {"tiny": 2, fake: 2, "real": 5})
+
+    con = sqlite3.connect(str(source))
+    try:
+        assert jlcpcb_downloader._pick_source_relation(con) == "real"
+    finally:
+        con.close()
+
+
+def test_pick_source_relation_handles_a_double_quote_in_a_table_name(tmp_path):
+    source = tmp_path / "quote.sqlite3"
+    _make_source_with_tables(source, {'say"hi': 40, "small": 5})
+
+    con = sqlite3.connect(str(source))
+    try:
+        assert jlcpcb_downloader._pick_source_relation(con) == 'say"hi'
+    finally:
+        con.close()
+
+
+def test_convert_source_sqlite_reads_a_relation_whose_name_has_a_bracket(tmp_path):
+    source = tmp_path / "bracket.sqlite3"
+    target = tmp_path / "jlcpcb_parts.db"
+    _make_source_with_tables(source, {"parts]v2": 7})
+
+    stats = jlcpcb_downloader.convert_source_sqlite(source, target)
+
+    assert stats["total"] == 7
+
+
+def test_quote_identifier_doubles_embedded_double_quotes():
+    assert jlcpcb_downloader._quote_identifier("plain") == '"plain"'
+    assert jlcpcb_downloader._quote_identifier('a"b') == '"a""b"'
+    assert jlcpcb_downloader._quote_identifier("a]b") == '"a]b"'
