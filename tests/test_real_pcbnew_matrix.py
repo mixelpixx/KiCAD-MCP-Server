@@ -507,6 +507,34 @@ def _placed_footprint(pcbnew, board, ref, x_mm):
     return fp
 
 
+def test_move_component_flips_by_side_on_renamed_copper_layers() -> None:
+    """With renamed copper layers, move_component's layer still picks the side."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    fp = _placed_footprint(pcbnew, board, "R1", 10)
+    commands = ComponentCommands(board=board)
+
+    def move(layer):
+        return commands.move_component({"reference": "R1", "x": 10, "y": 10, "layer": layer})
+
+    assert move("F.Cu")["success"] is True
+    assert not fp.IsFlipped()
+    assert move("B.Cu")["success"] is True
+    assert fp.IsFlipped() and fp.GetLayer() == pcbnew.B_Cu
+    assert move("B.Cu")["success"] is True
+    assert fp.IsFlipped()
+    assert move("top_layer")["success"] is True
+    assert not fp.IsFlipped() and fp.GetLayer() == pcbnew.F_Cu
+    assert move("bottom_layer")["success"] is True
+    assert fp.IsFlipped()
+    assert move("F.SilkS")["success"] is False
+    assert fp.IsFlipped()
+
+
 def test_group_components_survives_save_and_reload_with_real_pcbnew(tmp_path: Path) -> None:
     """#407: group_components makes a real PCB group that KiCad writes and reads back."""
     import pcbnew
