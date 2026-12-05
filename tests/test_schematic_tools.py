@@ -526,3 +526,21 @@ class TestHandlerParamValidation:
             else {}
         )
         assert result["success"] is False
+
+
+@pytest.mark.unit
+class TestCreateSchematicParentDir:
+    def test_creates_missing_parent_dir_for_directory_and_file_paths(self, tmp_path: Path) -> None:
+        from commands.schematic import SchematicManager
+
+        nested_dir = tmp_path / "new_project" / "sub"
+        assert not nested_dir.exists()
+        sch1 = SchematicManager.create_schematic("demo", path=str(nested_dir))
+        assert (nested_dir / "demo.kicad_sch").is_file()
+        assert sch1 is not None
+
+        explicit_file = tmp_path / "another" / "deep" / "custom.kicad_sch"
+        assert not explicit_file.parent.exists()
+        sch2 = SchematicManager.create_schematic("ignored", path=str(explicit_file))
+        assert explicit_file.is_file()
+        assert sch2 is not None
