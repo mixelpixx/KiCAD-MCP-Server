@@ -376,6 +376,24 @@ def power_lib_ids(text: str) -> Set[str]:
     return ids
 
 
+def placed_power_symbols(text: str) -> Dict[str, str]:
+    """``{value: lib_id}`` of the power symbols placed in a schematic.
+
+    A power symbol's value is the global net it names (``+3V3``, ``GND``), so
+    this tells which nets a sheet names with power symbols, and with which
+    symbol. The first symbol found for a value wins.
+    """
+    power = power_lib_ids(text)
+    found: Dict[str, str] = {}
+    if not power:
+        return found
+    for start, end in _placed_symbols(text):
+        part = _read_part(text, start, end, "")
+        if part.lib_id in power and part.value:
+            found.setdefault(part.value, part.lib_id)
+    return found
+
+
 def definition_is_power(block: str) -> bool:
     """True when a symbol definition block carries the top-level ``(power)`` flag.
 
