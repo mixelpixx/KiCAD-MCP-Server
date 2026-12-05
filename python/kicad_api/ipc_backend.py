@@ -1517,13 +1517,12 @@ class IPCBoardAPI(BoardAPI):
             arc.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
             arc.width = from_mm(width)
 
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-            }
-            arc.layer = layer_map.get(layer, BoardLayer.BL_F_Cu)
+            # kipy enum names follow KiCad's layer names (In3.Cu -> BL_In3_Cu).
+            enum_name = "BL_" + layer.replace(".", "_")
+            if not layer.endswith(".Cu") or enum_name not in BoardLayer.keys():
+                logger.error(f"Failed to add arc track: '{layer}' is not a copper layer")
+                return False
+            arc.layer = BoardLayer.Value(enum_name)
 
             if net_name:
                 nets = board.get_nets()
@@ -1557,12 +1556,16 @@ class IPCBoardAPI(BoardAPI):
 
     def modify_track(
         self,
-        uuid: str,
+        uuid: Optional[str] = None,
         width: Optional[float] = None,
         layer: Optional[str] = None,
         net_name: Optional[str] = None,
+        position: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Modify an existing track's width/layer/net in place (live UI update).
+
+        The track is found by ``uuid``, else by ``position`` ({x, y, unit}):
+        the track or via nearest to it within 1 mm, as on the SWIG path.
 
         A via UUID works too, as on the SWIG path where board.Tracks()
         includes vias: width sets the via diameter and net reassigns it.
@@ -1580,19 +1583,32 @@ class IPCBoardAPI(BoardAPI):
 
             board = self._get_board()
 
+            candidates = [*board.get_tracks(), *board.get_vias()]
             track = None
-            for candidate in [*board.get_tracks(), *board.get_vias()]:
-                # track.id is a KIID message; str() gives protobuf text
-                # format ('value: "..."\n'), so compare the value field.
-                if candidate.id.value == uuid:
-                    track = candidate
-                    break
-
-            if track is None:
+            if uuid:
+                for candidate in candidates:
+                    # track.id is a KIID message; str() gives protobuf text
+                    # format ('value: "..."\n'), so compare the value field.
+                    if candidate.id.value == uuid:
+                        track = candidate
+                        break
+                if track is None:
+                    return {
+                        "success": False,
+                        "message": "Track not found",
+                        "errorDetails": f"No live track or via with uuid '{uuid}'",
+                    }
+            elif position:
+                track, error = self._nearest_track_or_via(candidates, position)
+                if error:
+                    return error
+                # Report the picked track's uuid, as for a uuid lookup.
+                uuid = track.id.value
+            else:
                 return {
                     "success": False,
-                    "message": "Track not found",
-                    "errorDetails": f"No live track or via with uuid '{uuid}'",
+                    "message": "Missing trace identifier",
+                    "errorDetails": "Provide 'traceUuid' or 'position' to identify the trace",
                 }
 
             is_via = isinstance(track, Via)
@@ -1672,8 +1688,60 @@ class IPCBoardAPI(BoardAPI):
                 "errorDetails": str(e),
             }
 
-    # Same pick radius as the SWIG delete_trace: nearest track within 1 mm.
+    # Same pick radius as the SWIG delete_trace and modify_trace: nearest
+    # track within 1 mm.
     _DELETE_PICK_RADIUS_MM = 1.0
+
+    def _nearest_track_or_via(
+        self, items: List[Any], position: Dict[str, Any]
+    ) -> Tuple[Any, Optional[Dict[str, Any]]]:
+        """The track, arc or via nearest to ``position`` ({x, y, unit}).
+
+        Returns ``(item, None)``, or ``(None, error reply)`` when the unit is
+        unknown or nothing lies within the pick radius.
+        """
+        from kipy.board_types import Via
+        from kipy.util.units import to_mm
+
+        unit = position.get("unit") or "mm"
+        scale = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(unit)
+        if scale is None:
+            return None, {
+                "success": False,
+                "message": "Invalid unit",
+                "errorDetails": f"unit must be mm, mil or inch, got '{unit}'",
+            }
+        px = float(position["x"]) * scale
+        py = float(position["y"]) * scale
+
+        def distance(item: Any) -> float:
+            if isinstance(item, Via):
+                sx = ex = to_mm(item.position.x)
+                sy = ey = to_mm(item.position.y)
+            else:
+                # Arc tracks are measured on their chord, as SWIG does.
+                sx, sy = to_mm(item.start.x), to_mm(item.start.y)
+                ex, ey = to_mm(item.end.x), to_mm(item.end.y)
+            vx, vy = ex - sx, ey - sy
+            length_sq = vx * vx + vy * vy
+            t = 0.0
+            if length_sq > 0:
+                t = max(0.0, min(1.0, ((px - sx) * vx + (py - sy) * vy) / length_sq))
+            return math.hypot(px - (sx + t * vx), py - (sy + t * vy))
+
+        nearest = None
+        best = float("inf")
+        for item in items:
+            d = distance(item)
+            if d < best:
+                best, nearest = d, item
+        if nearest is None or best >= self._DELETE_PICK_RADIUS_MM:
+            return None, {
+                "success": False,
+                "message": "No track found",
+                "errorDetails": "No track found near specified position",
+            }
+        return nearest, None
 
     def delete_tracks(
         self,
@@ -1699,7 +1767,6 @@ class IPCBoardAPI(BoardAPI):
         """
         try:
             from kipy.board_types import Via
-            from kipy.util.units import to_mm
 
             board = self._get_board()
             tracks = list(board.get_tracks())
@@ -1738,44 +1805,9 @@ class IPCBoardAPI(BoardAPI):
                         "errorDetails": f"No live track or via with uuid '{uuid}'",
                     }
             elif position:
-                unit = position.get("unit") or "mm"
-                scale = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(unit)
-                if scale is None:
-                    return {
-                        "success": False,
-                        "message": "Invalid unit",
-                        "errorDetails": f"unit must be mm, mil or inch, got '{unit}'",
-                    }
-                px = float(position["x"]) * scale
-                py = float(position["y"]) * scale
-
-                def distance(item: Any) -> float:
-                    if isinstance(item, Via):
-                        sx = ex = to_mm(item.position.x)
-                        sy = ey = to_mm(item.position.y)
-                    else:
-                        # Arc tracks are measured on their chord, as SWIG does.
-                        sx, sy = to_mm(item.start.x), to_mm(item.start.y)
-                        ex, ey = to_mm(item.end.x), to_mm(item.end.y)
-                    vx, vy = ex - sx, ey - sy
-                    length_sq = vx * vx + vy * vy
-                    t = 0.0
-                    if length_sq > 0:
-                        t = max(0.0, min(1.0, ((px - sx) * vx + (py - sy) * vy) / length_sq))
-                    return math.hypot(px - (sx + t * vx), py - (sy + t * vy))
-
-                nearest = None
-                best = float("inf")
-                for item in [*tracks, *vias]:
-                    d = distance(item)
-                    if d < best:
-                        best, nearest = d, item
-                if nearest is None or best >= self._DELETE_PICK_RADIUS_MM:
-                    return {
-                        "success": False,
-                        "message": "No track found",
-                        "errorDetails": "No track found near specified position",
-                    }
+                nearest, error = self._nearest_track_or_via([*tracks, *vias], position)
+                if error:
+                    return error
                 targets.append(nearest)
             else:
                 return {

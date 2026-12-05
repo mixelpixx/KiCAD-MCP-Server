@@ -455,6 +455,50 @@ def test_run_drc_reports_unconnected_pads_with_real_kicad_cli(tmp_path: Path) ->
     ]
 
 
+def test_place_component_puts_pads_on_the_side_it_reports_with_renamed_layers() -> None:
+    """With renamed copper layers, a footprint placed on the back has its pads on the back."""
+    import pcbnew
+    from commands.component import ComponentCommands
+    from commands.library import LibraryManager
+
+    library_manager = LibraryManager()
+    if not library_manager.find_footprint("Resistor_SMD:R_0805_2012Metric"):
+        pytest.skip("KiCad's Resistor_SMD footprint library is not installed")
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    commands = ComponentCommands(board=board, library_manager=library_manager)
+
+    def place(ref, layer):
+        return commands.place_component(
+            {
+                "componentId": "Resistor_SMD:R_0805_2012Metric",
+                "reference": ref,
+                "x": 10,
+                "y": 10,
+                "layer": layer,
+            }
+        )
+
+    def pad_copper(ref):
+        fp = board.FindFootprintByReference(ref)
+        return {lid for pad in fp.Pads() for lid in pad.GetLayerSet().CuStack()}
+
+    for ref, layer, side in (
+        ("R1", "F.Cu", pcbnew.F_Cu),
+        ("R2", "top_layer", pcbnew.F_Cu),
+        ("R3", "B.Cu", pcbnew.B_Cu),
+        ("R4", "bottom_layer", pcbnew.B_Cu),
+    ):
+        assert place(ref, layer)["success"] is True, layer
+        assert board.FindFootprintByReference(ref).GetLayer() == side, layer
+        assert pad_copper(ref) == {side}, layer
+
+    assert place("R5", "F.SilkS")["success"] is False
+    assert board.FindFootprintByReference("R5") is None
+
+
 def _placed_footprint(pcbnew, board, ref, x_mm):
     fp = pcbnew.FOOTPRINT(board)
     fp.SetReference(ref)
@@ -667,3 +711,44 @@ def test_set_design_rules_defaults_survive_save_and_reload(tmp_path: Path) -> No
     assert pcbnew.ToMM(default.GetTrackWidth()) == pytest.approx(0.3)
     assert pcbnew.ToMM(default.GetViaDiameter()) == pytest.approx(0.9)
     assert pcbnew.ToMM(default.GetViaDrill()) == pytest.approx(0.45)
+
+
+def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
+    """create_project's template: layers from the board, rules from the .kicad_pro.
+
+    It failed with "'BOARD' object has no attribute 'SetLayerStack'", and the
+    design rules it copied would have been lost on save: KiCad keeps them in
+    the project file.
+    """
+    import pcbnew
+    from commands.project import ProjectCommands
+
+    template_dir = tmp_path / "tpl"
+    template_dir.mkdir()
+    template_pcb = template_dir / "tpl.kicad_pcb"
+    template = pcbnew.BOARD()
+    template.SetCopperLayerCount(4)
+    template.SetLayerName(pcbnew.F_Cu, "top_copper")
+    pcbnew.SaveBoard(str(template_pcb), template)
+    rules = {"min_clearance": 0.3, "min_track_width": 0.15}
+    classes = [{"name": "Default", "clearance": 0.3}, {"name": "pwr", "clearance": 0.5}]
+    (template_dir / "tpl.kicad_pro").write_text(
+        json.dumps(
+            {"board": {"design_settings": {"rules": rules}}, "net_settings": {"classes": classes}}
+        ),
+        encoding="utf-8",
+    )
+
+    result = ProjectCommands().create_project(
+        {"name": "from_tpl", "path": str(tmp_path / "new"), "template": str(template_pcb)}
+    )
+
+    assert result["success"] is True, result
+    board = pcbnew.LoadBoard(result["project"]["boardPath"])
+    assert board.GetCopperLayerCount() == 4
+    assert board.GetLayerName(pcbnew.F_Cu) == "top_copper"
+    project = json.loads(Path(result["project"]["path"]).read_text(encoding="utf-8"))
+    assert project["board"]["design_settings"]["rules"] == rules
+    assert [c["name"] for c in project["net_settings"]["classes"]] == ["Default", "pwr"]
+    # The rest of the generated project file is kept.
+    assert project["sheets"] and "meta" in project

@@ -343,15 +343,23 @@ class SymbolLibraryManager:
 
     def _parse_kicad_sym_file(self, library_path: str, library_name: str) -> List[SymbolInfo]:
         """
-        Parse a .kicad_sym file to extract symbol metadata
+        Parse a .kicad_sym file (or a .kicad_symdir of shards) to extract symbol metadata
 
         Args:
-            library_path: Path to the .kicad_sym file
+            library_path: Path to the .kicad_sym file or .kicad_symdir directory
             library_name: Nickname of the library
 
         Returns:
             List of SymbolInfo objects
         """
+        # KiCad 10 sharded library (.kicad_symdir): a directory holding one
+        # .kicad_sym file per symbol. Parse each shard under the library's nickname.
+        if os.path.isdir(library_path):
+            sharded: List[SymbolInfo] = []
+            for shard in sorted(Path(library_path).glob("*.kicad_sym")):
+                sharded.extend(self._parse_kicad_sym_file(str(shard), library_name))
+            return sharded
+
         symbols = []
 
         try:
@@ -491,7 +499,13 @@ class SymbolLibraryManager:
         # create_symbol / delete_symbol rewrite .kicad_sym files mid-session.
         def _lib_mtime_ns() -> Optional[int]:
             try:
-                return os.stat(library_path).st_mtime_ns
+                mtime = os.stat(library_path).st_mtime_ns
+                if os.path.isdir(library_path):
+                    # .kicad_symdir: rewriting a shard in place leaves the
+                    # directory's own mtime unchanged, so key on the newest shard.
+                    for shard in Path(library_path).glob("*.kicad_sym"):
+                        mtime = max(mtime, shard.stat().st_mtime_ns)
+                return mtime
             except OSError:
                 return None
 
