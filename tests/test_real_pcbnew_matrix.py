@@ -639,3 +639,44 @@ def test_set_design_rules_defaults_survive_save_and_reload(tmp_path: Path) -> No
     assert pcbnew.ToMM(default.GetTrackWidth()) == pytest.approx(0.3)
     assert pcbnew.ToMM(default.GetViaDiameter()) == pytest.approx(0.9)
     assert pcbnew.ToMM(default.GetViaDrill()) == pytest.approx(0.45)
+
+
+def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
+    """create_project's template: layers from the board, rules from the .kicad_pro.
+
+    It failed with "'BOARD' object has no attribute 'SetLayerStack'", and the
+    design rules it copied would have been lost on save: KiCad keeps them in
+    the project file.
+    """
+    import pcbnew
+    from commands.project import ProjectCommands
+
+    template_dir = tmp_path / "tpl"
+    template_dir.mkdir()
+    template_pcb = template_dir / "tpl.kicad_pcb"
+    template = pcbnew.BOARD()
+    template.SetCopperLayerCount(4)
+    template.SetLayerName(pcbnew.F_Cu, "top_copper")
+    pcbnew.SaveBoard(str(template_pcb), template)
+    rules = {"min_clearance": 0.3, "min_track_width": 0.15}
+    classes = [{"name": "Default", "clearance": 0.3}, {"name": "pwr", "clearance": 0.5}]
+    (template_dir / "tpl.kicad_pro").write_text(
+        json.dumps(
+            {"board": {"design_settings": {"rules": rules}}, "net_settings": {"classes": classes}}
+        ),
+        encoding="utf-8",
+    )
+
+    result = ProjectCommands().create_project(
+        {"name": "from_tpl", "path": str(tmp_path / "new"), "template": str(template_pcb)}
+    )
+
+    assert result["success"] is True, result
+    board = pcbnew.LoadBoard(result["project"]["boardPath"])
+    assert board.GetCopperLayerCount() == 4
+    assert board.GetLayerName(pcbnew.F_Cu) == "top_copper"
+    project = json.loads(Path(result["project"]["path"]).read_text(encoding="utf-8"))
+    assert project["board"]["design_settings"]["rules"] == rules
+    assert [c["name"] for c in project["net_settings"]["classes"]] == ["Default", "pwr"]
+    # The rest of the generated project file is kept.
+    assert project["sheets"] and "meta" in project
