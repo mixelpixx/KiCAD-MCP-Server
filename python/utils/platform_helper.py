@@ -345,12 +345,31 @@ class PlatformHelper:
         paths_added = False
 
         for path in PlatformHelper.get_kicad_python_paths():
-            if str(path) not in sys.path:
+            if str(path) in sys.path:
+                continue
+            if PlatformHelper.is_shared_system_site(path):
+                # The system Python's own packages (python3-zstandard, numpy, ...)
+                # are built for that interpreter. Ahead of the venv they shadow its
+                # packages: kipy then loaded Ubuntu's zstandard and failed with
+                # "No module named 'zstandard.backend_c'". Last, as the system
+                # Python itself orders them; pcbnew is still found there.
+                sys.path.append(str(path))
+            else:
                 sys.path.insert(0, str(path))
-                logger.info(f"Added to Python path: {path}")
-                paths_added = True
+            logger.info(f"Added to Python path: {path}")
+            paths_added = True
 
         return paths_added
+
+    @staticmethod
+    def is_shared_system_site(path: Path) -> bool:
+        """True for a distribution's general site folder, such as
+        ``/usr/lib/python3/dist-packages``, as opposed to a KiCad-only one."""
+        return (
+            path.name in ("dist-packages", "site-packages")
+            and path.parent.name.startswith("python")
+            and path.parent.parent in (Path("/usr/lib"), Path("/usr/local/lib"))
+        )
 
     @staticmethod
     def kicad_config_dirs() -> List[Path]:

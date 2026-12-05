@@ -179,12 +179,16 @@ class BoardLayerCommands:
                     "errorDetails": f"Layer '{layer}' is not enabled on this board",
                 }
 
-            # Set active layer
-            self.board.SetActiveLayer(layer_id)
-
+            # The active layer is PCB editor state: pcbnew's BOARD has no
+            # SetActiveLayer, and a board file has no editor to set it in.
             return {
-                "success": True,
-                "message": f"Set active layer to: {layer}",
+                "success": False,
+                "message": "Cannot set the active layer without the KiCad PCB editor",
+                "errorDetails": (
+                    f"Layer '{layer}' exists on this board, but the active layer belongs "
+                    "to the PCB editor, not to the board file. Open the board in KiCad "
+                    "with the IPC API enabled to change it."
+                ),
                 "layer": {"name": layer, "id": layer_id},
             }
 
