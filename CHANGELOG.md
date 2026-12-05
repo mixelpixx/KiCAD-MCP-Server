@@ -204,6 +204,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   other than the front or back copper is refused, and a refused move leaves
   the part where it was.
 
+- **The JLCPCB catalog import reads a table whose name contains `]`.** When
+  choosing which table of a downloaded catalog to import, the name went into
+  the query inside `[...]` without escaping. A table with `]` in its name failed
+  to count and was skipped, and a crafted name could change which table was
+  chosen, though it could not write to the catalog or run a second statement.
+  Table names are now quoted and escaped.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
