@@ -309,6 +309,20 @@ class ComponentCommands(PlacementOptimizerCommands):
                 "errorDetails": str(e),
             }
 
+    def _footprint_side(self, layer: str) -> Optional[bool]:
+        """Return True for the back, False for the front, None if a footprint can't go there.
+
+        The board may have renamed its copper layers (e.g. "top_layer"), so the
+        side is resolved by layer ID rather than by comparing names:
+        GetLayerID() accepts both the canonical and the board's own name.
+        """
+        layer_id = self.board.GetLayerID(layer)
+        if layer_id == pcbnew.B_Cu:
+            return True
+        if layer_id == pcbnew.F_Cu:
+            return False
+        return None
+
     def move_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Move an existing component to a new position"""
         try:
@@ -340,19 +354,15 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"Could not find component: {reference}",
                 }
 
-            # The board may have renamed its copper layers (e.g. "top_layer"),
-            # so resolve the target to a layer ID rather than comparing names:
-            # GetLayerID() accepts both the canonical and the board's own name.
             to_back = None
             if layer:
-                layer_id = self.board.GetLayerID(layer)
-                if layer_id not in (pcbnew.F_Cu, pcbnew.B_Cu):
+                to_back = self._footprint_side(layer)
+                if to_back is None:
                     return {
                         "success": False,
                         "message": "Invalid layer",
                         "errorDetails": f"A footprint can only be on F.Cu or B.Cu, not {layer}",
                     }
-                to_back = layer_id == pcbnew.B_Cu
 
             # Set new position
             scale = (
@@ -442,7 +452,19 @@ class ComponentCommands(PlacementOptimizerCommands):
                 y_nm = int(float(pos_spec["y"]) * scale)
                 rotation = spec.get("rotation", spec.get("rot"))
                 layer = spec.get("layer")
-                prepared.append((ref, module, x_nm, y_nm, rotation, layer, unit))
+                to_back = None
+                if layer:
+                    to_back = self._footprint_side(layer)
+                    if to_back is None:
+                        return {
+                            "success": False,
+                            "message": "Invalid layer",
+                            "errorDetails": (
+                                f"moves['{ref}']: a footprint can only be on F.Cu or B.Cu, "
+                                f"not {layer}"
+                            ),
+                        }
+                prepared.append((ref, module, x_nm, y_nm, rotation, to_back, unit))
 
             if missing:
                 return {
@@ -461,25 +483,24 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             old_states = []
             try:
-                for _ref, module, _x, _y, _rot, _layer, _unit in prepared:
+                for _ref, module, _x, _y, _rot, _to_back, _unit in prepared:
                     old_states.append(
                         (
                             module,
                             module.GetPosition(),
                             module.GetOrientation(),
-                            module.GetLayer(),
+                            module.IsFlipped(),
                         )
                     )
 
                 moved = []
-                for ref, module, x_nm, y_nm, rotation, layer, unit in prepared:
+                for ref, module, x_nm, y_nm, rotation, to_back, unit in prepared:
                     module.SetPosition(pcbnew.VECTOR2I(x_nm, y_nm))
                     if rotation is not None:
                         module.SetOrientation(pcbnew.EDA_ANGLE(float(rotation), pcbnew.DEGREES_T))
-                    if layer:
-                        current_layer = self.board.GetLayerName(module.GetLayer())
-                        if layer in ("F.Cu", "B.Cu") and current_layer != layer:
-                            module.Flip(module.GetPosition(), False)
+                    # Flip to the target side if it isn't already there
+                    if to_back is not None and module.IsFlipped() != to_back:
+                        module.Flip(module.GetPosition(), False)
                     moved.append(
                         {
                             "reference": ref,
@@ -506,12 +527,12 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "saved": save,
                 }
             except Exception:
-                for module, pos, orientation, layer_id in old_states:
+                for module, pos, orientation, was_flipped in old_states:
                     try:
+                        if module.IsFlipped() != was_flipped:
+                            module.Flip(module.GetPosition(), False)
                         module.SetPosition(pos)
                         module.SetOrientation(orientation)
-                        if module.GetLayer() != layer_id:
-                            module.Flip(module.GetPosition(), False)
                     except Exception:
                         logger.warning("Failed to roll back footprint state", exc_info=True)
                 raise
