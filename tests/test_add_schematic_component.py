@@ -153,6 +153,23 @@ class TestHandlerAddSchematicComponent:
         result = self._call_handler({"schematicPath": str(sch)})
         assert result["success"] is False
 
+    def test_flat_jsonrpc_params_are_accepted(self, tmp_path: Any) -> None:
+        sch = tmp_path / "test.kicad_sch"
+        shutil.copy(EMPTY_SCH, sch)
+        result = self._call_handler(
+            {
+                "schematicPath": str(sch),
+                "symbol": "Device:R",
+                "reference": "R99",
+                "value": "10k",
+                "x": 10,
+                "y": 10,
+            }
+        )
+        assert result["success"] is True, result
+        assert result["component_reference"] == "R99"
+        assert '"Device:R"' in sch.read_text()
+
     def test_unit_defaults_to_1_in_handler(self, tmp_path: Any) -> None:
         sch = tmp_path / "test.kicad_sch"
         shutil.copy(EMPTY_SCH, sch)

@@ -297,6 +297,22 @@ class SchematicHandlersMixin:
 
             schematic_path = params.get("schematicPath")
             component = params.get("component", {})
+            if not component and params.get("symbol"):
+                # The standalone JSON-RPC schema uses flat symbol/reference/x/y
+                # arguments, while the Node handler transforms its public schema
+                # into a nested component object. Accept both shapes.
+                symbol = params["symbol"]
+                library, separator, symbol_name = symbol.partition(":")
+                if not separator:
+                    library, symbol_name = "Device", symbol
+                component = {
+                    "library": library,
+                    "type": symbol_name,
+                    "reference": params.get("reference", "X?"),
+                    "value": params.get("value", symbol_name),
+                    "x": params.get("x", 0),
+                    "y": params.get("y", 0),
+                }
 
             if not schematic_path:
                 return {"success": False, "message": "Schematic path is required"}
