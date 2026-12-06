@@ -764,8 +764,13 @@ TEMPLATE_RULES = {"min_clearance": 0.3, "min_track_width": 0.15}
 
 
 def _template_board(tmp_path: Path) -> Path:
-    """A 4-layer template board whose .kicad_pro has its own rules and a pwr net class."""
+    """A 4-layer template board whose .kicad_pro has its own rules and a pwr net class.
+
+    The project file starts from the full structure the server writes (with the
+    net_settings version KiCad 9 needs to read the classes) rather than a stub.
+    """
     import pcbnew
+    from utils.kicad_project import write_kicad_pro
 
     template_dir = tmp_path / "tpl"
     template_dir.mkdir()
@@ -774,16 +779,16 @@ def _template_board(tmp_path: Path) -> Path:
     template.SetCopperLayerCount(4)
     template.SetLayerName(pcbnew.F_Cu, "top_copper")
     pcbnew.SaveBoard(str(template_pcb), template)
-    classes = [{"name": "Default", "clearance": 0.3}, {"name": "pwr", "clearance": 0.5}]
-    (template_dir / "tpl.kicad_pro").write_text(
-        json.dumps(
-            {
-                "board": {"design_settings": {"rules": TEMPLATE_RULES}},
-                "net_settings": {"classes": classes},
-            }
-        ),
-        encoding="utf-8",
-    )
+    template_pro = template_dir / "tpl.kicad_pro"
+    write_kicad_pro(str(template_pro))
+    project = json.loads(template_pro.read_text(encoding="utf-8"))
+    project.setdefault("board", {}).setdefault("design_settings", {}).setdefault(
+        "rules", {}
+    ).update(TEMPLATE_RULES)
+    classes = project["net_settings"]["classes"]
+    classes[0]["clearance"] = 0.3
+    classes.append({**classes[0], "name": "pwr", "clearance": 0.5, "priority": 0})
+    template_pro.write_text(json.dumps(project, indent=2), encoding="utf-8")
     return template_pcb
 
 
@@ -809,7 +814,8 @@ def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
     assert board.GetCopperLayerCount() == 4
     assert board.GetLayerName(pcbnew.F_Cu) == "top_copper"
     project = json.loads(Path(result["project"]["path"]).read_text(encoding="utf-8"))
-    assert project["board"]["design_settings"]["rules"] == rules
+    copied_rules = project["board"]["design_settings"]["rules"]
+    assert {key: copied_rules[key] for key in rules} == rules
     assert [c["name"] for c in project["net_settings"]["classes"]] == ["Default", "pwr"]
     # The rest of the generated project file is kept.
     assert project["sheets"] and "meta" in project
