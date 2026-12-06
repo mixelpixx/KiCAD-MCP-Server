@@ -68,6 +68,68 @@ _IPC_LAYER_BY_NUMBER: Dict[int, str] = {
 }
 
 
+class IPCRequestError(ValueError):
+    """A request the IPC backend refuses before changing the board."""
+
+
+class InvalidLayerError(IPCRequestError):
+    """A layer name that does not fit the request (not copper, not a side, unknown)."""
+
+
+def _lookup_board_layer(board: Any, layer_name: str) -> int:
+    """Resolve a layer name to kipy's BoardLayer value, or BL_UNDEFINED.
+
+    ``board.get_layer_by_name`` also resolves the board's own names for its
+    layers (e.g. "top_layer" on KiCad's pic_programmer demo), but only on
+    KiCad 10.0.6+. Older versions fall back to KiCad's canonical names, whose
+    kipy enum names follow them (In3.Cu -> BL_In3_Cu).
+    """
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    name = str(layer_name)
+    try:
+        layer = board.get_layer_by_name(name)
+        if layer != BoardLayer.BL_UNDEFINED:
+            return int(layer)
+    except Exception:
+        pass
+    enum_name = "BL_" + name.replace(".", "_")
+    if enum_name in BoardLayer.keys():
+        return int(BoardLayer.Value(enum_name))
+    return int(BoardLayer.BL_UNDEFINED)
+
+
+def _copper_layer(board: Any, layer_name: str) -> int:
+    """BoardLayer value of an enabled copper layer, or raise InvalidLayerError."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    layer = _lookup_board_layer(board, layer_name)
+    if layer == BoardLayer.BL_UNDEFINED or not BoardLayer.Name(layer).endswith("_Cu"):
+        raise InvalidLayerError(
+            f"'{layer_name}' is not a copper layer (expected F.Cu, B.Cu, In1.Cu..In30.Cu "
+            "or the board's own name for one)"
+        )
+    try:
+        enabled = {int(lid) for lid in board.get_enabled_layers()}
+    except Exception:
+        enabled = set()
+    if enabled and layer not in enabled:
+        raise InvalidLayerError(f"Layer '{layer_name}' is not enabled on this board")
+    return layer
+
+
+def _footprint_side_is_back(board: Any, layer_name: str) -> bool:
+    """True for the back copper, False for the front, else raise InvalidLayerError."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    layer = _lookup_board_layer(board, layer_name)
+    if layer == BoardLayer.BL_B_Cu:
+        return True
+    if layer == BoardLayer.BL_F_Cu:
+        return False
+    raise InvalidLayerError(f"A footprint can only be on F.Cu or B.Cu, not {layer_name}")
+
+
 def _open_board_path_from_kicad(kicad: Any) -> Optional[str]:
     """Rebuild a PCB path from kipy's project directory and bare board filename."""
     # kipy requires an explicit document type. A no-argument call raises TypeError.
@@ -1010,9 +1072,14 @@ class IPCBoardAPI(BoardAPI):
             x: X position in mm
             y: Y position in mm
             rotation: Rotation angle in degrees
-            layer: Layer name ("F.Cu" for top, "B.Cu" for bottom)
+            layer: "F.Cu" or "B.Cu", or the board's own name for either
             value: Component value (optional)
+
+        Raises InvalidLayerError, before anything is placed, for any other layer.
         """
+        # The board may have renamed its copper layers, so resolve the side
+        # first and hand the canonical name to the placement helpers.
+        layer = "B.Cu" if _footprint_side_is_back(self._get_board(), layer) else "F.Cu"
         try:
             # First, try to load the footprint from library using pcbnew SWIG
             loaded_fp = self._load_footprint_from_library(footprint)
@@ -1205,15 +1272,17 @@ class IPCBoardAPI(BoardAPI):
         Creates a basic footprint via IPC with just reference/value fields.
         """
         try:
-            from kipy.board_types import Footprint
+            from kipy.board_types import FootprintInstance
             from kipy.geometry import Angle, Vector2
             from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
 
-            # Create footprint
-            fp = Footprint()
+            # A footprint on a board is a FootprintInstance; kipy's Footprint is the
+            # library definition and has no reference or value field, so this
+            # path always failed with AttributeError.
+            fp = FootprintInstance()
             fp.position = Vector2.from_xy(from_mm(x), from_mm(y))
             fp.orientation = Angle.from_degrees(rotation)
 
@@ -1255,11 +1324,24 @@ class IPCBoardAPI(BoardAPI):
             return False
 
     def move_component(
-        self, reference: str, x: float, y: float, rotation: Optional[float] = None
+        self,
+        reference: str,
+        x: float,
+        y: float,
+        rotation: Optional[float] = None,
+        layer: Optional[str] = None,
     ) -> bool:
-        """Move a component to a new position (updates UI immediately)."""
+        """Move a component to a new position (updates UI immediately).
+
+        ``layer`` (F.Cu or B.Cu, or the board's own name for either) flips the
+        part to that side when it is on the other one, the same as the SWIG
+        handler. Raises IPCRequestError for an invalid layer, before anything
+        moves, or when KiCad could not flip the part; the move is then undone.
+        """
+        to_back = _footprint_side_is_back(self._get_board(), layer) if layer else None
         try:
             from kipy.geometry import Angle, Vector2
+            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -1276,8 +1358,19 @@ class IPCBoardAPI(BoardAPI):
                 logger.error(f"Component not found: {reference}")
                 return False
 
+            needs_flip = to_back is not None and (target_fp.layer == BoardLayer.BL_B_Cu) != to_back
+            if needs_flip and not hasattr(board, "flip_items"):
+                # kipy older than 0.8.0 has no flip command at all.
+                raise IPCRequestError(
+                    f"Flipping {reference} to the other side over IPC needs kicad-python "
+                    "0.8.0 and KiCad 10.0.6 or later. The part was not moved."
+                )
+            old_position = Vector2.from_xy(target_fp.position.x, target_fp.position.y)
+            old_orientation = Angle.from_degrees(target_fp.orientation.degrees)
+            new_position = Vector2.from_xy(from_mm(x), from_mm(y))
+
             # Update position
-            target_fp.position = Vector2.from_xy(from_mm(x), from_mm(y))
+            target_fp.position = new_position
 
             if rotation is not None:
                 _set_orientation_keep_models(target_fp, Angle.from_degrees(rotation))
@@ -1287,6 +1380,35 @@ class IPCBoardAPI(BoardAPI):
             board.update_items([target_fp])
             board.push_commit(commit, f"Moved component {reference}")
 
+            if needs_flip:
+                # As on the SWIG path: set position and rotation, then flip, so
+                # KiCad mirrors the rotation (45 becomes 135). flip_items needs
+                # KiCad 10.0.6+; if KiCad could not flip the part, undo the move.
+                try:
+                    flipped = board.flip_items(target_fp)
+                except Exception as e:
+                    flipped = []
+                    flip_error = str(e)
+                else:
+                    flip_error = "KiCad did not flip the footprint"
+                if not flipped:
+                    target_fp.position = old_position
+                    _set_orientation_keep_models(target_fp, old_orientation)
+                    commit = board.begin_commit()
+                    board.update_items([target_fp])
+                    board.push_commit(commit, f"Undid move of {reference}")
+                    raise IPCRequestError(
+                        f"Could not flip {reference} to the other side over IPC (this needs "
+                        f"KiCad 10.0.6 or later): {flip_error}. The part was not moved."
+                    )
+                # Keep the part where it was asked to go, whatever point KiCad
+                # flipped it around.
+                if (target_fp.position.x, target_fp.position.y) != (new_position.x, new_position.y):
+                    target_fp.position = new_position
+                    commit = board.begin_commit()
+                    board.update_items([target_fp])
+                    board.push_commit(commit, f"Moved component {reference}")
+
             self._notify(
                 "component_moved",
                 {"reference": reference, "position": {"x": x, "y": y}, "rotation": rotation},
@@ -1294,6 +1416,8 @@ class IPCBoardAPI(BoardAPI):
 
             return True
 
+        except IPCRequestError:
+            raise
         except Exception as e:
             logger.error(f"Failed to move component: {e}")
             return False
@@ -1434,12 +1558,13 @@ class IPCBoardAPI(BoardAPI):
         """
         Add a track (trace) to the board.
 
-        The track appears immediately in the KiCAD UI.
+        The track appears immediately in the KiCAD UI. Raises InvalidLayerError,
+        before anything is added, for a layer that is not enabled copper.
         """
+        track_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import Track
             from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -1450,14 +1575,7 @@ class IPCBoardAPI(BoardAPI):
             track.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
             track.width = from_mm(width)
 
-            # Set layer
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-            }
-            track.layer = layer_map.get(layer, BoardLayer.BL_F_Cu)
+            track.layer = track_layer  # type: ignore[assignment]  # a BoardLayer value
 
             # Set net if specified
             if net_name:

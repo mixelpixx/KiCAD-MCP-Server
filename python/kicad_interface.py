@@ -5936,28 +5936,55 @@ print("ok")
     def _ipc_route_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_trace - adds track with real-time UI update"""
         try:
-            # Extract parameters matching the existing route_trace interface
-            start = params.get("start", {})
-            end = params.get("end", {})
+            from commands.routing import LENGTH_UNITS_MM, length_unit_error
+            from kicad_api.ipc_backend import InvalidLayerError
+
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
             net = params.get("net")
 
-            # Handle both dict format and direct x/y
-            start_x = start.get("x", 0) if isinstance(start, dict) else params.get("startX", 0)
-            start_y = start.get("y", 0) if isinstance(start, dict) else params.get("startY", 0)
-            end_x = end.get("x", 0) if isinstance(end, dict) else params.get("endX", 0)
-            end_y = end.get("y", 0) if isinstance(end, dict) else params.get("endY", 0)
+            # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
+            # older flat form (startX, startY, endX, endY) uses the top-level unit.
+            # A missing coordinate used to become 0 and the trace was still drawn.
+            points_mm = {}
+            for name in ("start", "end"):
+                point = params.get(name)
+                if not isinstance(point, dict):
+                    point = {
+                        "x": params.get(f"{name}X"),
+                        "y": params.get(f"{name}Y"),
+                        "unit": params.get("unit", "mm"),
+                    }
+                if point.get("x") is None or point.get("y") is None:
+                    return {
+                        "success": False,
+                        "message": "Missing parameters",
+                        "errorDetails": "start and end points (x, y) are required",
+                    }
+                unit = point.get("unit") or "mm"
+                unit_error = length_unit_error(unit)
+                if unit_error:
+                    unit_error["errorDetails"] += f" (in {name})"
+                    return unit_error
+                points_mm[name] = (
+                    point["x"] * LENGTH_UNITS_MM[unit],
+                    point["y"] * LENGTH_UNITS_MM[unit],
+                )
+            start_x, start_y = points_mm["start"]
+            end_x, end_y = points_mm["end"]
 
-            success = self.ipc_board_api.add_track(
-                start_x=start_x,
-                start_y=start_y,
-                end_x=end_x,
-                end_y=end_y,
-                width=width,
-                layer=layer,
-                net_name=net,
-            )
+            try:
+                success = self.ipc_board_api.add_track(
+                    start_x=start_x,
+                    start_y=start_y,
+                    end_x=end_x,
+                    end_y=end_y,
+                    width=width,
+                    layer=layer,
+                    net_name=net,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6490,15 +6517,20 @@ print("ok")
                 x = x * 0.0254
                 y = y * 0.0254
 
-            success = self.ipc_board_api.place_component(
-                reference=reference,
-                footprint=footprint,
-                x=x,
-                y=y,
-                rotation=rotation,
-                layer=layer,
-                value=value,
-            )
+            from kicad_api.ipc_backend import InvalidLayerError
+
+            try:
+                success = self.ipc_board_api.place_component(
+                    reference=reference,
+                    footprint=footprint,
+                    x=x,
+                    y=y,
+                    rotation=rotation,
+                    layer=layer,
+                    value=value,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6542,9 +6574,21 @@ print("ok")
                 x = x * 0.0254
                 y = y * 0.0254
 
-            success = self.ipc_board_api.move_component(
-                reference=reference, x=x, y=y, rotation=rotation
-            )
+            from kicad_api.ipc_backend import InvalidLayerError, IPCRequestError
+
+            # The layer used to be ignored: no flip, and the reply still said success.
+            try:
+                success = self.ipc_board_api.move_component(
+                    reference=reference, x=x, y=y, rotation=rotation, layer=params.get("layer")
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
+            except IPCRequestError as e:
+                return {
+                    "success": False,
+                    "message": "Failed to move component",
+                    "errorDetails": str(e),
+                }
 
             return {
                 "success": success,

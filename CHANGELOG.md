@@ -223,6 +223,28 @@ All notable changes to the KiCAD MCP Server project are documented here.
   the rollback now restores its rotation too; before, it came back mirrored (30
   degrees became 150).
 
+- **The IPC `route_trace` reads each point's unit and draws on the requested
+  layer.** With KiCad running, every point was read as mm, and a missing point
+  or coordinate became 0 while the trace was still drawn. Any layer other than
+  F.Cu, B.Cu, In1.Cu and In2.Cu was drawn on F.Cu. Points now use their own
+  unit, and a missing point or an unknown unit is refused. Any copper layer the
+  board has is drawn where asked, by KiCad's name or the board's own (KiCad
+  10.0.6+). A non-copper layer or one the board doesn't have is refused.
+
+- **The IPC `move_component` flips the part when `layer` names the other
+  side.** It ignored `layer` and still reported success. It now flips with
+  KiCad's flip command, as the SWIG handler does. That command needs KiCad
+  10.0.6 or later; on older versions the move is refused and the part stays
+  where it was. A layer other than the front or back copper is refused before
+  anything moves.
+
+- **The IPC `place_component` puts a part on the back when given the board's
+  own name for the back copper.** It compared the layer with "B.Cu", so
+  `bottom_layer` on KiCad's `pic_programmer` demo placed the part on the front.
+  A layer other than the front or back copper is now refused. The placeholder
+  footprint used when the library footprint can't be loaded also failed every
+  time; it now builds the kind of footprint a board holds.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
