@@ -6379,6 +6379,8 @@ print("ok")
 
     def _ipc_add_text(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for add_text/add_board_text - adds text with real-time UI update"""
+        from kicad_api.ipc_backend import InvalidLayerError
+
         try:
             text = params.get("text", "")
             position = requested_position(params)
@@ -6408,16 +6410,19 @@ print("ok")
                     "message": f"style must be one of {', '.join(TEXT_STYLES)}, got {style!r}",
                 }
 
-            success = self.ipc_board_api.add_text(
-                text=text,
-                x=x,
-                y=y,
-                layer=layer,
-                size=size,
-                rotation=rotation,
-                bold=style == "bold",
-                italic=style == "italic",
-            )
+            try:
+                success = self.ipc_board_api.add_text(
+                    text=text,
+                    x=x,
+                    y=y,
+                    layer=layer,
+                    size=size,
+                    rotation=rotation,
+                    bold=style == "bold",
+                    italic=style == "italic",
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
