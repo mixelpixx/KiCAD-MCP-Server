@@ -535,6 +535,53 @@ def test_move_component_flips_by_side_on_renamed_copper_layers() -> None:
     assert fp.IsFlipped()
 
 
+def test_batch_move_components_flips_by_side_on_renamed_copper_layers() -> None:
+    """batch_move_components picks the side by layer ID and rolls a flip back on failure."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    fps = {ref: _placed_footprint(pcbnew, board, ref, x) for ref, x in (("R1", 10), ("R2", 20))}
+    commands = ComponentCommands(board=board)
+
+    def batch(moves):
+        return commands.batch_move_components({"moves": moves, "save": False})
+
+    assert batch({"R1": {"x": 10, "y": 10, "layer": "F.Cu"}})["success"] is True
+    assert not fps["R1"].IsFlipped()
+    for _ in range(2):
+        assert batch({"R1": {"x": 10, "y": 10, "layer": "B.Cu"}})["success"] is True
+        assert fps["R1"].IsFlipped() and fps["R1"].GetLayer() == pcbnew.B_Cu
+    assert batch({"R1": {"x": 10, "y": 10, "layer": "top_layer"}})["success"] is True
+    assert not fps["R1"].IsFlipped()
+    assert batch({"R1": {"x": 10, "y": 10, "layer": "bottom_layer"}})["success"] is True
+    assert fps["R1"].IsFlipped()
+
+    # An invalid layer anywhere in the batch refuses the whole batch untouched.
+    refused = batch(
+        {
+            "R1": {"x": 50, "y": 50, "layer": "top_layer"},
+            "R2": {"x": 60, "y": 60, "layer": "F.SilkS"},
+        }
+    )
+    assert refused["success"] is False and "F.SilkS" in refused["errorDetails"]
+    assert fps["R1"].IsFlipped()
+    assert fps["R1"].GetPosition() == pcbnew.VECTOR2I(pcbnew.FromMM(10), pcbnew.FromMM(10))
+
+    # A failure after the moves (the board has no file to save to) rolls back
+    # the position, the side and the rotation the part had before.
+    fps["R2"].SetOrientationDegrees(30)
+    failed = commands.batch_move_components(
+        {"moves": {"R2": {"x": 70, "y": 70, "rotation": 45, "layer": "bottom_layer"}}}
+    )
+    assert failed["success"] is False
+    assert not fps["R2"].IsFlipped()
+    assert fps["R2"].GetPosition() == pcbnew.VECTOR2I(pcbnew.FromMM(20), pcbnew.FromMM(10))
+    assert fps["R2"].GetOrientation().AsDegrees() == pytest.approx(30)
+
+
 def test_group_components_survives_save_and_reload_with_real_pcbnew(tmp_path: Path) -> None:
     """#407: group_components makes a real PCB group that KiCad writes and reads back."""
     import pcbnew

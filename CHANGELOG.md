@@ -211,6 +211,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   chosen, though it could not write to the catalog or run a second statement.
   Table names are now quoted and escaped.
 
+- **`batch_move_components` works on boards with renamed copper layers.** It
+  had the bug `move_component` had before: it decided the side by comparing
+  layer names with "F.Cu" and "B.Cu". On KiCad's `pic_programmer` demo, which
+  names them `top_layer` and `bottom_layer`, a batch move of a front part to
+  `F.Cu` flipped it to the back, and moving a part to `B.Cu` twice flipped it
+  twice. Any other layer, including the board's own names, was silently
+  ignored. The side is now resolved by layer ID, so either name works. A layer
+  other than the front or back copper refuses the whole batch, `dryRun`
+  included, before anything moves. When a batch fails after a part was flipped,
+  the rollback now restores its rotation too; before, it came back mirrored (30
+  degrees became 150).
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
