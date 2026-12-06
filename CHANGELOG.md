@@ -245,6 +245,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
   footprint used when the library footprint can't be loaded also failed every
   time; it now builds the kind of footprint a board holds.
 
+- **After `create_project` with a `template`, the template's design rules stay
+  in effect for the rest of the session.** Once the project was opened again,
+  `get_design_rules` returned KiCad's defaults (minimum clearance 0, minimum
+  via 0.5 mm) and the template's net classes were missing, although the
+  `.kicad_pro` on disk was correct. pcbnew keeps one project per path for the
+  whole process. `create_project` saved the board before writing the project
+  file, so that in-memory project was built from defaults. The project file is
+  now written first and the board is created from it. The files
+  `create_project` writes are unchanged (#655).
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools

@@ -760,6 +760,33 @@ def test_set_design_rules_defaults_survive_save_and_reload(tmp_path: Path) -> No
     assert pcbnew.ToMM(default.GetViaDrill()) == pytest.approx(0.45)
 
 
+TEMPLATE_RULES = {"min_clearance": 0.3, "min_track_width": 0.15}
+
+
+def _template_board(tmp_path: Path) -> Path:
+    """A 4-layer template board whose .kicad_pro has its own rules and a pwr net class."""
+    import pcbnew
+
+    template_dir = tmp_path / "tpl"
+    template_dir.mkdir()
+    template_pcb = template_dir / "tpl.kicad_pcb"
+    template = pcbnew.BOARD()
+    template.SetCopperLayerCount(4)
+    template.SetLayerName(pcbnew.F_Cu, "top_copper")
+    pcbnew.SaveBoard(str(template_pcb), template)
+    classes = [{"name": "Default", "clearance": 0.3}, {"name": "pwr", "clearance": 0.5}]
+    (template_dir / "tpl.kicad_pro").write_text(
+        json.dumps(
+            {
+                "board": {"design_settings": {"rules": TEMPLATE_RULES}},
+                "net_settings": {"classes": classes},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return template_pcb
+
+
 def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
     """create_project's template: layers from the board, rules from the .kicad_pro.
 
@@ -770,21 +797,8 @@ def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
     import pcbnew
     from commands.project import ProjectCommands
 
-    template_dir = tmp_path / "tpl"
-    template_dir.mkdir()
-    template_pcb = template_dir / "tpl.kicad_pcb"
-    template = pcbnew.BOARD()
-    template.SetCopperLayerCount(4)
-    template.SetLayerName(pcbnew.F_Cu, "top_copper")
-    pcbnew.SaveBoard(str(template_pcb), template)
-    rules = {"min_clearance": 0.3, "min_track_width": 0.15}
-    classes = [{"name": "Default", "clearance": 0.3}, {"name": "pwr", "clearance": 0.5}]
-    (template_dir / "tpl.kicad_pro").write_text(
-        json.dumps(
-            {"board": {"design_settings": {"rules": rules}}, "net_settings": {"classes": classes}}
-        ),
-        encoding="utf-8",
-    )
+    template_pcb = _template_board(tmp_path)
+    rules = TEMPLATE_RULES
 
     result = ProjectCommands().create_project(
         {"name": "from_tpl", "path": str(tmp_path / "new"), "template": str(template_pcb)}
@@ -799,3 +813,35 @@ def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
     assert [c["name"] for c in project["net_settings"]["classes"]] == ["Default", "pwr"]
     # The rest of the generated project file is kept.
     assert project["sheets"] and "meta" in project
+
+
+def test_create_project_template_rules_survive_reloading_in_the_same_process(
+    tmp_path: Path,
+) -> None:
+    """#655: after create_project with a template, a later load in the same process
+    still has the template's rules and net classes.
+
+    pcbnew keeps one project per path for the whole process and LoadBoard reuses
+    it. create_project used to save the board before writing the .kicad_pro, so
+    that project held KiCad's defaults: open_project then read a minimum
+    clearance of 0 although the file said 0.3.
+    """
+    import pcbnew
+    from commands.project import ProjectCommands
+
+    template_pcb = _template_board(tmp_path)
+    commands = ProjectCommands()
+    result = commands.create_project(
+        {"name": "reopened", "path": str(tmp_path / "new"), "template": str(template_pcb)}
+    )
+    assert result["success"] is True, result
+
+    opened = commands.open_project({"filename": result["project"]["path"]})
+    assert opened["success"] is True, opened
+    for board in (commands.board, pcbnew.LoadBoard(result["project"]["boardPath"])):
+        settings = board.GetDesignSettings()
+        assert pcbnew.ToMM(settings.m_MinClearance) == pytest.approx(0.3)
+        assert pcbnew.ToMM(settings.m_TrackMinWidth) == pytest.approx(0.15)
+        net_settings = settings.m_NetSettings
+        if hasattr(net_settings, "GetNetclasses"):  # KiCad 9+
+            assert "pwr" in [str(name) for name in net_settings.GetNetclasses().keys()]
