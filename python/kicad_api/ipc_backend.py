@@ -2213,11 +2213,15 @@ class IPCBoardAPI(BoardAPI):
             fill_mode: "solid" or "hatched"
             name: Optional zone name
             pad_connection: "thermal", "solid" or "none"; None keeps KiCad's default
+
+        Raises InvalidLayerError, before anything is added, for a layer that is
+        not enabled copper.
         """
+        zone_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import Zone, ZoneFillMode, ZoneType
             from kipy.geometry import PolyLine, PolyLineNode, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneConnectionStyle
+            from kipy.proto.board.board_types_pb2 import ZoneConnectionStyle
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -2230,16 +2234,7 @@ class IPCBoardAPI(BoardAPI):
             zone = Zone()
             zone.type = ZoneType.ZT_COPPER
 
-            # Set layer
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-                "In3.Cu": BoardLayer.BL_In3_Cu,
-                "In4.Cu": BoardLayer.BL_In4_Cu,
-            }
-            zone.layers = [layer_map.get(layer, BoardLayer.BL_F_Cu)]
+            zone.layers = [zone_layer]  # type: ignore[list-item]  # a BoardLayer value
 
             # Set net if specified
             if net_name:
