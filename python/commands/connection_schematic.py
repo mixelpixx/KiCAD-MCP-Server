@@ -1,7 +1,7 @@
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from skip import Schematic
@@ -94,30 +94,88 @@ class ConnectionManager:
         return "label"
 
     @staticmethod
-    def _power_symbol_for_net(schematic_path: Path, net_name: str) -> Optional[str]:
-        """lib_id of a power symbol that already names ``net_name`` in the project.
+    def _power_symbol_for_net(schematic_path: Path, net_name: str) -> Optional[Tuple[str, Path]]:
+        """A global power symbol that already names ``net_name`` in the project.
 
-        Power symbols are global, but they are not global labels: a local label
-        of the same name on a sub-sheet stays on its own sheet-local net (#634).
+        Returns its lib_id and the sheet it was found on. Power symbols are
+        global, but they are not global labels: a local label of the same name
+        on a sub-sheet stays on its own sheet-local net (#634). Local power
+        symbols (``(power local)``) only name a net on their own sheet, so they
+        are skipped.
         """
         from utils.symbol_instances import placed_power_symbols
 
         try:
             for sheet in ConnectionManager._project_sheets(schematic_path):
-                lib_id = placed_power_symbols(sheet.read_text(encoding="utf-8")).get(net_name)
+                text = sheet.read_text(encoding="utf-8")
+                lib_id = placed_power_symbols(text, global_only=True).get(net_name)
                 if lib_id:
-                    return lib_id
+                    return lib_id, sheet
         except OSError as e:
             logger.warning(f"Could not look for power symbol '{net_name}': {e}")
         return None
 
     @staticmethod
-    def _place_power_symbol(schematic_path: Path, lib_id: str, net_name: str, at: list) -> str:
-        """Place ``lib_id`` with its pin at ``at``; returns the reference it got."""
+    def _copy_power_definition(schematic_file: Path, lib_id: str, source_sheet: Path) -> None:
+        """Copy ``lib_id``'s definition from ``source_sheet`` into ``schematic_file``.
+
+        The sheet where the power symbol was found already holds its definition
+        in ``lib_symbols``, so the target sheet can use that one. This works
+        when the library is not in any library table, for example a project
+        shared without its project library.
+        """
+        from utils.file_io import read_text_preserve_newline, write_text_atomic
+        from utils.sexpr_format import match_paren
+        from utils.symbol_instances import lib_symbol_definition
+
+        content, newline = read_text_preserve_newline(schematic_file)
+        if lib_symbol_definition(content, lib_id) is not None:
+            return
+        source, _ = read_text_preserve_newline(source_sheet)
+        definition = lib_symbol_definition(source, lib_id)
+        if definition is None:
+            return
+        # Keep the indentation the definition has in the source sheet.
+        at = source.find(definition)
+        indent = source[source.rfind("\n", 0, at) + 1 : at]
+        if indent.strip():
+            indent = ""
+        lib_start = content.find("(lib_symbols")
+        if lib_start == -1:
+            return
+        lib_end = match_paren(content, lib_start)
+        if lib_end == -1:
+            return
+        # Insert on its own line, before the line that closes lib_symbols.
+        closing_line = content.rfind("\n", lib_start, lib_end)
+        if closing_line != -1 and not content[closing_line + 1 : lib_end].strip():
+            content = content[:closing_line] + "\n" + indent + definition + content[closing_line:]
+        else:
+            content = content[:lib_end] + " " + definition + content[lib_end:]
+        write_text_atomic(schematic_file, content, newline)
+
+    @staticmethod
+    def _place_power_symbol(
+        schematic_path: Path,
+        lib_id: str,
+        net_name: str,
+        at: list,
+        source_sheet: Optional[Path] = None,
+    ) -> str:
+        """Place ``lib_id`` with its pin at ``at``; returns the reference it got.
+
+        When ``source_sheet`` is given, the definition is copied from there
+        first, so the library only has to be found when that copy fails.
+        """
         from commands.dynamic_symbol_loader import DynamicSymbolLoader
         from utils.power_reference import allocate_power_reference
 
         schematic_file = Path(schematic_path)
+        if source_sheet is not None and Path(source_sheet) != schematic_file:
+            try:
+                ConnectionManager._copy_power_definition(schematic_file, lib_id, Path(source_sheet))
+            except Exception as e:
+                logger.warning(f"Could not copy the definition of '{lib_id}': {e}")
         project_path = schematic_file.parent
         for ancestor in schematic_file.parents:
             if (ancestor / "sym-lib-table").exists() or any(ancestor.glob("*.kicad_pro")):
@@ -203,21 +261,39 @@ class ConnectionManager:
             # End the stub on what names the net in this project: a global
             # label, a power symbol, or else a local label.
             label_type = ConnectionManager._label_type_for_net(schematic_path, net_name)
-            power_lib_id = None
+            power = None
             if label_type == "label":
-                power_lib_id = ConnectionManager._power_symbol_for_net(schematic_path, net_name)
+                power = ConnectionManager._power_symbol_for_net(schematic_path, net_name)
+            power_lib_id = None
             power_reference = None
-            if power_lib_id:
-                label_type = "power_symbol"
-                power_reference = ConnectionManager._place_power_symbol(
-                    schematic_path, power_lib_id, net_name, stub_end
-                )
-            elif not WireManager.add_label(
-                schematic_path, net_name, stub_end, label_type=label_type
-            ):
-                msg = f"Failed to add net label '{net_name}'"
-                logger.error(msg)
-                return {"success": False, "message": msg}
+            warning = None
+            if power:
+                try:
+                    power_reference = ConnectionManager._place_power_symbol(
+                        schematic_path, power[0], net_name, stub_end, source_sheet=power[1]
+                    )
+                    power_lib_id = power[0]
+                    label_type = "power_symbol"
+                except Exception as e:
+                    warning = (
+                        f"Could not place power symbol '{power[0]}' ({e}); "
+                        f"used a local label for '{net_name}' instead"
+                    )
+                    logger.warning(warning)
+            if not power_lib_id:
+                try:
+                    label_added = WireManager.add_label(
+                        schematic_path, net_name, stub_end, label_type=label_type
+                    )
+                except Exception as e:
+                    logger.error(f"Error adding net label '{net_name}': {e}")
+                    label_added = False
+                if not label_added:
+                    # Don't leave a dangling stub behind.
+                    WireManager.delete_wire(schematic_path, pin_loc, stub_end)
+                    msg = f"Failed to add net label '{net_name}'"
+                    logger.error(msg)
+                    return {"success": False, "message": msg}
 
             logger.info(f"Connected {component_ref}/{pin_name} to net '{net_name}'")
             result = {
@@ -230,6 +306,8 @@ class ConnectionManager:
             }
             if power_lib_id:
                 result["power_symbol"] = {"reference": power_reference, "lib_id": power_lib_id}
+            if warning:
+                result["warning"] = warning
             return result
 
         except Exception as e:

@@ -359,8 +359,101 @@ class TestConnectToNetRicherResponse:
         assert result["success"] is True
         assert result["label_type"] == "power_symbol"
         assert result["power_symbol"] == {"reference": "#PWR0002", "lib_id": "MyLib:+1V8"}
-        place.assert_called_once_with(child, "MyLib:+1V8", "+1V8", result["label_location"])
+        place.assert_called_once_with(
+            child,
+            "MyLib:+1V8",
+            "+1V8",
+            result["label_location"],
+            source_sheet=tmp_path / "board.kicad_sch",
+        )
         mock_add_label.assert_not_called()
+
+    @patch("commands.wire_manager.WireManager.delete_wire", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_a_power_symbol_that_cannot_be_placed_falls_back_to_a_label(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        mock_delete_wire: Any,
+        tmp_path: Path,
+    ) -> None:
+        """A failed placement used to return an error after the stub was written."""
+        from commands.connection_schematic import ConnectionManager
+
+        sheet = tmp_path / "board.kicad_sch"
+        sheet.write_text(POWER_SHEET, encoding="utf-8")
+
+        with patch.object(
+            ConnectionManager,
+            "_place_power_symbol",
+            side_effect=ValueError("Symbol '+1V8' not found in library 'MyLib'"),
+        ):
+            result = ConnectionManager.connect_to_net(sheet, "R1", "1", "+1V8")
+
+        assert result["success"] is True
+        assert result["label_type"] == "label"
+        assert "power_symbol" not in result
+        assert "not found in library" in result["warning"]
+        assert mock_add_label.call_args.kwargs["label_type"] == "label"
+        mock_delete_wire.assert_not_called()
+
+    @patch("commands.wire_manager.WireManager.delete_wire", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_label", return_value=False)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_a_failed_label_removes_the_stub(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        mock_delete_wire: Any,
+        tmp_path: Path,
+    ) -> None:
+        from commands.connection_schematic import ConnectionManager
+
+        sheet = tmp_path / "board.kicad_sch"
+        sheet.write_text("(kicad_sch)\n", encoding="utf-8")
+
+        result = ConnectionManager.connect_to_net(sheet, "R1", "1", "SIG")
+
+        assert result["success"] is False
+        stub = mock_add_wire.call_args.args[1:]
+        mock_delete_wire.assert_called_once_with(sheet, *stub)
+
+    @patch("commands.wire_manager.WireManager.add_label", return_value=True)
+    @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
+    @patch("commands.pin_locator.PinLocator.get_pin_angle", return_value=0.0)
+    @patch("commands.pin_locator.PinLocator.get_pin_location", return_value=[100.0, 50.0])
+    def test_a_local_power_symbol_does_not_name_the_net_elsewhere(
+        self,
+        mock_pin_loc: Any,
+        mock_pin_angle: Any,
+        mock_add_wire: Any,
+        mock_add_label: Any,
+        tmp_path: Path,
+    ) -> None:
+        """A (power local) symbol names a net only on its own sheet."""
+        from commands.connection_schematic import ConnectionManager
+
+        (tmp_path / "board.kicad_pro").write_text("{}\n", encoding="utf-8")
+        (tmp_path / "board.kicad_sch").write_text(
+            POWER_SHEET.replace("\t\t\t(power)\n", "\t\t\t(power local)\n"), encoding="utf-8"
+        )
+        child = tmp_path / "child.kicad_sch"
+        child.write_text("(kicad_sch)\n", encoding="utf-8")
+
+        with patch.object(ConnectionManager, "_place_power_symbol") as place:
+            result = ConnectionManager.connect_to_net(child, "R99", "1", "+1V8")
+
+        assert result["label_type"] == "label"
+        place.assert_not_called()
 
     @patch("commands.wire_manager.WireManager.add_label", return_value=True)
     @patch("commands.wire_manager.WireManager.add_wire", return_value=True)
@@ -413,6 +506,157 @@ def test_placed_power_symbols_maps_values_to_lib_ids() -> None:
 
     assert placed_power_symbols(POWER_SHEET) == {"+1V8": "MyLib:+1V8"}
     assert placed_power_symbols(POWER_SHEET.replace("\t\t\t(power)\n", "")) == {}
+    local = POWER_SHEET.replace("\t\t\t(power)\n", "\t\t\t(power local)\n")
+    assert placed_power_symbols(local) == {"+1V8": "MyLib:+1V8"}
+    assert placed_power_symbols(local, global_only=True) == {}
+    assert placed_power_symbols(POWER_SHEET, global_only=True) == {"+1V8": "MyLib:+1V8"}
+
+
+EMPTY_CHILD_SHEET = """(kicad_sch
+\t(version 20250114)
+\t(lib_symbols
+\t)
+)
+"""
+
+
+@pytest.mark.unit
+def test_power_definition_is_copied_from_the_sheet_that_uses_it(tmp_path: Path) -> None:
+    """With no library table, the library lookup fails; the definition the
+    project already embeds is copied instead."""
+    from commands.connection_schematic import ConnectionManager
+    from utils.symbol_instances import lib_symbol_definition
+
+    source = tmp_path / "board.kicad_sch"
+    source.write_text(POWER_SHEET, encoding="utf-8")
+    child = tmp_path / "child.kicad_sch"
+    child.write_text(EMPTY_CHILD_SHEET, encoding="utf-8")
+
+    ConnectionManager._copy_power_definition(child, "MyLib:+1V8", source)
+
+    text = child.read_text(encoding="utf-8")
+    assert lib_symbol_definition(text, "MyLib:+1V8") == lib_symbol_definition(
+        POWER_SHEET, "MyLib:+1V8"
+    )
+    assert '\t(lib_symbols\n\t\t(symbol "MyLib:+1V8"' in text
+    assert text.endswith("\t\t)\n\t)\n)\n")
+
+    # A second copy leaves the sheet alone.
+    ConnectionManager._copy_power_definition(child, "MyLib:+1V8", source)
+    assert child.read_text(encoding="utf-8") == text
+
+
+PROJECT_ROOT_SHEET = """(kicad_sch
+	(version 20250114)
+	(generator "eeschema")
+	(uuid "11111111-1111-1111-1111-111111111111")
+	(paper "A4")
+	(lib_symbols
+		(symbol "MyLib:+1V8"
+			(power)
+			(pin_names
+				(offset 0)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "#PWR"
+				(at 0 -3.81 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Value" "+1V8"
+				(at 0 3.556 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "+1V8_1_1"
+				(pin power_in line
+					(at 0 0 90)
+					(length 0)
+					(hide yes)
+					(name "+1V8")
+					(number "1")
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "MyLib:+1V8")
+		(at 10 10 0)
+		(unit 1)
+		(uuid "22222222-2222-2222-2222-222222222222")
+		(property "Reference" "#PWR01"
+			(at 10 13 0)
+		)
+		(property "Value" "+1V8"
+			(at 10 7 0)
+		)
+		(instances
+			(project "board"
+				(path "/11111111-1111-1111-1111-111111111111"
+					(reference "#PWR01")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(sheet
+		(at 50 50)
+		(size 20 20)
+		(uuid "33333333-3333-3333-3333-333333333333")
+		(property "Sheetname" "child"
+			(at 50 49 0)
+		)
+		(property "Sheetfile" "child.kicad_sch"
+			(at 50 71 0)
+		)
+		(instances
+			(project "board"
+				(path "/11111111-1111-1111-1111-111111111111"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)
+"""
+
+
+@pytest.mark.unit
+def test_power_symbol_is_placed_when_its_library_is_in_no_table(tmp_path: Path) -> None:
+    """Placing used to raise "Symbol '+1V8' not found in library 'MyLib'" when
+    the project library was missing from every library table."""
+    from commands.connection_schematic import ConnectionManager
+    from utils.symbol_instances import lib_symbol_definition, placed_power_symbols
+
+    (tmp_path / "board.kicad_pro").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "board.kicad_sch").write_text(PROJECT_ROOT_SHEET, encoding="utf-8")
+    child = tmp_path / "child.kicad_sch"
+    child.write_text(EMPTY_CHILD_SHEET, encoding="utf-8")
+
+    found = ConnectionManager._power_symbol_for_net(child, "+1V8")
+    assert found == ("MyLib:+1V8", tmp_path / "board.kicad_sch")
+    reference = ConnectionManager._place_power_symbol(
+        child, "MyLib:+1V8", "+1V8", [100.0, 50.0], source_sheet=found[1]
+    )
+
+    text = child.read_text(encoding="utf-8")
+    assert reference.startswith("#PWR")
+    assert lib_symbol_definition(text, "MyLib:+1V8") is not None
+    assert placed_power_symbols(text) == {"+1V8": "MyLib:+1V8"}
 
 
 # ---------------------------------------------------------------------------
