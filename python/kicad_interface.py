@@ -6006,6 +6006,8 @@ print("ok")
     def _ipc_route_arc_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_arc_trace - adds copper arc with real-time UI update"""
         try:
+            from kicad_api.ipc_backend import InvalidLayerError
+
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
             net = params.get("net")
@@ -6036,31 +6038,28 @@ print("ok")
             mid_x, mid_y = points_mm["mid"]
             end_x, end_y = points_mm["end"]
 
-            if not re.fullmatch(r"(F|B|In([1-9]|[12][0-9]|30))\.Cu", str(layer)):
-                return {
-                    "success": False,
-                    "message": "Invalid layer",
-                    "errorDetails": f"'{layer}' is not a copper layer name "
-                    "(expected F.Cu, B.Cu or In1.Cu..In30.Cu)",
-                }
-
+            # The backend checks the layer against the board, as for route_trace:
+            # the board's own layer names work and missing inner layers do not.
             if not hasattr(self.ipc_board_api, "add_arc_track"):
                 return {
                     "success": False,
                     "message": "IPC backend does not support arc track on this installation",
                 }
 
-            success = self.ipc_board_api.add_arc_track(
-                start_x=start_x,
-                start_y=start_y,
-                mid_x=mid_x,
-                mid_y=mid_y,
-                end_x=end_x,
-                end_y=end_y,
-                width=width,
-                layer=layer,
-                net_name=net,
-            )
+            try:
+                success = self.ipc_board_api.add_arc_track(
+                    start_x=start_x,
+                    start_y=start_y,
+                    mid_x=mid_x,
+                    mid_y=mid_y,
+                    end_x=end_x,
+                    end_y=end_y,
+                    width=width,
+                    layer=layer,
+                    net_name=net,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
