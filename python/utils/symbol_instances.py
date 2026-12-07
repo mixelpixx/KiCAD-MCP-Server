@@ -353,6 +353,7 @@ def add_missing_instances(sheets: Iterable[Path]) -> List[str]:
 _LIB_SYMBOLS_HEAD = re.compile(r"\(lib_symbols[\s(]")
 _LIB_SYMBOL_HEAD = re.compile(rf"\(symbol\s+{QUOTED_VALUE}")
 _POWER_HEAD = re.compile(r"\(power[\s()]")
+_LOCAL_POWER_HEAD = re.compile(r"\(power\s+local\s*\)")
 _LIB_ID = re.compile(rf"\(lib_id\s+{QUOTED_VALUE}")
 _VALUE_FIELD = re.compile(rf'\(property\s+"Value"\s+{QUOTED_VALUE}')
 _UUID = re.compile(r'\(uuid\s+"?([^\s()"]+)"?\s*\)')
@@ -376,6 +377,47 @@ def power_lib_ids(text: str) -> Set[str]:
     return ids
 
 
+def lib_symbol_definition(text: str, lib_id: str) -> Optional[str]:
+    """The ``(symbol "<lib_id>" ...)`` block from a schematic's ``lib_symbols``, if any."""
+    for offset in iter_child_offsets(text):
+        if not _LIB_SYMBOLS_HEAD.match(text, offset):
+            continue
+        block = text[offset : match_paren(text, offset) + 1]
+        for sym in iter_child_offsets(block):
+            m = _LIB_SYMBOL_HEAD.match(block, sym)
+            if m and unescape_sexpr_string(m.group(1)) == lib_id:
+                return block[sym : match_paren(block, sym) + 1]
+        break
+    return None
+
+
+def placed_power_symbols(text: str, global_only: bool = False) -> Dict[str, str]:
+    """``{value: lib_id}`` of the power symbols placed in a schematic.
+
+    A power symbol's value is the global net it names (``+3V3``, ``GND``), so
+    this tells which nets a sheet names with power symbols, and with which
+    symbol. The first symbol found for a value wins.
+
+    With ``global_only``, local power symbols (``(power local)``) are left
+    out: they name a net only on their own sheet.
+    """
+    power = power_lib_ids(text)
+    if global_only:
+        power = {
+            lib_id
+            for lib_id in power
+            if not definition_is_local_power(lib_symbol_definition(text, lib_id) or "")
+        }
+    found: Dict[str, str] = {}
+    if not power:
+        return found
+    for start, end in _placed_symbols(text):
+        part = _read_part(text, start, end, "")
+        if part.lib_id in power and part.value:
+            found.setdefault(part.value, part.lib_id)
+    return found
+
+
 def definition_is_power(block: str) -> bool:
     """True when a symbol definition block carries the top-level ``(power)`` flag.
 
@@ -385,6 +427,11 @@ def definition_is_power(block: str) -> bool:
     recognised as a power symbol before it is ever placed.
     """
     return any(_POWER_HEAD.match(block, c) for c in iter_child_offsets(block))
+
+
+def definition_is_local_power(block: str) -> bool:
+    """True when a symbol definition is a local power symbol, ``(power local)``."""
+    return any(_LOCAL_POWER_HEAD.match(block, c) for c in iter_child_offsets(block))
 
 
 class _Part(NamedTuple):
