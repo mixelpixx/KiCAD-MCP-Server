@@ -177,10 +177,12 @@ def test_ipc_handler_rejects_invalid_pad_connection() -> None:
 def test_ipc_backend_writes_pad_connection_to_the_zone(mode: str, style: str) -> None:
     pytest.importorskip("kipy.board_types", reason="kipy (kicad-python) not installed")
     from kicad_api.ipc_backend import IPCBoardAPI
-    from kipy.proto.board.board_types_pb2 import ZoneConnectionStyle
+    from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneConnectionStyle
 
     created = []
     board = MagicMock()
+    board.get_layer_by_name.return_value = BoardLayer.BL_F_Cu
+    board.get_enabled_layers.return_value = [BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu]
     board.get_nets.return_value = []
     board.create_items.side_effect = created.append
     api: Any = IPCBoardAPI.__new__(IPCBoardAPI)
