@@ -231,6 +231,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   board has is drawn where asked, by KiCad's name or the board's own (KiCad
   10.0.6+). A non-copper layer or one the board doesn't have is refused.
 
+- **The IPC `route_arc_trace` checks the layer against the board, like
+  `route_trace`.** With KiCad running, it only accepted KiCad's own copper
+  layer names, so it refused the board's own name for a layer (for example
+  `top_layer`), and it drew on an inner layer the board doesn't have. The
+  board's own names now work (KiCad 10.0.6+), and a layer the board doesn't
+  have is refused before anything is drawn.
+
 - **The IPC `move_component` flips the part when `layer` names the other
   side.** It ignored `layer` and still reported success. It now flips with
   KiCad's flip command, as the SWIG handler does. That command needs KiCad
