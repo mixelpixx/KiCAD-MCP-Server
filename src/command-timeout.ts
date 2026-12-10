@@ -53,6 +53,10 @@ export const LONG_RUNNING_COMMANDS = [
   // had failed.
   "batch_move_components",
   "batch_set_schematic_property_positions",
+  // verifyWithDrc runs kicad-cli DRC with a zone refill on a copy of the board
+  // (budget 480 s in python/commands/routing.py). Cut off at 30 s, the worker
+  // was restarted with the vias already added and the call reported as failed.
+  "add_gnd_stitching_vias",
 ] as const;
 
 /**

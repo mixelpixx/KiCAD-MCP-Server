@@ -905,3 +905,18 @@ def test_board_outline_segments_empty_when_outline_fails(monkeypatch):
     board = MagicMock()
     board.GetBoardPolygonOutlines.return_value = False
     assert routing._board_outline_segments(board) == []
+
+
+@pytest.mark.unit
+def test_no_stitching_via_on_top_of_an_existing_gnd_via():
+    """A GND via is no copper obstacle, but its drill is: a new via keeps the board's
+    hole-to-hole minimum from it (two drills at one spot were placed before)."""
+    args = {"strategies": ["grid"], "spacing": 5.0, "edgeMargin": 0.5, "dryRun": True}
+    free = _cmd(_board(width_mm=20, height_mm=20)).add_gnd_stitching_vias(args)["placed"]
+    first = free[0]
+    board = _board(width_mm=20, height_mm=20, other_vias=[_via(1, first["x"], first["y"])])
+    board.GetDesignSettings.return_value.m_HoleToHoleMin = _mm(0.25)
+    placed = _cmd(board).add_gnd_stitching_vias(args)["placed"]
+    assert {(p["x"], p["y"]) for p in placed} == {(p["x"], p["y"]) for p in free} - {
+        (first["x"], first["y"])
+    }

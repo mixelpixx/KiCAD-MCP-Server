@@ -7,13 +7,17 @@ import logging
 import math
 import os
 import re
+import shutil
+import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
 from utils.board_items import delete_board_item
 from utils.project_netclasses import load_project_net_classes, netclass_pattern_for_net
+from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
 
@@ -2674,6 +2678,17 @@ class RoutingCommands:
                 "message": "Invalid via geometry",
                 "errorDetails": "viaDrill must be smaller than viaSize",
             }
+        too_small = via_below_board_minimums(self.board, via_size_mm, via_drill_mm)
+        if too_small:
+            return {
+                "success": False,
+                "message": "Via smaller than the board allows",
+                "errorDetails": (
+                    f"{'; '.join(too_small)}. Every via would break the rule, so none were "
+                    "placed: pass viaSize and viaDrill at or above the board's minimums "
+                    "(Board Setup > Constraints)"
+                ),
+            }
         clearance_mm = float(params.get("clearance", 0.2))
         spacing_mm = float(params.get("spacing", 5.0))
         densify_refs = list(params.get("densifyRefs") or [])
@@ -2682,6 +2697,10 @@ class RoutingCommands:
         max_vias_raw = params.get("maxVias")
         max_vias = int(max_vias_raw) if max_vias_raw is not None else None
         dry_run = bool(params.get("dryRun", False))
+        # Check the placed vias with KiCad's DRC (every rule: custom .kicad_dru rules such as
+        # domain separations, which the geometric check above does not know) and take back
+        # the ones it flags.
+        verify_with_drc = bool(params.get("verifyWithDrc", False))
 
         scale = 1_000_000  # mm -> nm
         via_size_nm = int(via_size_mm * scale)
@@ -2800,6 +2819,31 @@ class RoutingCommands:
                     s, e = track.GetStart(), track.GetEnd()
                     obstacle_tracks.append((s.x, s.y, e.x, e.y, half_width))
 
+        # Drilled holes of every net (same-net vias and through-hole pads included): a new via
+        # keeps the board's hole-to-hole minimum from each, or it lands on an existing GND via
+        # (two drills at one spot) or next to a mounting hole.
+        holes: List[tuple] = []
+        for track in self.board.GetTracks():
+            try:
+                if track.GetClass() == "PCB_VIA":
+                    pos = track.GetPosition()
+                    holes.append((pos.x, pos.y, track.GetDrill() // 2))
+            except Exception:
+                pass
+        for fp in self.board.GetFootprints():
+            for pad in fp.Pads():
+                try:
+                    drill = pad.GetDrillSize()
+                    if drill.x > 0 or drill.y > 0:
+                        pos = pad.GetPosition()
+                        holes.append((pos.x, pos.y, max(drill.x, drill.y) // 2))
+                except Exception:
+                    pass
+        try:
+            hole_to_hole_nm = int(self.board.GetDesignSettings().m_HoleToHoleMin)
+        except Exception:
+            hole_to_hole_nm = int(0.25 * scale)
+
         for fp in self.board.GetFootprints():
             for pad in fp.Pads():
                 pad_net = pad.GetNetCode()
@@ -2902,6 +2946,14 @@ class RoutingCommands:
                 if dx * dx + dy * dy < min_dist * min_dist:
                     return False
 
+            # Holes: drill-to-drill spacing against every existing hole
+            for hx, hy, hr in holes:
+                min_dist = via_drill_nm // 2 + hr + hole_to_hole_nm
+                dx = x_nm - hx
+                dy = y_nm - hy
+                if dx * dx + dy * dy < min_dist * min_dist:
+                    return False
+
             # Pads: circle through the pad corners (half the diagonal). Holds at any
             # pad rotation, but is generous for long thin pads (0.3 x 2 mm becomes
             # a circle ~2 mm across); an exact rotated-rectangle distance would be
@@ -2966,6 +3018,7 @@ class RoutingCommands:
             )
 
         # --- Write to board ---
+        new_vias: List[Any] = []
         if not dry_run:
             f_cu = self.board.GetLayerID("F.Cu")
             b_cu = self.board.GetLayerID("B.Cu")
@@ -2983,6 +3036,16 @@ class RoutingCommands:
                 if hasattr(via, "SetIsFree"):
                     via.SetIsFree(True)
                 self.board.Add(via)
+                new_vias.append(via)
+
+        drc_rejected: List[Dict[str, Any]] = []
+        drc_note = None
+        drc_runs = 0
+        if not dry_run and new_vias and verify_with_drc:
+            drc_rejected, drc_note, drc_runs = _drc_reject_vias(self.board, new_vias)
+            if drc_rejected:
+                gone = {(r["x"], r["y"]) for r in drc_rejected}
+                placed_meta = [m for m in placed_meta if (m["x"], m["y"]) not in gone]
 
         return {
             "success": True,
@@ -2999,8 +3062,212 @@ class RoutingCommands:
                 "via_drill_mm": via_drill_mm,
                 "clearance_mm": clearance_mm,
                 "spacing_mm": spacing_mm,
+                "drc_rejected": drc_rejected,
+                **({"drc_runs": drc_runs} if verify_with_drc and not dry_run else {}),
+                **({"drc_note": drc_note} if drc_note else {}),
             },
         }
+
+
+_DRC_VIA_TYPES = {
+    "clearance",
+    "hole_clearance",
+    "hole_to_hole",
+    "items_not_allowed",
+    "shorting_items",
+    "copper_edge_clearance",
+    "drill_out_of_range",
+    "via_diameter",
+    "annular_width",
+}
+
+
+# Wall-clock budget for verifyWithDrc's kicad-cli runs, all of them together. The Node bridge
+# gives add_gnd_stitching_vias LONG_COMMAND_TIMEOUT_MS (600 s, src/command-timeout.ts);
+# the budget leaves room for the stitching itself and the reply.
+_DRC_VERIFY_BUDGET_S = 480.0
+
+
+def _write_board_copy(board: Any, path: str) -> None:
+    """Write *board* to *path* without touching the live board or its project.
+
+    pcbnew.SaveBoard() is not a plain write: it runs BuildConnectivity() and
+    SynchronizeNetsAndNetClasses() on the board it is given and, unless
+    aSkipSettings is set, saves the project under the new name, which points the
+    in-memory project at the temporary directory. The PCB_IO writer only writes.
+    """
+    io_mgr = getattr(pcbnew, "PCB_IO_MGR", None) or getattr(pcbnew, "IO_MGR", None)  # 8+ / 7
+    if io_mgr is None:
+        raise RuntimeError("this pcbnew has no PCB_IO_MGR to write a board copy")
+    io_mgr.Save(io_mgr.KICAD_SEXP, path, board)
+
+
+# kicad-cli lists at most this many violations of one type (there is no option to
+# raise it). A type at the limit may hide more vias, so DRC runs again.
+_DRC_TYPE_LIMIT = 199
+
+
+def via_below_board_minimums(board: Any, size_mm: float, drill_mm: float) -> List[str]:
+    """The board-wide via minimums (Board Setup > Constraints) that a *size_mm* /
+    *drill_mm* via breaks, as sentences; empty when it meets them or they can't be read.
+    Custom .kicad_dru rules are not read here; verifyWithDrc catches those."""
+    try:
+        ds = board.GetDesignSettings()
+    except Exception:
+        return []
+    out = []
+    checks = (
+        ("m_ViasMinSize", size_mm, "via diameter"),
+        ("m_MinThroughDrill", drill_mm, "through-hole drill"),
+        ("m_ViasMinAnnularWidth", (size_mm - drill_mm) / 2, "via annular ring"),
+    )
+    for attr, value, what in checks:
+        try:
+            minimum = int(getattr(ds, attr)) / 1e6
+        except Exception:
+            continue
+        if minimum > 0 and value < minimum - 1e-9:
+            out.append(f"{what} {value:g} mm is below the board's minimum {minimum:g} mm")
+    return out
+
+
+def _run_drc(cli: str, args: List[str], timeout_s: float) -> Any:
+    # --all-track-errors: by default DRC reports only the first clearance error per
+    # track, so of several vias too close to one track some went unreported and stayed.
+    return subprocess.run(
+        [cli, "pcb", "drc", *args],
+        capture_output=True,
+        timeout=timeout_s,
+        check=False,
+        stdin=subprocess.DEVNULL,  # the server's stdin is the JSON-RPC pipe
+        creationflags=windows_no_console_flags(),
+    )
+
+
+def _cli_output_tail(proc: Any, limit: int = 400) -> str:
+    text = ""
+    for stream in (getattr(proc, "stderr", None), getattr(proc, "stdout", None)):
+        if stream:
+            text = (
+                stream.decode("utf-8", "replace") if isinstance(stream, bytes) else stream
+            ).strip()
+            if text:
+                break
+    text = " ".join(text.split())
+    return text if len(text) <= limit else "..." + text[-limit:]
+
+
+def _drc_reject_vias(
+    board: Any, vias: List[Any]
+) -> Tuple[List[Dict[str, Any]], Optional[str], int]:
+    """Run kicad-cli DRC on a copy of *board* (with its .kicad_pro / .kicad_dru) and remove
+    from *board* every via of *vias* that a clearance-type violation names.
+
+    kicad-cli reports at most ``_DRC_TYPE_LIMIT`` violations of a type, so while a via-type
+    comes back at that limit and the run removed vias, DRC runs again on a copy without
+    them. Returns (removed [{x, y, rule}], note when the check could not run or is
+    partial, DRC runs)."""
+    from utils.kicad_cli import resolve_kicad_cli
+
+    cli = resolve_kicad_cli()
+    src = board.GetFileName() if hasattr(board, "GetFileName") else ""
+    if not cli or not src:
+        return [], "verifyWithDrc skipped: kicad-cli or the board file was not found", 0
+    by_uuid = {v.m_Uuid.AsString(): v for v in vias}
+    deadline = time.monotonic() + _DRC_VERIFY_BUDGET_S
+    # The copy's zone fills predate the new vias: refill (kicad-cli 10+, probed once per
+    # executable as run_drc does), or else ignore violations against zones (a refill
+    # knocks the fill back from the via). kicad-cli 8 already has --all-track-errors.
+    from commands.design_rules import DesignRuleCommands
+
+    refilled = DesignRuleCommands._cli_supports_refill(cli)
+    args = ["--all-track-errors", *(["--refill-zones"] if refilled else [])]
+    removed: List[Dict[str, Any]] = []
+    notes: List[str] = []
+    runs = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        stem = os.path.splitext(os.path.basename(src))[0]
+        copy = os.path.join(tmp, stem + ".kicad_pcb")
+        # Net classes and custom rules come from the project files next to the board.
+        for ext in (".kicad_pro", ".kicad_dru"):
+            side = os.path.splitext(src)[0] + ext
+            if os.path.exists(side):
+                shutil.copy(side, os.path.join(tmp, stem + ext))
+        report = os.path.join(tmp, "drc.json")
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 1:
+                notes.append(
+                    f"DRC ran out of its {_DRC_VERIFY_BUDGET_S:.0f} s after {runs} runs; the "
+                    "vias still on the board were not all checked, run run_drc to check them"
+                )
+                break
+            try:
+                _write_board_copy(board, copy)
+            except Exception as exc:
+                notes.append(f"verifyWithDrc skipped: could not write a board copy ({exc})")
+                break
+            if os.path.exists(report):
+                os.remove(report)
+            try:
+                proc = _run_drc(cli, [*args, "--format", "json", "-o", report, copy], remaining)
+            except subprocess.TimeoutExpired:
+                notes.append(
+                    f"verifyWithDrc stopped: DRC took longer than {_DRC_VERIFY_BUDGET_S:.0f} s; "
+                    "the vias still on the board were kept, run run_drc to check them"
+                )
+                break
+            runs += 1
+            if not os.path.exists(report):
+                code = getattr(proc, "returncode", "?")
+                notes.append(
+                    f"verifyWithDrc stopped: kicad-cli wrote no DRC report (exit {code}): "
+                    f"{_cli_output_tail(proc) or 'no output'}"
+                )
+                break
+            try:
+                with open(report, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except Exception as exc:
+                notes.append(f"verifyWithDrc stopped: the DRC report could not be read ({exc})")
+                break
+            counts: Dict[str, int] = {}
+            removed_now = 0
+            for v in data.get("violations", []):
+                kind = v.get("type")
+                counts[kind] = counts.get(kind, 0) + 1
+                if kind not in _DRC_VIA_TYPES:
+                    continue
+                if not refilled and any(
+                    i.get("description", "").startswith("Zone") for i in v.get("items", [])
+                ):
+                    continue
+                for item in v.get("items", []):
+                    via = by_uuid.pop(item.get("uuid", ""), None)
+                    if via is None:
+                        continue
+                    pos = via.GetPosition()
+                    removed.append(
+                        {"x": round(pos.x / 1e6, 3), "y": round(pos.y / 1e6, 3), "rule": kind}
+                    )
+                    delete_board_item(board, via)
+                    removed_now += 1
+            full = sorted(k for k in _DRC_VIA_TYPES if counts.get(k, 0) >= _DRC_TYPE_LIMIT)
+            if not full or not by_uuid:
+                break
+            if not removed_now:
+                notes.append(
+                    f"DRC listed the most it reports ({_DRC_TYPE_LIMIT}) of {', '.join(full)}, "
+                    "none of them on a new via; new vias past that limit were not checked, "
+                    "run run_drc to check them"
+                )
+                break
+    if not refilled:
+        notes.append(
+            "this kicad-cli cannot refill zones (that came in KiCad 10): violations against "
+            "zone fills were not checked"
+        )
+    return removed, ("; ".join(notes) or None), runs
 
 
 # ---------------------------------------------------------------------------
