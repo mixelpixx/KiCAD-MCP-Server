@@ -212,6 +212,65 @@ One rule is written per pair of classes, plus one per class against all other ne
   );
 
   // ------------------------------------------------------
+  // Copper resistance and track widths
+  // ------------------------------------------------------
+  server.tool(
+    "analyze_copper_resistance",
+    `DC resistance of one net's copper between pairs of pads, from a 2-D finite-difference solve.
+
+The net's tracks, arcs, pads and zone fills are rasterised on each copper layer on a square grid (cellMm, default 0.1 mm; a cell is copper when its centre is). Neighbouring cells conduct with the sheet conductance of the layer's copper (thickness from the board stack-up, or copperUm). Vias and plated through-hole pads join the layers they reach as plated barrels (platingUm, default 25 um) across the stack-up's dielectric gaps. Every pad of the net is an equipotential electrode, as a soldered lead makes it; for each pair one pad is held at 1 V and the other at 0 V, the Laplace equation is solved (SciPy sparse LU, factorised once for all pairs) and R = 1 V / I. Pours, neck-downs, thermal spokes and via count are all in the result.
+
+Per pair: resistance (mOhm) and the cellMm it was solved at, with 'current' the drop (mV) and loss (mW), the copper cells and layers in the conducting copper. Pads that copper does not join give connected false. When the grid loses a path that KiCad's connectivity has (tracks narrower than about 1.5 cells), the pair says resolutionLimited with no resistance, and names a cellMm that resolves it. A pad with no cell under it, the same pad twice, or two pads in the same cells is an error for that pair only. Zones without a fill are left out, with a warning to run refill_zones.
+
+Limits: DC, rho 1.72e-8 ohm m at 20 C scaled to tempC by 1 + 0.00393/K x (T - 20) (about +20 % at 70 C; the solve adds no self-heating), uniform thickness per layer, geometry resolved to one cell, so results move with cellMm (coarser cells usually read high; halve it to check convergence), a barrel touches one cell per layer, pads are equipotential. A 10 mm x 1 mm strip of 35 um copper gives the textbook 4.9 mOhm. Time grows with copper cells: about 8 s for 1.1 million cells on a 2-layer pour, 12 s and 1.8 GB for 1.2 million on 4 layers with planes; refused above 1.2 million, with a cellMm that fits. Needs numpy and scipy in the server's Python.`,
+    {
+      net: z
+        .string()
+        .describe(
+          "Net name (NAME also finds the root-sheet net /NAME), or a pad REF.PAD on the net (e.g. D23.1) for an automatically named net; the reply's net is the resolved name",
+        ),
+      pairs: z
+        .array(z.array(z.string()).length(2))
+        .min(1)
+        .describe('Pad pairs as "REF.PAD": [["U1.3", "J1.1"], ...]'),
+      current: z.number().min(0).optional().describe("Current (A) for the drop and loss"),
+      cellMm: z.number().positive().optional().describe("Grid cell size (mm), default 0.1"),
+      copperUm: z
+        .record(z.number().positive())
+        .optional()
+        .describe(
+          'Copper thickness per layer (um) instead of the stack-up, e.g. {"F.Cu": 70} for plated outer copper',
+        ),
+      platingUm: z.number().positive().optional().describe("Via barrel plating (um), default 25"),
+      tempC: z
+        .number()
+        .gt(-273.15)
+        .optional()
+        .describe("Copper temperature (C), default 20; e.g. 70 for a warm power net"),
+    },
+    async (args) => {
+      const result = await callKicadScript("analyze_copper_resistance", args);
+      return formatKicadResult(result);
+    },
+  );
+
+  server.tool(
+    "check_track_widths",
+    "List the track widths used on each net and flag nets routed in more than one width. A power net that changes width has a neck-down, which carries less current and drops more voltage than the class width promises.",
+    {
+      nets: z
+        .union([z.array(z.string()), z.string()])
+        .optional()
+        .describe("Only these nets (NAME also finds /NAME, REF.PAD the pad's net); default all"),
+      onlyMultiple: z.boolean().optional().describe("List only the nets with more than one width"),
+    },
+    async (args) => {
+      const result = await callKicadScript("check_track_widths", args);
+      return formatKicadResult(result);
+    },
+  );
+
+  // ------------------------------------------------------
   // Check Clearance Tool
   // ------------------------------------------------------
   server.tool(

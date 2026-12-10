@@ -67,6 +67,7 @@ def _make_interface(board: Any, project_commands: Any) -> Any:
         "stackup_commands",
         "via_summary_commands",
         "net_copper_commands",
+        "copper_resistance_commands",
     ):
         setattr(iface, name, types.SimpleNamespace(board=board))
     # Per-project session state populated by a real open/create.
