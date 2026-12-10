@@ -43,8 +43,21 @@ def project(tmp_path):
 @pytest.fixture
 def harness(monkeypatch):
     """Fake kicad-cli: writes the report given in `state['report']` and records each call."""
-    state = {"report": {"violations": []}, "calls": [], "refill_supported": True, "deleted": []}
+    state = {
+        "report": {"violations": []},
+        "reports": None,  # a list: one report per DRC run, in order
+        "calls": [],
+        "refill_supported": True,
+        "deleted": [],
+    }
     monkeypatch.setattr("utils.kicad_cli.resolve_kicad_cli", lambda *a, **k: "/usr/bin/kicad-cli")
+    from commands.design_rules import DesignRuleCommands
+
+    monkeypatch.setattr(
+        DesignRuleCommands,
+        "_cli_supports_refill",
+        classmethod(lambda cls, cli: state["refill_supported"]),
+    )
     monkeypatch.setattr(
         routing,
         "_write_board_copy",
@@ -61,8 +74,9 @@ def harness(monkeypatch):
         if "--refill-zones" in cmd and not state["refill_supported"]:
             return SimpleNamespace(returncode=1, stdout=b"", stderr=b"unknown option")
         report = cmd[cmd.index("-o") + 1]
+        data = state["reports"].pop(0) if state["reports"] is not None else state["report"]
         with open(report, "w", encoding="utf-8") as fh:
-            json.dump(state["report"], fh)
+            json.dump(data, fh)
         return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
 
     monkeypatch.setattr(routing.subprocess, "run", _run)
@@ -86,7 +100,8 @@ def test_flagged_vias_are_removed_with_delete_board_item(project, harness):
             _violation("hole_to_hole", "c", "unrelated-pad"),
         ]
     }
-    removed, note = routing._drc_reject_vias(project, [a, b, c])
+    removed, note, runs = routing._drc_reject_vias(project, [a, b, c])
+    assert runs == 1
     assert removed == [
         {"x": 1.0, "y": 1.0, "rule": "clearance"},
         {"x": 3.0, "y": 3.0, "rule": "hole_to_hole"},
@@ -121,10 +136,11 @@ def test_without_refill_zone_violations_are_ignored(project, harness):
     harness["report"] = {
         "violations": [_violation("clearance", "a", zone=True), _violation("clearance", "b")]
     }
-    removed, note = routing._drc_reject_vias(project, [a, b])
+    removed, note, _ = routing._drc_reject_vias(project, [a, b])
     assert [r["x"] for r in removed] == [2.0]  # the stale fill is no evidence against via a
-    assert "--refill-zones" not in harness["calls"][1][0]
-    assert "--all-track-errors" in harness["calls"][1][0]
+    ((cmd, _kw),) = harness["calls"]  # probed up front: no failed first run
+    assert "--refill-zones" not in cmd
+    assert "--all-track-errors" in cmd  # kicad-cli 8 has it
     assert note and "refill" in note
 
 
@@ -134,7 +150,7 @@ def test_timeout_keeps_the_vias_and_says_so(project, harness, monkeypatch):
         raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
 
     monkeypatch.setattr(routing.subprocess, "run", _slow)
-    removed, note = routing._drc_reject_vias(project, [_via("a", 1, 1)])
+    removed, note, _ = routing._drc_reject_vias(project, [_via("a", 1, 1)])
     assert removed == [] and harness["deleted"] == []
     assert "longer than" in note and "run_drc" in note
 
@@ -142,8 +158,8 @@ def test_timeout_keeps_the_vias_and_says_so(project, harness, monkeypatch):
 @pytest.mark.unit
 def test_skipped_without_kicad_cli(project, monkeypatch):
     monkeypatch.setattr("utils.kicad_cli.resolve_kicad_cli", lambda *a, **k: None)
-    removed, note = routing._drc_reject_vias(project, [_via("a", 1, 1)])
-    assert removed == [] and "skipped" in note
+    removed, note, runs = routing._drc_reject_vias(project, [_via("a", 1, 1)])
+    assert removed == [] and "skipped" in note and runs == 0
 
 
 @pytest.mark.unit
@@ -181,9 +197,11 @@ def test_tool_reports_and_drops_the_rejected_vias(monkeypatch):
     def _reject(board, vias):
         seen["n"] = len(vias)
         first = vias[0].pos
-        return [
-            {"x": round(first.x / 1e6, 3), "y": round(first.y / 1e6, 3), "rule": "clearance"}
-        ], None
+        return (
+            [{"x": round(first.x / 1e6, 3), "y": round(first.y / 1e6, 3), "rule": "clearance"}],
+            None,
+            1,
+        )
 
     monkeypatch.setattr(routing, "_drc_reject_vias", _reject)
     out = _cmd(_board(width_mm=20, height_mm=20)).add_gnd_stitching_vias(
@@ -192,4 +210,73 @@ def test_tool_reports_and_drops_the_rejected_vias(monkeypatch):
     assert out["success"], out
     assert seen["n"] == 16
     assert out["summary"]["drc_rejected"] == [{"x": 0.8, "y": 0.8, "rule": "clearance"}]
+    assert out["summary"]["drc_runs"] == 1
     assert len(out["placed"]) == 15 and {"x": 0.8, "y": 0.8, "unit": "mm"} not in out["placed"]
+
+
+LIMIT = routing._DRC_TYPE_LIMIT
+
+
+@pytest.mark.unit
+def test_a_type_at_the_report_limit_runs_drc_again(project, harness):
+    """kicad-cli lists at most 199 violations per type: the vias past it come next run."""
+    vias = [_via(f"v{k}", k, 0) for k in range(250)]
+    first = [_violation("via_diameter", f"v{k}") for k in range(LIMIT)]
+    second = [_violation("via_diameter", f"v{k}") for k in range(LIMIT, 250)]
+    harness["reports"] = [{"violations": first}, {"violations": second}]
+    removed, note, runs = routing._drc_reject_vias(project, vias)
+    assert runs == 2 and len(removed) == 250 and len(harness["deleted"]) == 250
+    assert note is None
+
+
+@pytest.mark.unit
+def test_a_limit_filled_by_old_items_is_reported_not_looped(project, harness):
+    old = [_violation("clearance", f"old{k}") for k in range(LIMIT)]
+    harness["reports"] = [{"violations": old}]
+    removed, note, runs = routing._drc_reject_vias(project, [_via("a", 1, 1)])
+    assert removed == [] and runs == 1
+    assert "most it reports (199) of clearance" in note and "run_drc" in note
+
+
+@pytest.mark.unit
+def test_a_type_under_the_limit_runs_once(project, harness):
+    harness["reports"] = [
+        {"violations": [_violation("clearance", f"v{k}") for k in range(LIMIT - 1)]}
+    ]
+    removed, _, runs = routing._drc_reject_vias(
+        project, [_via(f"v{k}", k, 0) for k in range(LIMIT + 5)]
+    )
+    assert runs == 1 and len(removed) == LIMIT - 1
+
+
+@pytest.mark.unit
+def test_a_failed_drc_run_quotes_kicad_cli(project, harness, monkeypatch):
+    def _fail(cmd, **kwargs):
+        return SimpleNamespace(returncode=3, stdout=b"", stderr=b"Failed to load board\n")
+
+    monkeypatch.setattr(routing.subprocess, "run", _fail)
+    removed, note, runs = routing._drc_reject_vias(project, [_via("a", 1, 1)])
+    assert removed == [] and runs == 1
+    assert "exit 3" in note and "Failed to load board" in note
+    assert "Errno" not in note
+
+
+@pytest.mark.unit
+def test_vias_below_the_board_minimums_are_refused_up_front(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    from test_add_gnd_stitching_vias import _board, _cmd
+
+    board = _board(width_mm=20, height_mm=20)
+    ds = board.GetDesignSettings.return_value
+    ds.m_ViasMinSize, ds.m_MinThroughDrill, ds.m_ViasMinAnnularWidth = 900_000, 500_000, 50_000
+    called = []
+    monkeypatch.setattr(routing, "_drc_reject_vias", lambda *a: called.append(a))
+    out = _cmd(board).add_gnd_stitching_vias({"verifyWithDrc": True})  # 0.6 / 0.3 default
+    assert out["success"] is False and called == []
+    assert "via diameter 0.6 mm is below the board's minimum 0.9 mm" in out["errorDetails"]
+    assert "through-hole drill 0.3 mm is below the board's minimum 0.5 mm" in out["errorDetails"]
+    board.Add.assert_not_called()
+    assert routing.via_below_board_minimums(board, 0.9, 0.5) == []
+    assert routing.via_below_board_minimums(board, 0.9, 0.85) == [
+        "via annular ring 0.025 mm is below the board's minimum 0.05 mm"
+    ]
