@@ -26,6 +26,7 @@ from commands.library_tables import (
     no_global_table_message,
     project_library_uri,
 )
+from utils.kicad_formats import symbol_header
 from utils.sexpr_format import escape_sexpr_string, paren_delta
 from utils.sheet_tree import root_candidates
 
@@ -34,10 +35,10 @@ logger = logging.getLogger("kicad_interface")
 # File-format header written into new .kicad_sym files. KiCad refuses a
 # library that declares a newer format than its own writer (a 20251024
 # header fails to load on KiCad 9), while a 20241209 header loads on both
-# 9 and 10 — with an upgrade notice on 10. So the 9 values are the
-# fallback, and the KiCad 10 header is only written when the project's own
-# root schematic positively declares a KiCad 10 format (#420, #410).
-KICAD9_SYMBOL_LIB_VERSION = "20241209"
+# 9 and 10 — with an upgrade notice on 10. So the KiCad 10 header is only
+# written when the project's own root schematic positively declares a KiCad 10
+# format (#420, #410), and a library outside any project takes the running
+# KiCad's revisions (utils.kicad_formats, #672).
 KICAD10_SYMBOL_LIB_VERSION = "20251024"
 _KICAD10_SCH_VERSION = 20260101  # same threshold as dynamic_symbol_loader
 
@@ -51,10 +52,13 @@ def symbol_lib_header(project_dir: Optional[str] = None) -> Tuple[str, str]:
     is the target — walk up from the library's directory to the nearest
     ``.kicad_pro`` (utils.sheet_tree) and read its root schematic. No project
     found (a global library), or a schematic older than the KiCad 10 format:
-    the KiCad 9 header, which loads everywhere the server supports.
+    the running KiCad's own revisions (utils.kicad_formats), or the KiCad 9
+    header when the install cannot be identified — it loads everywhere the
+    server supports.
     """
     if project_dir is None:
-        return KICAD9_SYMBOL_LIB_VERSION, "9.0"
+        # Nothing declares a format here: write the running KiCad's own (#672).
+        return symbol_header()
     # root_candidates takes a file inside the project; from the directory
     # itself a synthetic file works (it is never a candidate itself).
     directory = Path(project_dir)
@@ -68,7 +72,7 @@ def symbol_lib_header(project_dir: Optional[str] = None) -> Tuple[str, str]:
         if m and int(m.group(1)) >= _KICAD10_SCH_VERSION:
             return KICAD10_SYMBOL_LIB_VERSION, "10.0"
         break  # a root schematic was found; its version decides
-    return KICAD9_SYMBOL_LIB_VERSION, "9.0"
+    return symbol_header()
 
 
 def _invalidate_symbol_caches() -> None:
