@@ -4461,8 +4461,10 @@ ANALYSIS_TOOLS = [
             "rasterised per copper layer, vias and plated holes join the layers as plated "
             "barrels across the stack-up gaps, and the Laplace equation is solved with 1 V "
             "and 0 V on the two pads. Copper at 1.72e-8 ohm m at 20 C (tempC scales it), "
-            "thickness from the board stack-up. Reports mOhm, and with current the drop and loss. A pair whose "
-            "pads are not joined by copper is reported as not connected."
+            "thickness from the board stack-up; every pad of the net is equipotential. Reports mOhm "
+            "and the cell size, and with current the drop and loss. A pair whose pads are not "
+            "joined by copper is reported as not connected; a path that KiCad has but the grid "
+            "loses (tracks under about 1.5 cells) is reported as resolutionLimited."
         ),
         "inputSchema": {
             "type": "object",
@@ -4508,8 +4510,8 @@ ANALYSIS_TOOLS = [
             "type": "object",
             "properties": {
                 "nets": {
-                    "type": "array",
-                    "description": "Only these nets (default all)",
+                    "type": ["array", "string"],
+                    "description": "Only these nets, or one net name (default all)",
                     "items": {"type": "string"},
                 },
                 "onlyMultiple": {

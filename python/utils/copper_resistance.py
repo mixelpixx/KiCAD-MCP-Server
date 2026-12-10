@@ -7,9 +7,12 @@ cells on one layer conduct with the sheet conductance of that layer,
 through-hole pads) join the cell under their centre on each copper layer they
 reach to the same cell on the next copper layer down, with the conductance of
 a plated tube, ``pi * d * t_plate / (rho * gap)``, where *gap* is the
-dielectric between the two layers. The two electrodes (pads) are held at
-1 V and 0 V, the Laplace equation is solved with SciPy's sparse solvers, and
-``R = 1 V / I``.
+dielectric between the two layers. Every pad of the net is an equipotential
+electrode, as a soldered lead makes it: its cells are merged into one node.
+One node per connected piece of copper is grounded, the conductance matrix
+is factorised once (SciPy sparse LU), and each pair (a, b) is one solve with
+1 A in at a and out at b: ``R = V(a) - V(b)``. That is the same as holding the
+two pads at 1 V and 0 V, and further pairs cost a solve, not a factorisation.
 
 Pours, neck-downs, thermal spokes, slots in a plane and the number of vias are
 all in the result, which a sum of ``L / W`` over the tracks misses.
@@ -23,7 +26,9 @@ Limits:
   lost or widened, a pad electrode is the set of cells whose centre lies in
   the pad, and a barrel touches one cell per layer (the spreading resistance
   right at a via is underestimated by about a cell's worth).
-- Electrodes are equipotential, as a soldered lead would make them.
+- Electrodes are equipotential, as a soldered lead would make them. Every
+  pad passed to ``solve_pairs`` is one, not only the two of a pair, so the
+  result of a pair does not depend on which other pairs were asked for.
 
 The module has no pcbnew dependency so it can be tested on synthetic shapes.
 """
@@ -39,10 +44,14 @@ import numpy as np
 RHO_CU = 1.72e-8  # ohm m, copper at 20 C
 PLATING_M = 25e-6  # m, typical via barrel plating (IPC-6012 class 2 average 20-25 um)
 DEFAULT_CELL_MM = 0.1
-# Copper cells (unknowns) the solver accepts. A sparse LU of a 2-D grid with
-# minimum-degree ordering takes about 2 s for 160 000 cells and 10-15 s for
-# 640 000 on a desktop CPU; time and memory grow faster than linearly.
-DEFAULT_MAX_CELLS = 1_500_000
+# Copper cells (unknowns) the solver accepts. The matrix is factorised once per
+# call, in SuperLU's symmetric mode (diagonal pivots, minimum-degree ordering on
+# A + A^T). On a desktop CPU, with three pairs: a 2-layer ground pour of 1.08
+# million cells (KiCad's pic_programmer demo, GND) takes about 8 s and 1.5 GB,
+# a 4-layer net with two planes at 1.19 million (video demo, +5V) 12 s and
+# 1.8 GB, and the same net at 2.0 million 15 s and 2.4 GB for the factor alone.
+# The cap keeps one call to seconds and under 2 GB.
+DEFAULT_MAX_CELLS = 1_200_000
 # Grid cells (all layers, copper or not) allocated for the rasteriser.
 _MAX_GRID_CELLS = 40_000_000
 # Chunk of rows x edges evaluated at once by the rasteriser.
@@ -228,21 +237,21 @@ class CopperModel:
         self.masks = np.stack([rasterise(shapes.get(name, []), self.grid) for name in self.layers])
         self.n = int(self.masks.sum())
         if self.n > max_cells:
+            # cells scale with 1 / cell^2
+            fits = math.ceil(cell * math.sqrt(self.n / max_cells) * 1.05 * 100) / 100
             raise CopperModelError(
                 f"the net has {self.n} copper cells at {cell:g} mm, more than {max_cells}; "
-                "use a larger cell size"
+                f"use a larger cell size (about {fits:g} mm fits)"
             )
         self.index = -np.ones(self.masks.shape, dtype=np.int64)
         self.index[self.masks] = np.arange(self.n)
         self._G: Any = None
-        self._labels: Optional[np.ndarray] = None
         self.barrel_links = 0
 
     # -- assembly ------------------------------------------------------------ #
 
     def _assemble(self) -> None:
         import scipy.sparse as sp
-        from scipy.sparse.csgraph import connected_components
 
         rows: List[np.ndarray] = []
         cols: List[np.ndarray] = []
@@ -284,7 +293,6 @@ class CopperModel:
         off = off + off.T
         degree = np.asarray(off.sum(axis=1)).ravel()
         self._G = (sp.diags(degree) - off).tocsr()
-        _, self._labels = connected_components(off, directed=False)
 
     # -- electrodes ------------------------------------------------------------ #
 
@@ -318,7 +326,7 @@ class CopperModel:
     # -- solve ------------------------------------------------------------------ #
 
     def resistance(self, a: np.ndarray, b: np.ndarray) -> Dict[str, Any]:
-        """Solve with *a* at 1 V and *b* at 0 V.
+        """Solve with *a* at 1 V and *b* at 0 V (two electrodes only).
 
         Returns ``{resistance (ohm, inf when not connected), connected,
         cells (in the conducting copper), layersUsed}``.
@@ -327,52 +335,149 @@ class CopperModel:
             raise CopperModelError("an electrode has no copper cells")
         if np.intersect1d(a, b).size:
             raise CopperModelError("the two electrodes share copper cells")
+        (solved,) = self.solve_pairs({"a": a, "b": b}, [("a", "b")])
+        return solved
+
+    def solve_pairs(
+        self, electrodes: Dict[str, np.ndarray], pairs: Sequence[Tuple[str, str]]
+    ) -> List[Dict[str, Any]]:
+        """Resistance between pairs of electrodes, with one factorisation.
+
+        *electrodes*: ``{name: cell indices}``, every pad of the net (each is
+        made equipotential). *pairs*: ``[(name, name), ...]``.
+
+        Per pair, in order: ``{resistance (ohm, inf when not connected),
+        connected, cells, layersUsed}``, or ``{error}`` when the pair cannot be
+        solved (an unknown or empty electrode, or two electrodes that share
+        copper cells, so are one node at this cell size).
+        """
+        import scipy.sparse as sp
+        from scipy.sparse.csgraph import connected_components
+
         if self._G is None:
             self._assemble()
-        labels = self._labels
-        assert labels is not None
-        shared = np.intersect1d(labels[a], labels[b])
-        if shared.size == 0:
-            return {"resistance": math.inf, "connected": False, "cells": 0, "layersUsed": []}
-        keep = np.isin(labels, shared)
-        fixed = np.zeros(self.n, dtype=bool)
-        fixed[a] = True
-        fixed[b] = True
-        v = np.zeros(self.n)
-        v[a] = 1.0
-        free = keep & ~fixed
-        free_idx = np.nonzero(free)[0]
-        G = self._G
-        if free_idx.size:
-            fixed_idx = np.nonzero(fixed)[0]
-            Gff = G[free_idx][:, free_idx]
-            rhs = -(G[free_idx][:, fixed_idx] @ v[fixed_idx])
-            v[free_idx] = _solve(Gff, rhs)
-        current = float((G[a] @ v).sum())
-        resistance = math.inf if current <= 0 else 1.0 / current
-        used = sorted(
-            {
+        n = self.n
+
+        # Electrodes that share cells (overlapping pads, or two pads in one
+        # cell) are merged into one group: one node.
+        names = [k for k, cells in electrodes.items() if len(cells)]
+        parent = list(range(len(names)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        owner = -np.ones(n, dtype=np.int64)
+        for k, name in enumerate(names):
+            cells = np.asarray(electrodes[name], dtype=np.int64)
+            for other in np.unique(owner[cells][owner[cells] >= 0]):
+                parent[find(int(other))] = find(k)
+            owner[cells] = k
+        roots = sorted({find(k) for k in range(len(names))})
+        group_of = {name: roots.index(find(k)) for k, name in enumerate(names)}
+
+        # Collapse each group to one node: Gr = P^T G P.
+        node = np.arange(n, dtype=np.int64)
+        for name in names:
+            node[np.asarray(electrodes[name], dtype=np.int64)] = n + group_of[name]
+        uniq, cell_node = np.unique(node, return_inverse=True)
+        m = len(uniq)
+        P = sp.csr_matrix((np.ones(n), (np.arange(n), cell_node)), shape=(n, m))
+        Gr = (P.T @ self._G @ P).tocsr()
+        Gr.eliminate_zeros()
+        group_node = np.searchsorted(uniq, n + np.arange(len(roots)))
+        _, labels = connected_components(Gr, directed=False)
+
+        results: List[Dict[str, Any]] = [{} for _ in pairs]
+        work: List[Tuple[int, int, int]] = []  # (pair index, node a, node b)
+        for k, (ka, kb) in enumerate(pairs):
+            missing = [x for x in (ka, kb) if x not in group_of]
+            if missing:
+                results[k] = {"error": f"no copper cells under {', '.join(missing)}"}
+                continue
+            na, nb = group_node[group_of[ka]], group_node[group_of[kb]]
+            if na == nb:
+                results[k] = {
+                    "error": (
+                        "the same pad twice"
+                        if ka == kb
+                        else "the two pads share copper cells at this cell size"
+                    )
+                }
+                continue
+            if labels[na] != labels[nb]:
+                results[k] = {
+                    "resistance": math.inf,
+                    "connected": False,
+                    "cells": 0,
+                    "layersUsed": [],
+                }
+                continue
+            work.append((k, int(na), int(nb)))
+        if not work:
+            return results
+
+        # Ground one electrode node in each piece of copper a pair uses; the
+        # rest of those pieces are the unknowns.
+        comps = sorted({int(labels[na]) for _, na, _ in work})
+        ground = {c: int(next(g for g in group_node if labels[g] == c)) for c in comps}
+        in_use = np.isin(labels, comps)
+        in_use[list(ground.values())] = False
+        idx = np.nonzero(in_use)[0]
+        pos = -np.ones(m, dtype=np.int64)
+        pos[idx] = np.arange(len(idx))
+        rhs = np.zeros((len(idx), len(work)))
+        for col, (_, na, nb) in enumerate(work):
+            if pos[na] >= 0:
+                rhs[pos[na], col] += 1.0
+            if pos[nb] >= 0:
+                rhs[pos[nb], col] -= 1.0
+        if len(idx):
+            volts = _solve(Gr[idx][:, idx], rhs)
+            volts = volts.reshape(len(idx), len(work))
+        else:  # pragma: no cover - a pair always leaves one node free
+            volts = np.zeros((0, len(work)))
+
+        cell_label = labels[cell_node]
+        for col, (k, na, nb) in enumerate(work):
+            va = volts[pos[na], col] if pos[na] >= 0 else 0.0
+            vb = volts[pos[nb], col] if pos[nb] >= 0 else 0.0
+            drop = float(va - vb)
+            keep = cell_label == labels[na]
+            used = [
                 self.layers[li]
                 for li in range(len(self.layers))
                 if keep[self.index[li][self.masks[li]]].any()
-            },
-            key=self.layers.index,
-        )
-        return {
-            "resistance": resistance,
-            "connected": True,
-            "cells": int(keep.sum()),
-            "layersUsed": used,
-        }
+            ]
+            results[k] = {
+                "resistance": drop if drop > 0 else math.inf,
+                "connected": drop > 0,
+                "cells": int(keep.sum()),
+                "layersUsed": used,
+            }
+        return results
 
 
 def _solve(A: Any, rhs: np.ndarray) -> np.ndarray:
-    """Sparse LU with minimum-degree ordering on A + A^T (A is symmetric).
+    """Sparse LU of the symmetric positive definite *A*, then one solve per
+    column of *rhs*.
 
-    About twice as fast as the default COLAMD ordering on grid Laplacians, and
-    far faster than conjugate gradients with a Jacobi preconditioner, whose
-    iteration count grows with the square of the grid size.
+    SuperLU in symmetric mode: minimum-degree ordering on A + A^T and pivots
+    kept on the diagonal (``diag_pivot_thresh=0``), which a grounded
+    conductance matrix allows. The default partial pivoting fills the factor
+    far more: on a 4-layer board with planes it did not finish 220 000 cells in
+    5 minutes, which symmetric mode factorises in about a second. Conjugate
+    gradients with a Jacobi preconditioner took 6 000 iterations and 40 s on
+    the same matrix.
     """
     import scipy.sparse.linalg as spla
 
-    return np.asarray(spla.splu(A.tocsc(), permc_spec="MMD_AT_PLUS_A").solve(rhs))
+    lu = spla.splu(
+        A.tocsc(),
+        permc_spec="MMD_AT_PLUS_A",
+        diag_pivot_thresh=0.0,
+        options={"SymmetricMode": True},
+    )
+    return np.asarray(lu.solve(rhs))

@@ -183,6 +183,19 @@ def _is_pth(pad: Any) -> bool:
         return False
 
 
+def kicad_connects(board: Any, pad_a: Any, pad_b: Any) -> Optional[bool]:
+    """Whether KiCad's own connectivity puts the two pads in one cluster of
+    copper; ``None`` when this KiCad's API cannot say."""
+    try:
+        board.BuildConnectivity()
+        items = board.GetConnectivity().GetConnectedItems(pad_a)
+        target = pad_b.m_Uuid.AsString()
+        return any(item.m_Uuid.AsString() == target for item in items)
+    except Exception as exc:  # KiCad 8/9 bindings differ; this is only a cross-check
+        logger.debug(f"KiCad connectivity check unavailable: {exc}")
+        return None
+
+
 def track_width_report(tracks: Sequence[Tuple[str, float]]) -> Dict[str, Dict[str, Any]]:
     """Per net, the track widths (mm, 4 decimals) and the number of tracks.
 
@@ -206,6 +219,8 @@ class NetCopper:
         from utils.copper_resistance import Barrel, CopperModelError
 
         self.notes: List[str] = []
+        self.narrowest_track_mm: Optional[float] = None
+        self.unfilled_zones: List[str] = []
         layers = copper_layers(board)
         names = [name for _, name in layers]
         self.layer_names = names
@@ -246,9 +261,15 @@ class NetCopper:
             layer_id = int(item.GetLayer())
             if layer_id in index_of:
                 shapes[names[index_of[layer_id]]].extend(item_polygons(item, layer_id))
+                width = _mm(item.GetWidth())
+                if width > 0 and (
+                    self.narrowest_track_mm is None or width < self.narrowest_track_mm
+                ):
+                    self.narrowest_track_mm = width
 
         self.pads: Dict[str, List[Tuple[str, Polygon]]] = {}
         self.pad_centres: Dict[str, Tuple[float, float]] = {}
+        self.pad_items: Dict[str, Any] = {}
         for fp in board.GetFootprints():
             ref = str(fp.GetReference())
             for pad in fp.Pads():
@@ -257,6 +278,7 @@ class NetCopper:
                 key = f"{ref}.{pad.GetNumber()}"
                 pos = pad.GetPosition()
                 self.pad_centres.setdefault(key, (_mm(pos.x), _mm(pos.y)))
+                self.pad_items.setdefault(key, pad)
                 parts = self.pads.setdefault(key, [])
                 for layer_id, name in layers:
                     if not pad.IsOnLayer(layer_id):
@@ -272,12 +294,21 @@ class NetCopper:
                 continue
             if callable(getattr(zone, "GetIsRuleArea", None)) and zone.GetIsRuleArea():
                 continue
+            unfilled = []
             for layer_id, name in layers:
                 if not zone.IsOnLayer(layer_id):
                     continue
                 if not zone.HasFilledPolysForLayer(layer_id):
+                    unfilled.append(name)
                     continue
-                shapes[name].extend(polyset_polygons(zone.GetFilledPolysList(layer_id)))
+                polys = polyset_polygons(zone.GetFilledPolysList(layer_id))
+                if not polys:
+                    unfilled.append(name)
+                shapes[name].extend(polys)
+            if unfilled:
+                label = str(zone.GetZoneName() or "") if hasattr(zone, "GetZoneName") else ""
+                where = "/".join(unfilled)
+                self.unfilled_zones.append(f"{label} on {where}" if label else f"on {where}")
         self.shapes = shapes
         self.barrels = barrels
 
@@ -310,7 +341,7 @@ class CopperResistanceCommands:
             return _failure("Failed to analyze copper resistance", str(exc))
 
     def _analyze(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        from utils.copper_resistance import CopperModel
+        from utils.copper_resistance import CopperModel, CopperModelError
 
         requested = params.get("net")
         if not isinstance(requested, str) or not requested:
@@ -344,45 +375,85 @@ class CopperResistanceCommands:
         copper_um = _copper_override(params.get("copperUm"))
 
         copper = NetCopper(self.board, net, copper_um)
-        model = CopperModel(
-            copper.layer_names,
-            copper.thickness,
-            copper.gaps,
-            copper.shapes,
-            copper.barrels,
-            cell_mm=cell,
-            plating_m=plating,
-        )
+        narrowest = copper.narrowest_track_mm
+        try:
+            model = CopperModel(
+                copper.layer_names,
+                copper.thickness,
+                copper.gaps,
+                copper.shapes,
+                copper.barrels,
+                cell_mm=cell,
+                plating_m=plating,
+            )
+        except CopperModelError as exc:
+            if "fits" in str(exc) and narrowest is not None:
+                raise CopperModelError(
+                    f"{exc}. Its narrowest track is {narrowest:g} mm, which needs cellMm "
+                    f"{math.floor(narrowest / 1.5 * 1000) / 1000:g} or less to be resolved: "
+                    "at a cell size that fits, paths through such tracks can read high or "
+                    "be lost"
+                ) from exc
+            raise
 
         results: List[Dict[str, Any]] = []
         warnings: List[str] = list(copper.notes)
+        if copper.unfilled_zones:
+            warnings.append(
+                f"zones of {net} with no fill are left out ({'; '.join(copper.unfilled_zones)}); "
+                "run refill_zones first if they should carry current"
+            )
+        # A track needs about 1.5 cells across to stay one connected strip of
+        # cells at any angle (a 45-degree track one cell wide breaks up).
+        fine_cell = None
+        if narrowest is not None and narrowest < 1.5 * cell:
+            fine_cell = math.floor(narrowest / 1.5 * 1000) / 1000
+            warnings.append(
+                f"the narrowest track of {net} is {narrowest:g} mm, under 1.5 cells of "
+                f"{cell:g} mm: at this cell size such tracks are widened, narrowed or broken "
+                f"up, so their resistance is off and a path can be lost. cellMm {fine_cell:g} "
+                "or less resolves them"
+            )
+
+        # Every pad of the net is an electrode (equipotential, as soldered).
+        electrodes = {
+            key: model.electrode(parts, copper.pad_centres.get(key))
+            for key, parts in copper.pads.items()
+        }
+        todo: List[Tuple[int, str, str]] = []
         for a_key, b_key in pairs:
-            entry: Dict[str, Any] = {"from": a_key, "to": b_key}
-            missing = [k for k in (a_key, b_key) if k not in copper.pads]
+            entry: Dict[str, Any] = {"from": a_key, "to": b_key, "cellMm": cell}
+            results.append(entry)
+            missing = [k for k in dict.fromkeys((a_key, b_key)) if k not in copper.pads]
+            empty = [k for k in (a_key, b_key) if k in electrodes and len(electrodes[k]) == 0]
             if missing:
                 entry["error"] = f"not a pad of net {net}: {', '.join(missing)}"
-                warnings.append(f"{a_key} -> {b_key}: {entry['error']}")
-                results.append(entry)
-                continue
-            a = model.electrode(copper.pads[a_key], copper.pad_centres.get(a_key))
-            b = model.electrode(copper.pads[b_key], copper.pad_centres.get(b_key))
-            empty = [k for k, cells in ((a_key, a), (b_key, b)) if len(cells) == 0]
-            if empty:
+            elif a_key == b_key:
+                entry["error"] = "the same pad twice"
+            elif empty:
                 entry["error"] = (
                     f"no copper cell under {', '.join(empty)} at {cell:g} mm; "
                     "use a smaller cellMm"
                 )
-                warnings.append(f"{a_key} -> {b_key}: {entry['error']}")
-                results.append(entry)
+            else:
+                todo.append((len(results) - 1, a_key, b_key))
                 continue
-            solved = model.resistance(a, b)
+            warnings.append(f"{a_key} -> {b_key}: {entry['error']}")
+
+        solved_all = model.solve_pairs(electrodes, [(a, b) for _, a, b in todo]) if todo else []
+        for (k, a_key, b_key), solved in zip(todo, solved_all):
+            entry = results[k]
+            if "error" in solved:
+                entry["error"] = (
+                    f"{solved['error']} ({cell:g} mm cells); use a smaller cellMm"
+                    if "share" in solved["error"]
+                    else solved["error"]
+                )
+                warnings.append(f"{a_key} -> {b_key}: {entry['error']}")
+                continue
             entry["cells"] = solved["cells"]
             entry["layersUsed"] = solved["layersUsed"]
-            if not solved["connected"] or math.isinf(solved["resistance"]):
-                entry["connected"] = False
-                entry["resistanceMilliohm"] = None
-                warnings.append(f"{a_key} and {b_key} are not connected in copper on {net}")
-            else:
+            if solved["connected"] and not math.isinf(solved["resistance"]):
                 r = resistance_at(solved["resistance"], temp_c)
                 entry["connected"] = True
                 entry["resistanceMilliohm"] = round(r * 1e3, 4)
@@ -390,7 +461,35 @@ class CopperResistanceCommands:
                     entry["currentA"] = current
                     entry["dropMv"] = round(r * current * 1e3, 3)
                     entry["lossMw"] = round(r * current * current * 1e3, 3)
-            results.append(entry)
+                continue
+            entry["resistanceMilliohm"] = None
+            kicad = kicad_connects(
+                self.board, copper.pad_items.get(a_key), copper.pad_items.get(b_key)
+            )
+            if kicad:
+                # KiCad joins them: the grid lost the path, the board did not.
+                entry["connected"] = True
+                entry["resolutionLimited"] = True
+                hint = f"cellMm {fine_cell:g} or less" if fine_cell else "a smaller cellMm"
+                entry["error"] = (
+                    f"KiCad connects {a_key} and {b_key}, but at {cell:g} mm cells the copper "
+                    f"between them breaks up (features narrower than about 1.5 cells); "
+                    f"no resistance at this cell size, retry with {hint}"
+                )
+                warnings.append(f"{a_key} -> {b_key}: {entry['error']}")
+            else:
+                entry["connected"] = False
+                why = (
+                    " (KiCad's connectivity agrees)"
+                    if kicad is False
+                    else (
+                        "; at this cell size that can also be a path through tracks "
+                        "narrower than 1.5 cells"
+                        if fine_cell
+                        else ""
+                    )
+                )
+                warnings.append(f"{a_key} and {b_key} are not connected in copper on {net}{why}")
 
         result: Dict[str, Any] = {
             "success": True,
@@ -405,10 +504,17 @@ class CopperResistanceCommands:
             ],
             "barrels": len(copper.barrels),
             "pairs": results,
+            "accuracy": (
+                f"Resolved to {cell:g} mm cells: every feature is rounded to whole cells, so "
+                "results move with cellMm (coarser cells usually read high, as narrow tracks "
+                "and neck-downs lose width). Compare results at the same cellMm; rerunning at "
+                "half the cell size shows how far the value has converged"
+            ),
             "basis": (
                 "2-D finite-difference DC solve: copper at 1.72e-8 ohm m at 20 C, scaled "
                 f"to {temp_c:g} C by 1 + 0.00393/K x (T - 20 C); {cell:g} mm cells, barrels "
-                f"{plating * 1e6:g} um plating across the stack-up gaps. The copper "
+                f"{plating * 1e6:g} um plating across the stack-up gaps; every pad of the net is "
+                "equipotential, as a soldered lead makes it. The copper "
                 "temperature is the caller's: the solve adds no self-heating"
             ),
         }
@@ -424,11 +530,18 @@ class CopperResistanceCommands:
         try:
             wanted: Optional[set] = None
             warnings: List[str] = []
-            if params.get("nets"):
+            requested = params.get("nets")
+            if isinstance(requested, str):
+                requested = [requested]
+            elif requested is not None and not isinstance(requested, (list, tuple)):
+                return _failure(
+                    "Invalid parameter", f"nets must be a list of net names, got {requested!r}"
+                )
+            if requested:
                 names = board_net_names(self.board)
                 pad_nets = board_pad_nets(self.board)
                 wanted = set()
-                for n in params["nets"]:
+                for n in requested:
                     resolved = resolve_net_or_pad(names, str(n), pad_nets)
                     if resolved is None:
                         warnings.append(f"no board net matches {n}")

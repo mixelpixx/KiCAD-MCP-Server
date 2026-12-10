@@ -15,15 +15,26 @@ All notable changes to the KiCAD MCP Server project are documented here.
   equation is solved with SciPy. Pours, neck-downs, thermal spokes and via
   count are all in the result, which a sum of L/W over the tracks misses. With
   a current it also gives the drop and the loss; pads that copper does not
-  join are reported as not connected. Copper thickness comes from the board
+  join are reported as not connected. Every pad of the net is equipotential,
+  as a soldered lead makes it, and the matrix is factorised once for all
+  pairs (SuperLU in symmetric mode): about 8 s for 1.1 million cells on a
+  2-layer pour, 12 s and 1.8 GB for 1.2 million on 4 layers with planes, and
+  refused above 1.2 million with a cell size that fits. When the grid loses a
+  path that KiCad's connectivity has (tracks under about 1.5 cells wide), the
+  pair is marked `resolutionLimited`, not "not connected", with a cell size
+  that resolves it. Each pair carries the `cellMm` it was solved at, since
+  coarser cells usually read high. Zones with no fill are named in a warning,
+  and one bad pair (the same pad twice, overlapping pads) is an error for that
+  pair only. Copper thickness comes from the board
   stack-up and can be overridden per layer. A 10 mm x 1 mm strip of 35 um
   copper gives the textbook 4.9 mOhm. The net can be named by one of its pads
   (`D23.1`). `check_track_widths` lists each net's track widths and flags
   nets routed in more than one, with a warning for a name that matches no
-  board net. Both are read-only. The result is at 20 C by default; `tempC`
+  board net, and takes one name as a string too. Both are read-only. The result is at 20 C by default; `tempC`
   scales it with copper's 0.00393/K coefficient (about +20 % at 70 C). The
-  numbers are checked in Python too: a zero, negative or non-finite
-  `platingUm`, `copperUm`, `cellMm`, `current` or `tempC` is refused.
+  numbers are checked in Python too: a non-finite value of any of them is
+  refused, as is a zero or negative `platingUm`, `copperUm` or `cellMm`, a
+  negative `current` (0 A is allowed) and a `tempC` at or below -273.15 C.
   - **New dependency: `scipy`** (with `numpy`), now in `requirements.txt`.
     Without them the tool says so and the rest of the server runs as before.
     KiCad 10's bundled Python on Windows ships `numpy` but not `scipy`, so

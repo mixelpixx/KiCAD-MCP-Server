@@ -196,15 +196,16 @@ def _shape_item(net, layers, box_mm, **extra):
         if layer in layers:
             poly.rects.append(box)
 
-    item = SimpleNamespace(
+    fields = dict(
         GetNetname=lambda: net,
         TransformShapeToPolygon=transform,
         IsOnLayer=lambda layer: layer in layers,
         Type=lambda: "TRACK",
         GetLayer=lambda: layers[0],
-        **extra,
+        GetWidth=lambda: min(box[2] - box[0], box[3] - box[1]),
     )
-    return item
+    fields.update(extra)
+    return SimpleNamespace(**fields)
 
 
 def _via(net, x, y, drill=0.3):
@@ -230,7 +231,7 @@ def _pad(net, number, box_mm, layers=(0,)):
     )
 
 
-def _board(tracks, footprints, nets, path=""):
+def _board(tracks, footprints, nets, path="", zones=()):
     names = {0: "F.Cu", 2: "B.Cu"}
     items = [SimpleNamespace(GetNetname=lambda n=n: n) for n in [""] + nets]
     netinfo = SimpleNamespace(GetNetCount=lambda: len(items), GetNetItem=lambda k: items[k])
@@ -242,7 +243,7 @@ def _board(tracks, footprints, nets, path=""):
         GetNetInfo=lambda: netinfo,
         GetTracks=lambda: tracks,
         GetFootprints=lambda: footprints,
-        Zones=lambda: [],
+        Zones=lambda: list(zones),
         GetDesignSettings=lambda: SimpleNamespace(GetBoardThickness=lambda: _nm(1.6) * 1000),
     )
 
@@ -453,6 +454,149 @@ def test_temperature_scales_the_resistance_by_copper_alpha(fake_pcbnew):
     assert warm["pairs"][0]["resistanceMilliohm"] == pytest.approx(r20 * factor, rel=1e-4)
     assert warm["pairs"][0]["dropMv"] == pytest.approx(r20 * factor, rel=1e-3)
     assert "70 C" in warm["basis"]
+
+
+@pytest.mark.unit
+def test_pairs_share_one_factorisation_and_match_single_solves(monkeypatch):
+    from utils import copper_resistance as cr
+
+    shapes = {"F.Cu": [rect(0, 0, 10, 1), rect(4.5, 0, 5.5, 6)]}
+    model = CopperModel(["F.Cu"], [T35], [], shapes)
+    pads = {
+        "A": model.electrode([("F.Cu", rect(0, 0, 0.5, 1))]),
+        "B": model.electrode([("F.Cu", rect(9.5, 0, 10, 1))]),
+        "C": model.electrode([("F.Cu", rect(4.5, 5.5, 5.5, 6))]),
+    }
+    calls = []
+    real = cr._solve
+    monkeypatch.setattr(cr, "_solve", lambda A, rhs: calls.append(rhs.shape) or real(A, rhs))
+    ab, ac, bc = model.solve_pairs(pads, [("A", "B"), ("A", "C"), ("B", "C")])
+    assert len(calls) == 1 and calls[0][1] == 3  # one factorisation, three solves
+    # a pair's result does not depend on the other pairs asked for
+    (ab_alone,) = model.solve_pairs(pads, [("A", "B")])
+    assert ab["resistance"] == pytest.approx(ab_alone["resistance"], rel=1e-9)
+    # A and B are symmetric about the stub to C
+    assert ac["resistance"] == pytest.approx(bc["resistance"], rel=1e-6)
+    # the stub widens the strip where it joins, so a little under the bare strip
+    assert strip_r(8.1, 1) < ab["resistance"] < strip_r(9.1, 1)
+
+
+@pytest.mark.unit
+def test_one_bad_pair_does_not_fail_the_others():
+    model = CopperModel(["F.Cu"], [T35], [], {"F.Cu": [rect(0, 0, 10, 1)]})
+    pads = {
+        "A": model.electrode([("F.Cu", rect(0, 0, 0.5, 1))]),
+        "A2": model.electrode([("F.Cu", rect(0.3, 0, 0.8, 1))]),  # overlaps A
+        "B": model.electrode([("F.Cu", rect(9.5, 0, 10, 1))]),
+        "E": np.zeros(0, dtype=np.int64),
+    }
+    same, overlap, empty, good = model.solve_pairs(
+        pads, [("A", "A"), ("A2", "A"), ("A", "E"), ("A2", "B")]
+    )
+    assert same["error"] == "the same pad twice"
+    assert "share copper cells" in overlap["error"]
+    assert "no copper cells under E" in empty["error"]
+    assert good["connected"] is True and good["resistance"] > 0
+
+
+@pytest.mark.unit
+def test_too_many_cells_names_a_cell_size_that_fits():
+    with pytest.raises(CopperModelError, match=r"about 0\.\d+ mm fits"):
+        CopperModel(["F.Cu"], [T35], [], {"F.Cu": [rect(0, 0, 10, 1)]}, max_cells=100)
+
+
+def _diagonal_board():
+    """Two pads joined only by a 0.12 mm track that falls between 0.2 mm cell centres."""
+    thin = _shape_item("N", [0], (0.5, 0.36, 9.5, 0.48))
+    pads = [_pad("N", "1", (0, 0, 0.5, 1)), _pad("N", "2", (9.5, 0, 10, 1))]
+    for k, pad in enumerate(pads):
+        pad.m_Uuid = SimpleNamespace(AsString=lambda k=k: f"pad-{k}")
+    board = _board([thin], [_fp("R1", pads)], ["N"])
+    return board, pads
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_a_path_lost_to_the_grid_is_not_reported_as_open(fake_pcbnew):
+    board, pads = _diagonal_board()
+    board.BuildConnectivity = lambda: None
+    board.GetConnectivity = lambda: SimpleNamespace(GetConnectedItems=lambda item: pads)
+    cmd = fake_pcbnew.CopperResistanceCommands(board)
+    result = cmd.analyze_copper_resistance({"net": "N", "pairs": [["R1.1", "R1.2"]], "cellMm": 0.2})
+    assert result["success"], result
+    pair = result["pairs"][0]
+    assert pair["connected"] is True and pair["resolutionLimited"] is True
+    assert pair["resistanceMilliohm"] is None and pair["cellMm"] == 0.2
+    assert "KiCad connects R1.1 and R1.2" in pair["error"] and "0.08" in pair["error"]
+    text = " ".join(result["warnings"])
+    assert "narrowest track of N is 0.12 mm" in text
+    assert "not connected" not in text
+    # at a cell size that resolves the track it solves
+    fine = cmd.analyze_copper_resistance({"net": "N", "pairs": [["R1.1", "R1.2"]], "cellMm": 0.04})
+    assert fine["pairs"][0]["connected"] is True
+    assert fine["pairs"][0]["resistanceMilliohm"] > 0
+    assert "narrowest track" not in " ".join(fine.get("warnings", []))
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_an_open_that_kicad_agrees_with_says_so(fake_pcbnew):
+    board, pads = _diagonal_board()
+    board.BuildConnectivity = lambda: None
+    board.GetConnectivity = lambda: SimpleNamespace(GetConnectedItems=lambda item: [item])
+    result = fake_pcbnew.CopperResistanceCommands(board).analyze_copper_resistance(
+        {"net": "N", "pairs": [["R1.1", "R1.2"]], "cellMm": 0.2}
+    )
+    pair = result["pairs"][0]
+    assert pair["connected"] is False and "resolutionLimited" not in pair
+    assert "KiCad's connectivity agrees" in " ".join(result["warnings"])
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_unfilled_zones_are_named(fake_pcbnew):
+    zone = SimpleNamespace(
+        GetNetname=lambda: "N",
+        GetIsRuleArea=lambda: False,
+        IsOnLayer=lambda layer: layer == 2,
+        HasFilledPolysForLayer=lambda layer: False,
+        GetZoneName=lambda: "GND pour",
+    )
+    track = _shape_item("N", [0], (0, 0, 10, 1))
+    pads = [_pad("N", "1", (0, 0, 0.5, 1)), _pad("N", "2", (9.5, 0, 10, 1))]
+    board = _board([track], [_fp("R1", pads)], ["N"], zones=[zone])
+    result = fake_pcbnew.CopperResistanceCommands(board).analyze_copper_resistance(
+        {"net": "N", "pairs": [["R1.1", "R1.2"]]}
+    )
+    assert result["pairs"][0]["connected"] is True
+    text = " ".join(result["warnings"])
+    assert "GND pour on B.Cu" in text and "refill_zones" in text
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_handler_keeps_good_pairs_next_to_bad_ones(fake_pcbnew):
+    cmd = fake_pcbnew.CopperResistanceCommands(_strip_board())
+    result = cmd.analyze_copper_resistance(
+        {"net": "N", "pairs": [["R1.1", "R1.1"], ["R1.1", "R1.2"]]}
+    )
+    assert result["success"], result
+    same, good = result["pairs"]
+    assert same["error"] == "the same pad twice"
+    assert good["resistanceMilliohm"] > 0 and good["cellMm"] == 0.1
+    assert "coarser cells usually read high" in result["accuracy"]
+
+
+@pytest.mark.unit
+@pytest.mark.stub_pcbnew
+def test_check_track_widths_takes_one_name_as_a_string(fake_pcbnew):
+    t = _shape_item("GND", [0], (0, 0, 1, 1))
+    cmd = fake_pcbnew.CopperResistanceCommands(_board([t], [], ["GND", "G"]))
+    result = cmd.check_track_widths({"nets": "GND"})
+    assert result["success"] and [n["net"] for n in result["nets"]] == ["GND"]
+    assert "warnings" not in result  # not "G", "N", "D" one letter at a time
+    bad = cmd.check_track_widths({"nets": 5})
+    assert bad["success"] is False and "list of net names" in bad["errorDetails"]
 
 
 # --- real pcbnew -------------------------------------------------------------- #
