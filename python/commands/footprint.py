@@ -20,11 +20,10 @@ from commands.library_tables import (
     no_global_table_message,
     project_library_uri,
 )
+from utils.kicad_formats import footprint_header
 from utils.sexpr_format import escape_sexpr_string, match_paren, paren_delta
 
 logger = logging.getLogger("kicad_interface")
-
-KICAD9_FOOTPRINT_VERSION = "20241229"  # .kicad_mod footprint files
 
 
 def _fmt(v: float) -> str:
@@ -112,10 +111,13 @@ class FootprintCreator:
         lines: List[str] = []
 
         # ---- header ----
+        # The revisions of the KiCad this server runs inside, so the file opens
+        # in the install that wrote it (#672).
+        footprint_version, generator_version = footprint_header()
         lines.append(f'(footprint "{name}"')
-        lines.append(f"  (version {KICAD9_FOOTPRINT_VERSION})")
+        lines.append(f"  (version {footprint_version})")
         lines.append(f'  (generator "kicad-mcp")')
-        lines.append(f'  (generator_version "9.0")')
+        lines.append(f'  (generator_version "{generator_version}")')
         lines.append(f'  (layer "F.Cu")')
         if description:
             lines.append(f'  (descr "{_esc(description)}")')
