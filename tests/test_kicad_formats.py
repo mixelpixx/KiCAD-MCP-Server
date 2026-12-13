@@ -84,9 +84,16 @@ def test_symbol_header_follows_running_kicad(monkeypatch) -> None:
     assert symbol_header() == ("20241209", "9.0")
 
 
-def test_unknown_release_keeps_the_previous_constants(monkeypatch) -> None:
-    # KiCad 8 is below what the server supports: never guess a newer revision.
+def test_kicad8_gets_its_own_revisions(monkeypatch) -> None:
+    # 8 is a supported install (KICAD8_* paths): its own constants, not the 9
+    # pair, which its parser refuses as a future format.
     _running(monkeypatch, "8.0.1")
+    assert footprint_header() == ("20240108", "8.0")
+    assert symbol_header() == ("20231120", "8.0")
+
+
+def test_release_with_no_row_keeps_the_previous_constants(monkeypatch) -> None:
+    _running(monkeypatch, "7.0.10")
     assert footprint_header() == ("20241229", "9.0")
     assert symbol_header() == ("20241209", "9.0")
 
@@ -100,7 +107,8 @@ def test_unreadable_build_keeps_the_previous_constants(monkeypatch) -> None:
 def test_header_takes_an_explicit_major() -> None:
     assert header("footprint", 10) == ("20260206", "10.0")
     assert header("symbol", 9) == ("20241209", "9.0")
-    assert header("symbol", 8) == ("20241209", "9.0")
+    assert header("symbol", 8) == ("20231120", "8.0")
+    assert header("footprint", 8) == ("20240108", "8.0")
     assert header("symbol", None) is not None
 
 
