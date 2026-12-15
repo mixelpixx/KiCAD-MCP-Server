@@ -455,12 +455,131 @@ def test_run_drc_reports_unconnected_pads_with_real_kicad_cli(tmp_path: Path) ->
     ]
 
 
+def test_place_component_puts_pads_on_the_side_it_reports_with_renamed_layers() -> None:
+    """With renamed copper layers, a footprint placed on the back has its pads on the back."""
+    import pcbnew
+    from commands.component import ComponentCommands
+    from commands.library import LibraryManager
+
+    library_manager = LibraryManager()
+    if not library_manager.find_footprint("Resistor_SMD:R_0805_2012Metric"):
+        pytest.skip("KiCad's Resistor_SMD footprint library is not installed")
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    commands = ComponentCommands(board=board, library_manager=library_manager)
+
+    def place(ref, layer):
+        return commands.place_component(
+            {
+                "componentId": "Resistor_SMD:R_0805_2012Metric",
+                "reference": ref,
+                "x": 10,
+                "y": 10,
+                "layer": layer,
+            }
+        )
+
+    def pad_copper(ref):
+        fp = board.FindFootprintByReference(ref)
+        return {lid for pad in fp.Pads() for lid in pad.GetLayerSet().CuStack()}
+
+    for ref, layer, side in (
+        ("R1", "F.Cu", pcbnew.F_Cu),
+        ("R2", "top_layer", pcbnew.F_Cu),
+        ("R3", "B.Cu", pcbnew.B_Cu),
+        ("R4", "bottom_layer", pcbnew.B_Cu),
+    ):
+        assert place(ref, layer)["success"] is True, layer
+        assert board.FindFootprintByReference(ref).GetLayer() == side, layer
+        assert pad_copper(ref) == {side}, layer
+
+    assert place("R5", "F.SilkS")["success"] is False
+    assert board.FindFootprintByReference("R5") is None
+
+
 def _placed_footprint(pcbnew, board, ref, x_mm):
     fp = pcbnew.FOOTPRINT(board)
     fp.SetReference(ref)
     board.Add(fp)
     fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(10)))
     return fp
+
+
+def test_move_component_flips_by_side_on_renamed_copper_layers() -> None:
+    """With renamed copper layers, move_component's layer still picks the side."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    fp = _placed_footprint(pcbnew, board, "R1", 10)
+    commands = ComponentCommands(board=board)
+
+    def move(layer):
+        return commands.move_component({"reference": "R1", "x": 10, "y": 10, "layer": layer})
+
+    assert move("F.Cu")["success"] is True
+    assert not fp.IsFlipped()
+    assert move("B.Cu")["success"] is True
+    assert fp.IsFlipped() and fp.GetLayer() == pcbnew.B_Cu
+    assert move("B.Cu")["success"] is True
+    assert fp.IsFlipped()
+    assert move("top_layer")["success"] is True
+    assert not fp.IsFlipped() and fp.GetLayer() == pcbnew.F_Cu
+    assert move("bottom_layer")["success"] is True
+    assert fp.IsFlipped()
+    assert move("F.SilkS")["success"] is False
+    assert fp.IsFlipped()
+
+
+def test_batch_move_components_flips_by_side_on_renamed_copper_layers() -> None:
+    """batch_move_components picks the side by layer ID and rolls a flip back on failure."""
+    import pcbnew
+    from commands.component import ComponentCommands
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    fps = {ref: _placed_footprint(pcbnew, board, ref, x) for ref, x in (("R1", 10), ("R2", 20))}
+    commands = ComponentCommands(board=board)
+
+    def batch(moves):
+        return commands.batch_move_components({"moves": moves, "save": False})
+
+    assert batch({"R1": {"x": 10, "y": 10, "layer": "F.Cu"}})["success"] is True
+    assert not fps["R1"].IsFlipped()
+    for _ in range(2):
+        assert batch({"R1": {"x": 10, "y": 10, "layer": "B.Cu"}})["success"] is True
+        assert fps["R1"].IsFlipped() and fps["R1"].GetLayer() == pcbnew.B_Cu
+    assert batch({"R1": {"x": 10, "y": 10, "layer": "top_layer"}})["success"] is True
+    assert not fps["R1"].IsFlipped()
+    assert batch({"R1": {"x": 10, "y": 10, "layer": "bottom_layer"}})["success"] is True
+    assert fps["R1"].IsFlipped()
+
+    # An invalid layer anywhere in the batch refuses the whole batch untouched.
+    refused = batch(
+        {
+            "R1": {"x": 50, "y": 50, "layer": "top_layer"},
+            "R2": {"x": 60, "y": 60, "layer": "F.SilkS"},
+        }
+    )
+    assert refused["success"] is False and "F.SilkS" in refused["errorDetails"]
+    assert fps["R1"].IsFlipped()
+    assert fps["R1"].GetPosition() == pcbnew.VECTOR2I(pcbnew.FromMM(10), pcbnew.FromMM(10))
+
+    # A failure after the moves (the board has no file to save to) rolls back
+    # the position, the side and the rotation the part had before.
+    fps["R2"].SetOrientationDegrees(30)
+    failed = commands.batch_move_components(
+        {"moves": {"R2": {"x": 70, "y": 70, "rotation": 45, "layer": "bottom_layer"}}}
+    )
+    assert failed["success"] is False
+    assert not fps["R2"].IsFlipped()
+    assert fps["R2"].GetPosition() == pcbnew.VECTOR2I(pcbnew.FromMM(20), pcbnew.FromMM(10))
+    assert fps["R2"].GetOrientation().AsDegrees() == pytest.approx(30)
 
 
 def test_group_components_survives_save_and_reload_with_real_pcbnew(tmp_path: Path) -> None:
@@ -639,3 +758,157 @@ def test_set_design_rules_defaults_survive_save_and_reload(tmp_path: Path) -> No
     assert pcbnew.ToMM(default.GetTrackWidth()) == pytest.approx(0.3)
     assert pcbnew.ToMM(default.GetViaDiameter()) == pytest.approx(0.9)
     assert pcbnew.ToMM(default.GetViaDrill()) == pytest.approx(0.45)
+
+
+TEMPLATE_RULES = {"min_clearance": 0.3, "min_track_width": 0.15}
+
+
+def _template_board(tmp_path: Path) -> Path:
+    """A 4-layer template board whose .kicad_pro has its own rules and a pwr net class.
+
+    The project file starts from the full structure the server writes (with the
+    net_settings version KiCad 9 needs to read the classes) rather than a stub.
+    """
+    import pcbnew
+    from utils.kicad_project import write_kicad_pro
+
+    template_dir = tmp_path / "tpl"
+    template_dir.mkdir()
+    template_pcb = template_dir / "tpl.kicad_pcb"
+    template = pcbnew.BOARD()
+    template.SetCopperLayerCount(4)
+    template.SetLayerName(pcbnew.F_Cu, "top_copper")
+    pcbnew.SaveBoard(str(template_pcb), template)
+    template_pro = template_dir / "tpl.kicad_pro"
+    write_kicad_pro(str(template_pro))
+    project = json.loads(template_pro.read_text(encoding="utf-8"))
+    project.setdefault("board", {}).setdefault("design_settings", {}).setdefault(
+        "rules", {}
+    ).update(TEMPLATE_RULES)
+    classes = project["net_settings"]["classes"]
+    classes[0]["clearance"] = 0.3
+    classes.append({**classes[0], "name": "pwr", "clearance": 0.5, "priority": 0})
+    template_pro.write_text(json.dumps(project, indent=2), encoding="utf-8")
+    return template_pcb
+
+
+def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
+    """create_project's template: layers from the board, rules from the .kicad_pro.
+
+    It failed with "'BOARD' object has no attribute 'SetLayerStack'", and the
+    design rules it copied would have been lost on save: KiCad keeps them in
+    the project file.
+    """
+    import pcbnew
+    from commands.project import ProjectCommands
+
+    template_pcb = _template_board(tmp_path)
+    rules = TEMPLATE_RULES
+
+    result = ProjectCommands().create_project(
+        {"name": "from_tpl", "path": str(tmp_path / "new"), "template": str(template_pcb)}
+    )
+
+    assert result["success"] is True, result
+    board = pcbnew.LoadBoard(result["project"]["boardPath"])
+    assert board.GetCopperLayerCount() == 4
+    assert board.GetLayerName(pcbnew.F_Cu) == "top_copper"
+    project = json.loads(Path(result["project"]["path"]).read_text(encoding="utf-8"))
+    copied_rules = project["board"]["design_settings"]["rules"]
+    assert {key: copied_rules[key] for key in rules} == rules
+    assert [c["name"] for c in project["net_settings"]["classes"]] == ["Default", "pwr"]
+    # The rest of the generated project file is kept.
+    assert project["sheets"] and "meta" in project
+
+
+def test_route_pad_to_pad_adds_a_via_between_sides_with_renamed_layers() -> None:
+    """With renamed copper layers, a front pad and a back pad are still joined through a via."""
+    import pcbnew
+    from commands.library import LibraryManager
+    from commands.routing import RoutingCommands
+
+    found = LibraryManager().find_footprint("Resistor_SMD:R_0805_2012Metric")
+    if not found:
+        pytest.skip("KiCad's Resistor_SMD footprint library is not installed")
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    for ref, x_mm, back in (("R1", 10, False), ("R2", 20, True)):
+        fp = pcbnew.FootprintLoad(*found)
+        fp.SetReference(ref)
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(10)))
+        board.Add(fp)
+        if back:
+            fp.Flip(fp.GetPosition(), False)
+
+    result = RoutingCommands(board=board).route_pad_to_pad(
+        {"fromRef": "R1", "fromPad": "2", "toRef": "R2", "toPad": "1"}
+    )
+
+    assert result["success"] is True, result
+    assert result.get("via_added") is True, result
+    tracks = list(board.GetTracks())
+    vias = [t for t in tracks if t.GetClass() == "PCB_VIA"]
+    segments = [t for t in tracks if t.GetClass() == "PCB_TRACK"]
+    assert len(vias) == 1
+    assert sorted(t.GetLayer() for t in segments) == sorted([pcbnew.F_Cu, pcbnew.B_Cu])
+
+
+def test_placement_clearance_sees_silkscreen_with_real_pcbnew() -> None:
+    """silk_bbox comes from the F.Silkscreen drawings, so overlapping silk is reported."""
+    import pcbnew
+    from commands.component import ComponentCommands
+    from commands.library import LibraryManager
+
+    found = LibraryManager().find_footprint("Resistor_SMD:R_0805_2012Metric")
+    if not found:
+        pytest.skip("KiCad's Resistor_SMD footprint library is not installed")
+
+    board = pcbnew.BOARD()
+    for ref, x_mm in (("R1", 10.0), ("R2", 10.2)):
+        fp = pcbnew.FootprintLoad(*found)
+        fp.SetReference(ref)
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(10)))
+        board.Add(fp)
+    commands = ComponentCommands(board=board)
+
+    geometry = commands.get_component_geometry({"reference": "R1"})["geometry"]
+    assert geometry["silk_bbox"] is not None
+    assert geometry["fab_bbox"] is not None
+
+    result = commands.check_placement_clearance({"refs": ["R1", "R2"]})
+    assert result["success"] is True, result
+    assert result["summary"].get("silk_overlap", 0) >= 1, result["summary"]
+
+
+def test_create_project_template_rules_survive_reloading_in_the_same_process(
+    tmp_path: Path,
+) -> None:
+    """#655: after create_project with a template, a later load in the same process
+    still has the template's rules and net classes.
+
+    pcbnew keeps one project per path for the whole process and LoadBoard reuses
+    it. create_project used to save the board before writing the .kicad_pro, so
+    that project held KiCad's defaults: open_project then read a minimum
+    clearance of 0 although the file said 0.3.
+    """
+    import pcbnew
+    from commands.project import ProjectCommands
+
+    template_pcb = _template_board(tmp_path)
+    commands = ProjectCommands()
+    result = commands.create_project(
+        {"name": "reopened", "path": str(tmp_path / "new"), "template": str(template_pcb)}
+    )
+    assert result["success"] is True, result
+
+    opened = commands.open_project({"filename": result["project"]["path"]})
+    assert opened["success"] is True, opened
+    for board in (commands.board, pcbnew.LoadBoard(result["project"]["boardPath"])):
+        settings = board.GetDesignSettings()
+        assert pcbnew.ToMM(settings.m_MinClearance) == pytest.approx(0.3)
+        assert pcbnew.ToMM(settings.m_TrackMinWidth) == pytest.approx(0.15)
+        net_settings = settings.m_NetSettings
+        if hasattr(net_settings, "GetNetclasses"):  # KiCad 9+
+            assert "pwr" in [str(name) for name in net_settings.GetNetclasses().keys()]

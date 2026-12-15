@@ -40,7 +40,7 @@ PROJECT_TOOLS = [
                 },
                 "template": {
                     "type": "string",
-                    "description": "Optional path to template board file to copy settings from",
+                    "description": "Optional path to a template .kicad_pcb. Its copper layers, layer names and types are copied, and the design rules and net classes from the .kicad_pro next to it. Custom rules in a .kicad_dru are not copied.",
                 },
                 "paper": {
                     "type": "string",
@@ -463,7 +463,11 @@ BOARD_TOOLS = [
     {
         "name": "set_active_layer",
         "title": "Set Active Layer",
-        "description": "Sets the currently active layer for drawing operations.",
+        "description": (
+            "Sets the active layer of the PCB editor in a running KiCad (IPC "
+            "backend). The active layer is editor state, so without a live KiCad "
+            "the call fails."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {

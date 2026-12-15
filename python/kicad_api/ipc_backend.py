@@ -68,6 +68,68 @@ _IPC_LAYER_BY_NUMBER: Dict[int, str] = {
 }
 
 
+class IPCRequestError(ValueError):
+    """A request the IPC backend refuses before changing the board."""
+
+
+class InvalidLayerError(IPCRequestError):
+    """A layer name that does not fit the request (not copper, not a side, unknown)."""
+
+
+def _lookup_board_layer(board: Any, layer_name: str) -> int:
+    """Resolve a layer name to kipy's BoardLayer value, or BL_UNDEFINED.
+
+    ``board.get_layer_by_name`` also resolves the board's own names for its
+    layers (e.g. "top_layer" on KiCad's pic_programmer demo), but only on
+    KiCad 10.0.6+. Older versions fall back to KiCad's canonical names, whose
+    kipy enum names follow them (In3.Cu -> BL_In3_Cu).
+    """
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    name = str(layer_name)
+    try:
+        layer = board.get_layer_by_name(name)
+        if layer != BoardLayer.BL_UNDEFINED:
+            return int(layer)
+    except Exception:
+        pass
+    enum_name = "BL_" + name.replace(".", "_")
+    if enum_name in BoardLayer.keys():
+        return int(BoardLayer.Value(enum_name))
+    return int(BoardLayer.BL_UNDEFINED)
+
+
+def _copper_layer(board: Any, layer_name: str) -> int:
+    """BoardLayer value of an enabled copper layer, or raise InvalidLayerError."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    layer = _lookup_board_layer(board, layer_name)
+    if layer == BoardLayer.BL_UNDEFINED or not BoardLayer.Name(layer).endswith("_Cu"):
+        raise InvalidLayerError(
+            f"'{layer_name}' is not a copper layer (expected F.Cu, B.Cu, In1.Cu..In30.Cu "
+            "or the board's own name for one)"
+        )
+    try:
+        enabled = {int(lid) for lid in board.get_enabled_layers()}
+    except Exception:
+        enabled = set()
+    if enabled and layer not in enabled:
+        raise InvalidLayerError(f"Layer '{layer_name}' is not enabled on this board")
+    return layer
+
+
+def _footprint_side_is_back(board: Any, layer_name: str) -> bool:
+    """True for the back copper, False for the front, else raise InvalidLayerError."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    layer = _lookup_board_layer(board, layer_name)
+    if layer == BoardLayer.BL_B_Cu:
+        return True
+    if layer == BoardLayer.BL_F_Cu:
+        return False
+    raise InvalidLayerError(f"A footprint can only be on F.Cu or B.Cu, not {layer_name}")
+
+
 def _open_board_path_from_kicad(kicad: Any) -> Optional[str]:
     """Rebuild a PCB path from kipy's project directory and bare board filename."""
     # kipy requires an explicit document type. A no-argument call raises TypeError.
@@ -772,6 +834,44 @@ class IPCBoardAPI(BoardAPI):
             logger.error(f"Failed to get enabled layers: {e}")
             return []
 
+    def set_active_layer(self, layer_name: str) -> Dict[str, Any]:
+        """Make a layer the PCB editor's active layer.
+
+        The active layer is editor state, so this only exists on a live board.
+        """
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+
+        board = self._get_board()
+        try:
+            # Also resolves user-defined layer names (KiCad 10.0.6+).
+            layer = board.get_layer_by_name(layer_name)
+        except Exception:
+            # kipy enum names follow KiCad's canonical names (In3.Cu -> BL_In3_Cu).
+            enum_name = "BL_" + layer_name.replace(".", "_")
+            layer = (
+                BoardLayer.Value(enum_name)
+                if enum_name in BoardLayer.keys()
+                else BoardLayer.BL_UNDEFINED
+            )
+        if layer == BoardLayer.BL_UNDEFINED:
+            return {
+                "success": False,
+                "message": "Layer not found",
+                "errorDetails": f"Layer '{layer_name}' does not exist",
+            }
+        if layer not in board.get_enabled_layers():
+            return {
+                "success": False,
+                "message": "Layer not found",
+                "errorDetails": f"Layer '{layer_name}' is not enabled on this board",
+            }
+        board.set_active_layer(layer)
+        return {
+            "success": True,
+            "message": f"Set active layer to: {layer_name}",
+            "layer": {"name": layer_name, "id": int(board.get_active_layer())},
+        }
+
     def list_components(self) -> List[Dict[str, Any]]:
         """List all components (footprints) on the board."""
         try:
@@ -972,9 +1072,14 @@ class IPCBoardAPI(BoardAPI):
             x: X position in mm
             y: Y position in mm
             rotation: Rotation angle in degrees
-            layer: Layer name ("F.Cu" for top, "B.Cu" for bottom)
+            layer: "F.Cu" or "B.Cu", or the board's own name for either
             value: Component value (optional)
+
+        Raises InvalidLayerError, before anything is placed, for any other layer.
         """
+        # The board may have renamed its copper layers, so resolve the side
+        # first and hand the canonical name to the placement helpers.
+        layer = "B.Cu" if _footprint_side_is_back(self._get_board(), layer) else "F.Cu"
         try:
             # First, try to load the footprint from library using pcbnew SWIG
             loaded_fp = self._load_footprint_from_library(footprint)
@@ -1103,8 +1208,9 @@ class IPCBoardAPI(BoardAPI):
             loaded_fp.SetPosition(pcbnew.VECTOR2I(int(x * scale), int(y * scale)))
             loaded_fp.SetOrientationDegrees(rotation)
 
-            # Set reference
-            loaded_fp.SetReference(reference)
+            # Set reference if provided; otherwise keep the library's own
+            if reference:
+                loaded_fp.SetReference(reference)
 
             # Set value if provided
             if value:
@@ -1166,15 +1272,17 @@ class IPCBoardAPI(BoardAPI):
         Creates a basic footprint via IPC with just reference/value fields.
         """
         try:
-            from kipy.board_types import Footprint
+            from kipy.board_types import FootprintInstance
             from kipy.geometry import Angle, Vector2
             from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
 
-            # Create footprint
-            fp = Footprint()
+            # A footprint on a board is a FootprintInstance; kipy's Footprint is the
+            # library definition and has no reference or value field, so this
+            # path always failed with AttributeError.
+            fp = FootprintInstance()
             fp.position = Vector2.from_xy(from_mm(x), from_mm(y))
             fp.orientation = Angle.from_degrees(rotation)
 
@@ -1216,11 +1324,24 @@ class IPCBoardAPI(BoardAPI):
             return False
 
     def move_component(
-        self, reference: str, x: float, y: float, rotation: Optional[float] = None
+        self,
+        reference: str,
+        x: float,
+        y: float,
+        rotation: Optional[float] = None,
+        layer: Optional[str] = None,
     ) -> bool:
-        """Move a component to a new position (updates UI immediately)."""
+        """Move a component to a new position (updates UI immediately).
+
+        ``layer`` (F.Cu or B.Cu, or the board's own name for either) flips the
+        part to that side when it is on the other one, the same as the SWIG
+        handler. Raises IPCRequestError for an invalid layer, before anything
+        moves, or when KiCad could not flip the part; the move is then undone.
+        """
+        to_back = _footprint_side_is_back(self._get_board(), layer) if layer else None
         try:
             from kipy.geometry import Angle, Vector2
+            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -1237,8 +1358,19 @@ class IPCBoardAPI(BoardAPI):
                 logger.error(f"Component not found: {reference}")
                 return False
 
+            needs_flip = to_back is not None and (target_fp.layer == BoardLayer.BL_B_Cu) != to_back
+            if needs_flip and not hasattr(board, "flip_items"):
+                # kipy older than 0.8.0 has no flip command at all.
+                raise IPCRequestError(
+                    f"Flipping {reference} to the other side over IPC needs kicad-python "
+                    "0.8.0 and KiCad 10.0.6 or later. The part was not moved."
+                )
+            old_position = Vector2.from_xy(target_fp.position.x, target_fp.position.y)
+            old_orientation = Angle.from_degrees(target_fp.orientation.degrees)
+            new_position = Vector2.from_xy(from_mm(x), from_mm(y))
+
             # Update position
-            target_fp.position = Vector2.from_xy(from_mm(x), from_mm(y))
+            target_fp.position = new_position
 
             if rotation is not None:
                 _set_orientation_keep_models(target_fp, Angle.from_degrees(rotation))
@@ -1248,6 +1380,35 @@ class IPCBoardAPI(BoardAPI):
             board.update_items([target_fp])
             board.push_commit(commit, f"Moved component {reference}")
 
+            if needs_flip:
+                # As on the SWIG path: set position and rotation, then flip, so
+                # KiCad mirrors the rotation (45 becomes 135). flip_items needs
+                # KiCad 10.0.6+; if KiCad could not flip the part, undo the move.
+                try:
+                    flipped = board.flip_items(target_fp)
+                except Exception as e:
+                    flipped = []
+                    flip_error = str(e)
+                else:
+                    flip_error = "KiCad did not flip the footprint"
+                if not flipped:
+                    target_fp.position = old_position
+                    _set_orientation_keep_models(target_fp, old_orientation)
+                    commit = board.begin_commit()
+                    board.update_items([target_fp])
+                    board.push_commit(commit, f"Undid move of {reference}")
+                    raise IPCRequestError(
+                        f"Could not flip {reference} to the other side over IPC (this needs "
+                        f"KiCad 10.0.6 or later): {flip_error}. The part was not moved."
+                    )
+                # Keep the part where it was asked to go, whatever point KiCad
+                # flipped it around.
+                if (target_fp.position.x, target_fp.position.y) != (new_position.x, new_position.y):
+                    target_fp.position = new_position
+                    commit = board.begin_commit()
+                    board.update_items([target_fp])
+                    board.push_commit(commit, f"Moved component {reference}")
+
             self._notify(
                 "component_moved",
                 {"reference": reference, "position": {"x": x, "y": y}, "rotation": rotation},
@@ -1255,6 +1416,8 @@ class IPCBoardAPI(BoardAPI):
 
             return True
 
+        except IPCRequestError:
+            raise
         except Exception as e:
             logger.error(f"Failed to move component: {e}")
             return False
@@ -1395,12 +1558,13 @@ class IPCBoardAPI(BoardAPI):
         """
         Add a track (trace) to the board.
 
-        The track appears immediately in the KiCAD UI.
+        The track appears immediately in the KiCAD UI. Raises InvalidLayerError,
+        before anything is added, for a layer that is not enabled copper.
         """
+        track_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import Track
             from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -1411,14 +1575,7 @@ class IPCBoardAPI(BoardAPI):
             track.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
             track.width = from_mm(width)
 
-            # Set layer
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-            }
-            track.layer = layer_map.get(layer, BoardLayer.BL_F_Cu)
+            track.layer = track_layer  # type: ignore[assignment]  # a BoardLayer value
 
             # Set net if specified
             if net_name:
@@ -1463,11 +1620,16 @@ class IPCBoardAPI(BoardAPI):
         layer: str = "F.Cu",
         net_name: Optional[str] = None,
     ) -> bool:
-        """Add a copper arc track to the board."""
+        """Add a copper arc track to the board.
+
+        As with add_track, the layer may be KiCad's name or the board's own name
+        for an enabled copper layer. Raises InvalidLayerError, before anything
+        is added, for any other layer.
+        """
+        arc_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import ArcTrack
             from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -1478,13 +1640,7 @@ class IPCBoardAPI(BoardAPI):
             arc.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
             arc.width = from_mm(width)
 
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-            }
-            arc.layer = layer_map.get(layer, BoardLayer.BL_F_Cu)
+            arc.layer = arc_layer  # type: ignore[assignment]  # a BoardLayer value
 
             if net_name:
                 nets = board.get_nets()
@@ -1518,12 +1674,16 @@ class IPCBoardAPI(BoardAPI):
 
     def modify_track(
         self,
-        uuid: str,
+        uuid: Optional[str] = None,
         width: Optional[float] = None,
         layer: Optional[str] = None,
         net_name: Optional[str] = None,
+        position: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Modify an existing track's width/layer/net in place (live UI update).
+
+        The track is found by ``uuid``, else by ``position`` ({x, y, unit}):
+        the track or via nearest to it within 1 mm, as on the SWIG path.
 
         A via UUID works too, as on the SWIG path where board.Tracks()
         includes vias: width sets the via diameter and net reassigns it.
@@ -1541,19 +1701,32 @@ class IPCBoardAPI(BoardAPI):
 
             board = self._get_board()
 
+            candidates = [*board.get_tracks(), *board.get_vias()]
             track = None
-            for candidate in [*board.get_tracks(), *board.get_vias()]:
-                # track.id is a KIID message; str() gives protobuf text
-                # format ('value: "..."\n'), so compare the value field.
-                if candidate.id.value == uuid:
-                    track = candidate
-                    break
-
-            if track is None:
+            if uuid:
+                for candidate in candidates:
+                    # track.id is a KIID message; str() gives protobuf text
+                    # format ('value: "..."\n'), so compare the value field.
+                    if candidate.id.value == uuid:
+                        track = candidate
+                        break
+                if track is None:
+                    return {
+                        "success": False,
+                        "message": "Track not found",
+                        "errorDetails": f"No live track or via with uuid '{uuid}'",
+                    }
+            elif position:
+                track, error = self._nearest_track_or_via(candidates, position)
+                if error:
+                    return error
+                # Report the picked track's uuid, as for a uuid lookup.
+                uuid = track.id.value
+            else:
                 return {
                     "success": False,
-                    "message": "Track not found",
-                    "errorDetails": f"No live track or via with uuid '{uuid}'",
+                    "message": "Missing trace identifier",
+                    "errorDetails": "Provide 'traceUuid' or 'position' to identify the trace",
                 }
 
             is_via = isinstance(track, Via)
@@ -1633,8 +1806,60 @@ class IPCBoardAPI(BoardAPI):
                 "errorDetails": str(e),
             }
 
-    # Same pick radius as the SWIG delete_trace: nearest track within 1 mm.
+    # Same pick radius as the SWIG delete_trace and modify_trace: nearest
+    # track within 1 mm.
     _DELETE_PICK_RADIUS_MM = 1.0
+
+    def _nearest_track_or_via(
+        self, items: List[Any], position: Dict[str, Any]
+    ) -> Tuple[Any, Optional[Dict[str, Any]]]:
+        """The track, arc or via nearest to ``position`` ({x, y, unit}).
+
+        Returns ``(item, None)``, or ``(None, error reply)`` when the unit is
+        unknown or nothing lies within the pick radius.
+        """
+        from kipy.board_types import Via
+        from kipy.util.units import to_mm
+
+        unit = position.get("unit") or "mm"
+        scale = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(unit)
+        if scale is None:
+            return None, {
+                "success": False,
+                "message": "Invalid unit",
+                "errorDetails": f"unit must be mm, mil or inch, got '{unit}'",
+            }
+        px = float(position["x"]) * scale
+        py = float(position["y"]) * scale
+
+        def distance(item: Any) -> float:
+            if isinstance(item, Via):
+                sx = ex = to_mm(item.position.x)
+                sy = ey = to_mm(item.position.y)
+            else:
+                # Arc tracks are measured on their chord, as SWIG does.
+                sx, sy = to_mm(item.start.x), to_mm(item.start.y)
+                ex, ey = to_mm(item.end.x), to_mm(item.end.y)
+            vx, vy = ex - sx, ey - sy
+            length_sq = vx * vx + vy * vy
+            t = 0.0
+            if length_sq > 0:
+                t = max(0.0, min(1.0, ((px - sx) * vx + (py - sy) * vy) / length_sq))
+            return math.hypot(px - (sx + t * vx), py - (sy + t * vy))
+
+        nearest = None
+        best = float("inf")
+        for item in items:
+            d = distance(item)
+            if d < best:
+                best, nearest = d, item
+        if nearest is None or best >= self._DELETE_PICK_RADIUS_MM:
+            return None, {
+                "success": False,
+                "message": "No track found",
+                "errorDetails": "No track found near specified position",
+            }
+        return nearest, None
 
     def delete_tracks(
         self,
@@ -1660,7 +1885,6 @@ class IPCBoardAPI(BoardAPI):
         """
         try:
             from kipy.board_types import Via
-            from kipy.util.units import to_mm
 
             board = self._get_board()
             tracks = list(board.get_tracks())
@@ -1699,44 +1923,9 @@ class IPCBoardAPI(BoardAPI):
                         "errorDetails": f"No live track or via with uuid '{uuid}'",
                     }
             elif position:
-                unit = position.get("unit") or "mm"
-                scale = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(unit)
-                if scale is None:
-                    return {
-                        "success": False,
-                        "message": "Invalid unit",
-                        "errorDetails": f"unit must be mm, mil or inch, got '{unit}'",
-                    }
-                px = float(position["x"]) * scale
-                py = float(position["y"]) * scale
-
-                def distance(item: Any) -> float:
-                    if isinstance(item, Via):
-                        sx = ex = to_mm(item.position.x)
-                        sy = ey = to_mm(item.position.y)
-                    else:
-                        # Arc tracks are measured on their chord, as SWIG does.
-                        sx, sy = to_mm(item.start.x), to_mm(item.start.y)
-                        ex, ey = to_mm(item.end.x), to_mm(item.end.y)
-                    vx, vy = ex - sx, ey - sy
-                    length_sq = vx * vx + vy * vy
-                    t = 0.0
-                    if length_sq > 0:
-                        t = max(0.0, min(1.0, ((px - sx) * vx + (py - sy) * vy) / length_sq))
-                    return math.hypot(px - (sx + t * vx), py - (sy + t * vy))
-
-                nearest = None
-                best = float("inf")
-                for item in [*tracks, *vias]:
-                    d = distance(item)
-                    if d < best:
-                        best, nearest = d, item
-                if nearest is None or best >= self._DELETE_PICK_RADIUS_MM:
-                    return {
-                        "success": False,
-                        "message": "No track found",
-                        "errorDetails": "No track found near specified position",
-                    }
+                nearest, error = self._nearest_track_or_via([*tracks, *vias], position)
+                if error:
+                    return error
                 targets.append(nearest)
             else:
                 return {
@@ -2024,11 +2213,15 @@ class IPCBoardAPI(BoardAPI):
             fill_mode: "solid" or "hatched"
             name: Optional zone name
             pad_connection: "thermal", "solid" or "none"; None keeps KiCad's default
+
+        Raises InvalidLayerError, before anything is added, for a layer that is
+        not enabled copper.
         """
+        zone_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import Zone, ZoneFillMode, ZoneType
             from kipy.geometry import PolyLine, PolyLineNode, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneConnectionStyle
+            from kipy.proto.board.board_types_pb2 import ZoneConnectionStyle
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -2041,16 +2234,7 @@ class IPCBoardAPI(BoardAPI):
             zone = Zone()
             zone.type = ZoneType.ZT_COPPER
 
-            # Set layer
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-                "In3.Cu": BoardLayer.BL_In3_Cu,
-                "In4.Cu": BoardLayer.BL_In4_Cu,
-            }
-            zone.layers = [layer_map.get(layer, BoardLayer.BL_F_Cu)]
+            zone.layers = [zone_layer]  # type: ignore[list-item]  # a BoardLayer value
 
             # Set net if specified
             if net_name:

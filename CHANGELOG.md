@@ -137,6 +137,131 @@ All notable changes to the KiCAD MCP Server project are documented here.
   said the rotation was added to the current one, while both backends set the
   angle outright: a part at 90° with `angle: 45` ends at 45°, not 135°.
 
+- **`add_board_text` and `place_component` accept the flat `x`/`y` their
+  JSON-RPC schemas declare.** Both handlers only read a nested `position`, so a
+  call with `x` and `y` was refused. `place_component` also reads the
+  `footprint` parameter, and over IPC `componentId` is now the footprint to
+  load, as the tool schema says, instead of being used as the reference. The
+  IPC `add_board_text` refuses an unknown unit instead of reading it as mm.
+
+- **A `boundingBox` in mil is read as mil.** `query_zones` read any unit other
+  than mm as inch, and the IPC `query_traces` read mil as mm, so the box was
+  1000 or 39.37 times too large.
+
+- **`set_active_layer` works over IPC and explains itself on SWIG.** The SWIG
+  board has no active layer, so the call always failed with an attribute
+  error. It is now sent to the PCB editor over IPC, and without the editor it
+  says that the board has to be open in KiCad with the IPC API enabled.
+
+- **The IPC `add_mounting_hole` reads `position: {x, y, unit}`.** It ignored
+  the position's unit and its nested form.
+
+- **Routing between pads finds the pads.** Pad-based route points called
+  `FindPadByName`, which KiCad's footprints don't have, so they always failed.
+  A missing component or pad is now named in the error.
+
+- **kipy loads on Linux systems with their own Python packages installed.**
+  The server put `/usr/lib/python3/dist-packages` ahead of its own packages,
+  so on Ubuntu with `python3-zstandard` installed, kipy picked up the system's
+  copy and failed with "No module named 'zstandard.backend_c'", and the IPC
+  backend couldn't load. The system's shared package folders now come last;
+  pcbnew is still found there.
+
+- **`create_project` with a `template` works, and copies the design
+  rules.** It called `BOARD.SetLayerStack`, which pcbnew doesn't have, so
+  every call with a template failed. MCP clients also couldn't send `template`,
+  because the tool schema didn't declare it. The copper layers, layer names and
+  layer types are now copied from the template board. The design rules and net
+  classes are copied from the `.kicad_pro` next to it, where KiCad keeps them;
+  DRC exclusions and a `.kicad_dru` are not copied.
+
+- **Symbol search reads folder libraries.** `search_symbols`,
+  `list_library_symbols` and `get_symbol_info` found nothing in a library that
+  is a folder of `.kicad_sym` files (KiCad 10's unpacked `.kicad_symdir`
+  format), because the folder was opened as a file. Each file in the folder is
+  now read, and editing one is picked up on the next call.
+
+- **The IPC `modify_trace` can pick a trace by `position`.** With KiCad running,
+  only `traceUuid` was accepted, although the JSON-RPC schema also declares
+  `position`. It now takes the nearest track or via within 1 mm, the same as
+  the SWIG handler and `delete_trace`.
+
+- **The IPC `route_arc_trace` reads each point's unit and draws on the
+  requested layer.** With KiCad running, every point was read as mm, so a
+  point in mil landed 39.37 times too far out. A missing point became (0, 0)
+  and the call still reported success. Any layer other than F.Cu, B.Cu, In1.Cu
+  and In2.Cu was drawn on F.Cu. Points now use their own unit, a missing point
+  or an unknown unit is refused, and In3.Cu to In30.Cu are drawn where asked; a
+  non-copper or unknown layer is refused.
+
+- **`place_component` and `move_component` work on boards with renamed copper
+  layers.** Both decided the side by comparing names with "F.Cu" and "B.Cu",
+  but a board can rename them (KiCad's `pic_programmer` demo uses `top_layer`
+  and `bottom_layer`). Placing on `bottom_layer` marked the footprint as back
+  but left its pads and silkscreen on the front. Moving a part to `F.Cu` on such
+  a board flipped it to the back, and moving it to `B.Cu` twice flipped it
+  twice. The side is now resolved by layer ID, so either name works. A layer
+  other than the front or back copper is refused, and a refused move leaves
+  the part where it was.
+
+- **The JLCPCB catalog import reads a table whose name contains `]`.** When
+  choosing which table of a downloaded catalog to import, the name went into
+  the query inside `[...]` without escaping. A table with `]` in its name failed
+  to count and was skipped, and a crafted name could change which table was
+  chosen, though it could not write to the catalog or run a second statement.
+  Table names are now quoted and escaped.
+
+- **`batch_move_components` works on boards with renamed copper layers.** It
+  had the bug `move_component` had before: it decided the side by comparing
+  layer names with "F.Cu" and "B.Cu". On KiCad's `pic_programmer` demo, which
+  names them `top_layer` and `bottom_layer`, a batch move of a front part to
+  `F.Cu` flipped it to the back, and moving a part to `B.Cu` twice flipped it
+  twice. Any other layer, including the board's own names, was silently
+  ignored. The side is now resolved by layer ID, so either name works. A layer
+  other than the front or back copper refuses the whole batch, `dryRun`
+  included, before anything moves. When a batch fails after a part was flipped,
+  the rollback now restores its rotation too; before, it came back mirrored (30
+  degrees became 150).
+
+- **The IPC `route_trace` reads each point's unit and draws on the requested
+  layer.** With KiCad running, every point was read as mm, and a missing point
+  or coordinate became 0 while the trace was still drawn. Any layer other than
+  F.Cu, B.Cu, In1.Cu and In2.Cu was drawn on F.Cu. Points now use their own
+  unit, and a missing point or an unknown unit is refused. Any copper layer the
+  board has is drawn where asked, by KiCad's name or the board's own (KiCad
+  10.0.6+). A non-copper layer or one the board doesn't have is refused.
+
+- **The IPC `route_arc_trace` checks the layer against the board, like
+  `route_trace`.** With KiCad running, it only accepted KiCad's own copper
+  layer names, so it refused the board's own name for a layer (for example
+  `top_layer`), and it drew on an inner layer the board doesn't have. The
+  board's own names now work (KiCad 10.0.6+), and a layer the board doesn't
+  have is refused before anything is drawn.
+
+- **The IPC `move_component` flips the part when `layer` names the other
+  side.** It ignored `layer` and still reported success. It now flips with
+  KiCad's flip command, as the SWIG handler does. That command needs KiCad
+  10.0.6 or later; on older versions the move is refused and the part stays
+  where it was. A layer other than the front or back copper is refused before
+  anything moves.
+
+- **The IPC `place_component` puts a part on the back when given the board's
+  own name for the back copper.** It compared the layer with "B.Cu", so
+  `bottom_layer` on KiCad's `pic_programmer` demo placed the part on the front.
+  A layer other than the front or back copper is now refused. The placeholder
+  footprint used when the library footprint can't be loaded also failed every
+  time; it now builds the kind of footprint a board holds.
+
+- **After `create_project` with a `template`, the template's design rules stay
+  in effect for the rest of the session.** Once the project was opened again,
+  `get_design_rules` returned KiCad's defaults (minimum clearance 0, minimum
+  via 0.5 mm) and the template's net classes were missing, although the
+  `.kicad_pro` on disk was correct. pcbnew keeps one project per path for the
+  whole process. `create_project` saved the board before writing the project
+  file, so that in-memory project was built from defaults. The project file is
+  now written first and the board is created from it. The files
+  `create_project` writes are unchanged (#655).
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools

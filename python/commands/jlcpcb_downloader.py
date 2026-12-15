@@ -146,6 +146,11 @@ def _relation_names(src: sqlite3.Connection) -> List[str]:
     ]
 
 
+def _quote_identifier(name: str) -> str:
+    """Quote a table or view name for SQLite, doubling any ``"`` inside it."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _ensure_components_view(src: sqlite3.Connection) -> None:
     """Create a denormalized ``v_components`` view for the yaqwsx full catalog.
 
@@ -197,7 +202,7 @@ def _pick_source_relation(src: sqlite3.Connection) -> str:
     best, best_count = None, -1
     for name in names:
         try:
-            count = src.execute(f"SELECT COUNT(*) FROM [{name}]").fetchone()[0]
+            count = src.execute(f"SELECT COUNT(*) FROM {_quote_identifier(name)}").fetchone()[0]
         except sqlite3.Error:
             continue
         if count > best_count:
@@ -268,7 +273,7 @@ def convert_source_sqlite(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
 
-            for row in src.execute(f"SELECT * FROM [{relation}]"):
+            for row in src.execute(f"SELECT * FROM {_quote_identifier(relation)}"):
                 rd = dict(row)
 
                 lcsc = rd.get("lcsc") or rd.get("LCSC_Part") or rd.get("lcsc_id")

@@ -893,6 +893,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_board_outline": "_ipc_add_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
+        "set_active_layer": "_ipc_set_active_layer",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -1542,7 +1543,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "place_component_array",
         "replace_board_outline",
         "route_differential_pair",
-        "set_active_layer",
         "set_board_origin",
         "set_design_rules",
         "set_net_color",
@@ -5936,28 +5936,55 @@ print("ok")
     def _ipc_route_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_trace - adds track with real-time UI update"""
         try:
-            # Extract parameters matching the existing route_trace interface
-            start = params.get("start", {})
-            end = params.get("end", {})
+            from commands.routing import LENGTH_UNITS_MM, length_unit_error
+            from kicad_api.ipc_backend import InvalidLayerError
+
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
             net = params.get("net")
 
-            # Handle both dict format and direct x/y
-            start_x = start.get("x", 0) if isinstance(start, dict) else params.get("startX", 0)
-            start_y = start.get("y", 0) if isinstance(start, dict) else params.get("startY", 0)
-            end_x = end.get("x", 0) if isinstance(end, dict) else params.get("endX", 0)
-            end_y = end.get("y", 0) if isinstance(end, dict) else params.get("endY", 0)
+            # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
+            # older flat form (startX, startY, endX, endY) uses the top-level unit.
+            # A missing coordinate used to become 0 and the trace was still drawn.
+            points_mm = {}
+            for name in ("start", "end"):
+                point = params.get(name)
+                if not isinstance(point, dict):
+                    point = {
+                        "x": params.get(f"{name}X"),
+                        "y": params.get(f"{name}Y"),
+                        "unit": params.get("unit", "mm"),
+                    }
+                if point.get("x") is None or point.get("y") is None:
+                    return {
+                        "success": False,
+                        "message": "Missing parameters",
+                        "errorDetails": "start and end points (x, y) are required",
+                    }
+                unit = point.get("unit") or "mm"
+                unit_error = length_unit_error(unit)
+                if unit_error:
+                    unit_error["errorDetails"] += f" (in {name})"
+                    return unit_error
+                points_mm[name] = (
+                    point["x"] * LENGTH_UNITS_MM[unit],
+                    point["y"] * LENGTH_UNITS_MM[unit],
+                )
+            start_x, start_y = points_mm["start"]
+            end_x, end_y = points_mm["end"]
 
-            success = self.ipc_board_api.add_track(
-                start_x=start_x,
-                start_y=start_y,
-                end_x=end_x,
-                end_y=end_y,
-                width=width,
-                layer=layer,
-                net_name=net,
-            )
+            try:
+                success = self.ipc_board_api.add_track(
+                    start_x=start_x,
+                    start_y=start_y,
+                    end_x=end_x,
+                    end_y=end_y,
+                    width=width,
+                    layer=layer,
+                    net_name=net,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -5979,37 +6006,60 @@ print("ok")
     def _ipc_route_arc_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_arc_trace - adds copper arc with real-time UI update"""
         try:
-            start = params.get("start", {})
-            mid = params.get("mid", {})
-            end = params.get("end", {})
+            from kicad_api.ipc_backend import InvalidLayerError
+
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
             net = params.get("net")
 
-            start_x = start.get("x", 0)
-            start_y = start.get("y", 0)
-            mid_x = mid.get("x", 0)
-            mid_y = mid.get("y", 0)
-            end_x = end.get("x", 0)
-            end_y = end.get("y", 0)
+            # Each point is {x, y, unit}, as on the SWIG path (_get_point).
+            mm_per_unit = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}
+            points_mm = {}
+            for name in ("start", "mid", "end"):
+                point = params.get(name)
+                if not isinstance(point, dict) or "x" not in point or "y" not in point:
+                    return {
+                        "success": False,
+                        "message": "Missing parameters",
+                        "errorDetails": "start, mid and end points (x, y) are required",
+                    }
+                unit = point.get("unit", "mm")
+                if unit not in mm_per_unit:
+                    return {
+                        "success": False,
+                        "message": "Invalid unit",
+                        "errorDetails": f"Unknown unit {unit!r} in {name}; use mm, mil or inch",
+                    }
+                points_mm[name] = (
+                    point["x"] * mm_per_unit[unit],
+                    point["y"] * mm_per_unit[unit],
+                )
+            start_x, start_y = points_mm["start"]
+            mid_x, mid_y = points_mm["mid"]
+            end_x, end_y = points_mm["end"]
 
+            # The backend checks the layer against the board, as for route_trace:
+            # the board's own layer names work and missing inner layers do not.
             if not hasattr(self.ipc_board_api, "add_arc_track"):
                 return {
                     "success": False,
                     "message": "IPC backend does not support arc track on this installation",
                 }
 
-            success = self.ipc_board_api.add_arc_track(
-                start_x=start_x,
-                start_y=start_y,
-                mid_x=mid_x,
-                mid_y=mid_y,
-                end_x=end_x,
-                end_y=end_y,
-                width=width,
-                layer=layer,
-                net_name=net,
-            )
+            try:
+                success = self.ipc_board_api.add_arc_track(
+                    start_x=start_x,
+                    start_y=start_y,
+                    mid_x=mid_x,
+                    mid_y=mid_y,
+                    end_x=end_x,
+                    end_y=end_y,
+                    width=width,
+                    layer=layer,
+                    net_name=net,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6212,6 +6262,7 @@ print("ok")
         an unknown net is an error, and padConnection is applied.
         """
         from commands.routing import LENGTH_UNITS_MM
+        from kicad_api.ipc_backend import InvalidLayerError
 
         try:
             layer = params.get("layer", "F.Cu")
@@ -6264,17 +6315,20 @@ print("ok")
                     "errorDetails": f"Net '{net}' does not exist on the board",
                 }
 
-            success = self.ipc_board_api.add_zone(
-                points=formatted_points,
-                layer=layer,
-                net_name=net,
-                clearance=clearance,
-                min_thickness=min_width,
-                priority=priority,
-                fill_mode=fill_type,
-                name=name,
-                pad_connection=pad_connection,
-            )
+            try:
+                success = self.ipc_board_api.add_zone(
+                    points=formatted_points,
+                    layer=layer,
+                    net_name=net,
+                    clearance=clearance,
+                    min_thickness=min_width,
+                    priority=priority,
+                    fill_mode=fill_type,
+                    name=name,
+                    pad_connection=pad_connection,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6330,9 +6384,23 @@ print("ok")
         """IPC handler for add_text/add_board_text - adds text with real-time UI update"""
         try:
             text = params.get("text", "")
-            position = params.get("position", {})
-            x = position.get("x", 0) if isinstance(position, dict) else params.get("x", 0)
-            y = position.get("y", 0) if isinstance(position, dict) else params.get("y", 0)
+            position = requested_position(params)
+            if not text or not position:
+                # Without this the text went to (0, 0)
+                return {
+                    "success": False,
+                    "message": "Missing parameters",
+                    "errorDetails": "text and position (or x and y in mm) are required",
+                }
+            # ipc_board_api.add_text expects mm
+            to_mm = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
+            if to_mm is None:
+                return {
+                    "success": False,
+                    "message": f"unit must be mm, mil or inch, got {position['unit']!r}",
+                }
+            x = position["x"] * to_mm
+            y = position["y"] * to_mm
             layer = params.get("layer", "F.SilkS")
             size = params.get("size", 1.0)
             rotation = params.get("rotation", 0)
@@ -6429,12 +6497,17 @@ print("ok")
     def _ipc_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for place_component - places component with real-time UI update"""
         try:
-            reference = params.get("reference", params.get("componentId", ""))
-            footprint = params.get("footprint", "")
-            position = params.get("position", {})
-            x = position.get("x", 0) if isinstance(position, dict) else params.get("x", 0)
-            y = position.get("y", 0) if isinstance(position, dict) else params.get("y", 0)
-            unit = position.get("unit", "mm") if isinstance(position, dict) else "mm"
+            # componentId is the footprint to load (zod schema); the JSON-RPC
+            # schema calls it footprint. Neither is a reference designator.
+            reference = params.get("reference") or ""
+            footprint = params.get("footprint") or params.get("componentId") or ""
+            position = requested_position(params)
+            if not footprint or position is None:
+                return {
+                    "success": False,
+                    "message": "componentId (or footprint) and position (or x/y) are required",
+                }
+            x, y, unit = position["x"], position["y"], position["unit"]
             rotation = params.get("rotation", 0)
             layer = params.get("layer", "F.Cu")
             value = params.get("value", "")
@@ -6447,15 +6520,20 @@ print("ok")
                 x = x * 0.0254
                 y = y * 0.0254
 
-            success = self.ipc_board_api.place_component(
-                reference=reference,
-                footprint=footprint,
-                x=x,
-                y=y,
-                rotation=rotation,
-                layer=layer,
-                value=value,
-            )
+            from kicad_api.ipc_backend import InvalidLayerError
+
+            try:
+                success = self.ipc_board_api.place_component(
+                    reference=reference,
+                    footprint=footprint,
+                    x=x,
+                    y=y,
+                    rotation=rotation,
+                    layer=layer,
+                    value=value,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6499,9 +6577,21 @@ print("ok")
                 x = x * 0.0254
                 y = y * 0.0254
 
-            success = self.ipc_board_api.move_component(
-                reference=reference, x=x, y=y, rotation=rotation
-            )
+            from kicad_api.ipc_backend import InvalidLayerError, IPCRequestError
+
+            # The layer used to be ignored: no flip, and the reply still said success.
+            try:
+                success = self.ipc_board_api.move_component(
+                    reference=reference, x=x, y=y, rotation=rotation, layer=params.get("layer")
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
+            except IPCRequestError as e:
+                return {
+                    "success": False,
+                    "message": "Failed to move component",
+                    "errorDetails": str(e),
+                }
 
             return {
                 "success": success,
@@ -6652,17 +6742,19 @@ print("ok")
         """
         try:
             trace_uuid = params.get("traceUuid") or params.get("uuid")
-            if not trace_uuid:
+            position = params.get("position")
+            if not trace_uuid and not position:
                 return {
                     "success": False,
                     "message": "Missing trace identifier",
-                    "errorDetails": "Provide 'traceUuid' to identify the trace",
+                    "errorDetails": "Provide 'traceUuid' or 'position' to identify the trace",
                 }
             return self.ipc_board_api.modify_track(
                 uuid=trace_uuid,
                 width=params.get("width"),
                 layer=params.get("layer"),
                 net_name=params.get("net"),
+                position=position,
             )
         except Exception as e:
             logger.error(f"IPC modify_trace error: {e}")
@@ -6705,7 +6797,7 @@ print("ok")
             def point_in_bbox(point: Dict[str, Any]) -> bool:
                 if not bbox:
                     return True
-                unit_scale = 25.4 if bbox.get("unit", "mm") == "inch" else 1.0
+                unit_scale = {"inch": 25.4, "mil": 0.0254}.get(bbox.get("unit", "mm"), 1.0)
                 x1 = bbox.get("x1", 0) * unit_scale
                 y1 = bbox.get("y1", 0) * unit_scale
                 x2 = bbox.get("x2", 0) * unit_scale
@@ -6886,11 +6978,21 @@ print("ok")
             from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
-            board = self.ipc_board_api._get_board()
-
-            x = params.get("x", 0)
-            y = params.get("y", 0)
+            # Both schemas send position {x, y, unit}; flat x/y still works.
+            position = requested_position(params)
+            if position is None:
+                return {"success": False, "message": "position (x, y) is required"}
+            mm_per_unit = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
+            if mm_per_unit is None:
+                return {
+                    "success": False,
+                    "message": f"Unknown unit {position['unit']!r}; use mm, mil or inch",
+                }
+            x = position["x"] * mm_per_unit
+            y = position["y"] * mm_per_unit
             diameter = params.get("diameter", 3.2)  # M3 hole default
+
+            board = self.ipc_board_api._get_board()
 
             commit = board.begin_commit()
 
@@ -6922,6 +7024,25 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_set_active_layer(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for set_active_layer - changes the PCB editor's active layer"""
+        layer = params.get("layer")
+        if not layer:
+            return {
+                "success": False,
+                "message": "No layer specified",
+                "errorDetails": "layer parameter is required",
+            }
+        try:
+            return self.ipc_board_api.set_active_layer(layer)
+        except Exception as e:
+            logger.error(f"IPC set_active_layer error: {e}")
+            return {
+                "success": False,
+                "message": "Failed to set active layer",
+                "errorDetails": str(e),
+            }
 
     def _ipc_rotate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for rotate_component - rotates component with real-time UI update"""

@@ -7,6 +7,7 @@ back to ``definition.id`` when present, or an empty string.
 """
 
 import sys
+import types
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -16,12 +17,20 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
 
-# Stub kipy.util.units.to_mm so the module-level import inside list_components
-# succeeds without a real kipy installation.
-_kipy = sys.modules.setdefault("kipy", MagicMock(name="kipy"))
-_kipy_util = sys.modules.setdefault("kipy.util", MagicMock(name="kipy.util"))
-_kipy_units = sys.modules.setdefault("kipy.util.units", MagicMock(name="kipy.util.units"))
-_kipy_units.to_mm = lambda v: v / 1_000_000
+@pytest.fixture(autouse=True)
+def _stub_kipy_units(monkeypatch):
+    """Give list_components a ``kipy.util.units.to_mm`` without real kipy.
+
+    The stubs go in through monkeypatch so they are removed after each test.
+    They used to be set at import time and never removed: a non-package
+    ``kipy`` left in ``sys.modules`` broke every later test that imports a
+    real kipy submodule ("'kipy' is not a package").
+    """
+    units = types.ModuleType("kipy.util.units")
+    units.to_mm = lambda v: v / 1_000_000  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kipy", types.ModuleType("kipy"))
+    monkeypatch.setitem(sys.modules, "kipy.util", types.ModuleType("kipy.util"))
+    monkeypatch.setitem(sys.modules, "kipy.util.units", units)
 
 
 def _make_fp(*, library_link=None, fp_id=None):

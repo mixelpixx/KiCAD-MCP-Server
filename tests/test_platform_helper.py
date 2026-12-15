@@ -231,3 +231,77 @@ class TestKiCADPathDetection:
 if __name__ == "__main__":
     # Run tests with pytest
     pytest.main([__file__, "-v"])
+
+
+class TestAddKicadToPythonPath:
+    """Shared system site folders go last; KiCad's own folders go first."""
+
+    SYSTEM = Path("/usr/lib/python3/dist-packages")
+    KICAD = Path("/usr/lib/kicad/lib/python3/dist-packages")
+
+    def test_system_site_is_appended_and_kicad_site_prepended(self, monkeypatch):
+        monkeypatch.setattr(sys, "path", ["/venv/site-packages"])
+        monkeypatch.setattr(
+            PlatformHelper,
+            "get_kicad_python_paths",
+            staticmethod(lambda: [self.KICAD, self.SYSTEM]),
+        )
+
+        assert PlatformHelper.add_kicad_to_python_path() is True
+        # The venv must stay ahead of the system packages, which are built for
+        # the system interpreter (Ubuntu's zstandard broke kipy in CI).
+        assert sys.path == [str(self.KICAD), "/venv/site-packages", str(self.SYSTEM)]
+
+    def test_a_path_already_present_is_left_where_it_is(self, monkeypatch):
+        monkeypatch.setattr(sys, "path", [str(self.SYSTEM), "/venv/site-packages"])
+        monkeypatch.setattr(
+            PlatformHelper, "get_kicad_python_paths", staticmethod(lambda: [self.SYSTEM])
+        )
+
+        assert PlatformHelper.add_kicad_to_python_path() is False
+        assert sys.path == [str(self.SYSTEM), "/venv/site-packages"]
+
+    @pytest.mark.parametrize(
+        "path, shared",
+        [
+            ("/usr/lib/python3/dist-packages", True),
+            ("/usr/lib/python3.12/dist-packages", True),
+            ("/usr/local/lib/python3.12/dist-packages", True),
+            ("/usr/lib/kicad/lib/python3/dist-packages", False),
+            ("/usr/lib/python3.12/dist-packages/kicad", False),
+            ("/usr/share/kicad/scripting/plugins", False),
+        ],
+    )
+    def test_is_shared_system_site(self, path, shared):
+        assert PlatformHelper.is_shared_system_site(Path(path)) is shared
+
+
+def test_kipy_still_imports_after_the_kicad_paths_are_added():
+    """In a fresh interpreter, the way the server starts: add KiCad's paths, then
+    import kipy. With /usr/lib/python3/dist-packages first, kipy picked up the
+    system's zstandard (built for the system Python) and failed to import."""
+    import subprocess
+
+    python_dir = str(Path(__file__).parent.parent / "python")
+    probe = subprocess.run(
+        [sys.executable, "-c", "import kipy.board_types"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    if probe.returncode != 0:
+        pytest.skip("kipy is not importable in this environment")
+
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from utils.platform_helper import PlatformHelper;"
+        "PlatformHelper.add_kicad_to_python_path();"
+        "import kipy.board_types"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, python_dir],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert result.returncode == 0, result.stderr

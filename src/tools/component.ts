@@ -40,7 +40,12 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       value: z.string().optional().describe("Optional component value (e.g., '10k')"),
       footprint: z.string().optional().describe("Optional specific footprint name"),
       rotation: z.number().optional().describe("Optional rotation in degrees"),
-      layer: z.string().optional().describe("Optional layer (e.g., 'F.Cu', 'B.SilkS')"),
+      layer: z
+        .string()
+        .optional()
+        .describe(
+          "Optional side: F.Cu (default) or B.Cu. The board's own names for these layers also work.",
+        ),
       boardPath: z
         .string()
         .optional()
@@ -93,7 +98,9 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       layer: z
         .string()
         .optional()
-        .describe("Optional target layer (e.g., 'F.Cu', 'B.Cu') - flips component if needed"),
+        .describe(
+          "Optional target side: F.Cu or B.Cu (the board's own names for these layers also work). Flips the component if needed.",
+        ),
     },
     async ({ reference, position, rotation, layer }) => {
       logger.debug(
@@ -137,7 +144,12 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
               .optional(),
             rotation: z.number().optional(),
             rot: z.number().optional(),
-            layer: z.string().optional(),
+            layer: z
+              .string()
+              .optional()
+              .describe(
+                "Target side: F.Cu or B.Cu (the board's own names for these layers also work). Flips the component if needed.",
+              ),
           }),
         )
         .describe("Map of reference designator to placement spec"),

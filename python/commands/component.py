@@ -167,9 +167,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
-            # Get parameters
-            component_id = params.get("componentId")
-            position = params.get("position")
+            # Get parameters. The JSON-RPC schema names the footprint to load
+            # "footprint" and gives flat x/y; the zod schema sends componentId
+            # and position.
+            component_id = params.get("componentId") or params.get("footprint")
+            position = requested_position(params)
             reference = params.get("reference")
             value = params.get("value")
             footprint = params.get("footprint")
@@ -180,7 +182,18 @@ class ComponentCommands(PlacementOptimizerCommands):
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "componentId and position are required",
+                    "errorDetails": "componentId (or footprint) and position (or x/y) are required",
+                }
+
+            # The board may have renamed its copper layers (e.g. "bottom_layer"),
+            # so resolve the side by layer ID: GetLayerID() accepts both the
+            # canonical and the board's own name.
+            layer_id = self.board.GetLayerID(layer)
+            if layer_id not in (pcbnew.F_Cu, pcbnew.B_Cu):
+                return {
+                    "success": False,
+                    "message": "Invalid layer",
+                    "errorDetails": f"A footprint can only be on F.Cu or B.Cu, not {layer}",
                 }
 
             # Find footprint using library manager
@@ -267,17 +280,12 @@ class ComponentCommands(PlacementOptimizerCommands):
             angle = pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T)
             module.SetOrientation(angle)
 
-            # Set layer for F.Cu (or non-B.Cu) before adding to board
-            if layer != "B.Cu":
-                layer_id = self.board.GetLayerID(layer)
-                if layer_id >= 0:
-                    module.SetLayer(layer_id)
-
             # Add to board first — Flip() requires board context in KiCAD 9
             self.board.Add(module)
 
-            # Flip to B.Cu after add (board context needed, otherwise hangs 30s)
-            if layer == "B.Cu":
+            # Flip to B.Cu after add (board context needed, otherwise hangs 30s).
+            # SetLayer() alone would leave the pads and graphics on the front.
+            if layer_id == pcbnew.B_Cu:
                 if not module.IsFlipped():
                     module.Flip(module.GetPosition(), False)
 
@@ -300,6 +308,20 @@ class ComponentCommands(PlacementOptimizerCommands):
                 "message": "Failed to place component",
                 "errorDetails": str(e),
             }
+
+    def _footprint_side(self, layer: str) -> Optional[bool]:
+        """Return True for the back, False for the front, None if a footprint can't go there.
+
+        The board may have renamed its copper layers (e.g. "top_layer"), so the
+        side is resolved by layer ID rather than by comparing names:
+        GetLayerID() accepts both the canonical and the board's own name.
+        """
+        layer_id = self.board.GetLayerID(layer)
+        if layer_id == pcbnew.B_Cu:
+            return True
+        if layer_id == pcbnew.F_Cu:
+            return False
+        return None
 
     def move_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Move an existing component to a new position"""
@@ -332,6 +354,16 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"Could not find component: {reference}",
                 }
 
+            to_back = None
+            if layer:
+                to_back = self._footprint_side(layer)
+                if to_back is None:
+                    return {
+                        "success": False,
+                        "message": "Invalid layer",
+                        "errorDetails": f"A footprint can only be on F.Cu or B.Cu, not {layer}",
+                    }
+
             # Set new position
             scale = (
                 1000000
@@ -347,13 +379,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                 angle = pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T)
                 module.SetOrientation(angle)
 
-            # Flip to target layer if specified
-            if layer:
-                current_layer = self.board.GetLayerName(module.GetLayer())
-                if layer == "B.Cu" and current_layer != "B.Cu":
-                    module.Flip(module.GetPosition(), False)
-                elif layer == "F.Cu" and current_layer != "F.Cu":
-                    module.Flip(module.GetPosition(), False)
+            # Flip to the target side if it isn't already there
+            if to_back is not None and module.IsFlipped() != to_back:
+                module.Flip(module.GetPosition(), False)
 
             return {
                 "success": True,
@@ -424,7 +452,19 @@ class ComponentCommands(PlacementOptimizerCommands):
                 y_nm = int(float(pos_spec["y"]) * scale)
                 rotation = spec.get("rotation", spec.get("rot"))
                 layer = spec.get("layer")
-                prepared.append((ref, module, x_nm, y_nm, rotation, layer, unit))
+                to_back = None
+                if layer:
+                    to_back = self._footprint_side(layer)
+                    if to_back is None:
+                        return {
+                            "success": False,
+                            "message": "Invalid layer",
+                            "errorDetails": (
+                                f"moves['{ref}']: a footprint can only be on F.Cu or B.Cu, "
+                                f"not {layer}"
+                            ),
+                        }
+                prepared.append((ref, module, x_nm, y_nm, rotation, to_back, unit))
 
             if missing:
                 return {
@@ -443,25 +483,24 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             old_states = []
             try:
-                for _ref, module, _x, _y, _rot, _layer, _unit in prepared:
+                for _ref, module, _x, _y, _rot, _to_back, _unit in prepared:
                     old_states.append(
                         (
                             module,
                             module.GetPosition(),
                             module.GetOrientation(),
-                            module.GetLayer(),
+                            module.IsFlipped(),
                         )
                     )
 
                 moved = []
-                for ref, module, x_nm, y_nm, rotation, layer, unit in prepared:
+                for ref, module, x_nm, y_nm, rotation, to_back, unit in prepared:
                     module.SetPosition(pcbnew.VECTOR2I(x_nm, y_nm))
                     if rotation is not None:
                         module.SetOrientation(pcbnew.EDA_ANGLE(float(rotation), pcbnew.DEGREES_T))
-                    if layer:
-                        current_layer = self.board.GetLayerName(module.GetLayer())
-                        if layer in ("F.Cu", "B.Cu") and current_layer != layer:
-                            module.Flip(module.GetPosition(), False)
+                    # Flip to the target side if it isn't already there
+                    if to_back is not None and module.IsFlipped() != to_back:
+                        module.Flip(module.GetPosition(), False)
                     moved.append(
                         {
                             "reference": ref,
@@ -488,12 +527,12 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "saved": save,
                 }
             except Exception:
-                for module, pos, orientation, layer_id in old_states:
+                for module, pos, orientation, was_flipped in old_states:
                     try:
+                        if module.IsFlipped() != was_flipped:
+                            module.Flip(module.GetPosition(), False)
                         module.SetPosition(pos)
                         module.SetOrientation(orientation)
-                        if module.GetLayer() != layer_id:
-                            module.Flip(module.GetPosition(), False)
                     except Exception:
                         logger.warning("Failed to roll back footprint state", exc_info=True)
                 raise
@@ -2550,8 +2589,8 @@ class ComponentCommands(PlacementOptimizerCommands):
                 continue
 
         drawings = self._footprint_drawings(fp)
-        fab_bbox = self._items_bbox_on_layers(drawings, {"F.Fab", "B.Fab"})
-        silk_bbox = self._items_bbox_on_layers(drawings, {"F.SilkS", "B.SilkS"})
+        fab_bbox = self._items_bbox_on_layers(drawings, ("F_Fab", "B_Fab"))
+        silk_bbox = self._items_bbox_on_layers(drawings, ("F_SilkS", "B_SilkS"))
         text_bbox = self._text_bbox(fp)
         keepout_bbox = self._keepout_bbox(fp, drawings)
 
@@ -2582,15 +2621,18 @@ class ComponentCommands(PlacementOptimizerCommands):
         return []
 
     def _items_bbox_on_layers(
-        self, items: List[Any], layer_names: set[str]
+        self, items: List[Any], layer_constants: Tuple[str, ...]
     ) -> Optional[Dict[str, Any]]:
+        # Match by layer ID. KiCad names F_SilkS "F.Silkscreen", not
+        # "F.SilkS", and a board may rename its layers, so names don't work.
+        layer_ids = {getattr(pcbnew, name) for name in layer_constants if hasattr(pcbnew, name)}
         boxes = []
         for item in items:
             try:
-                layer_name = self.board.GetLayerName(item.GetLayer())
+                layer_id = item.GetLayer()
             except Exception:
                 continue
-            if layer_name in layer_names and hasattr(item, "GetBoundingBox"):
+            if layer_id in layer_ids and hasattr(item, "GetBoundingBox"):
                 boxes.append(self._bbox_payload(item.GetBoundingBox()))
         return self._merge_bboxes(boxes)
 
