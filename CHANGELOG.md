@@ -231,6 +231,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   board has is drawn where asked, by KiCad's name or the board's own (KiCad
   10.0.6+). A non-copper layer or one the board doesn't have is refused.
 
+- **The IPC `route_arc_trace` checks the layer against the board, like
+  `route_trace`.** With KiCad running, it only accepted KiCad's own copper
+  layer names, so it refused the board's own name for a layer (for example
+  `top_layer`), and it drew on an inner layer the board doesn't have. The
+  board's own names now work (KiCad 10.0.6+), and a layer the board doesn't
+  have is refused before anything is drawn.
+
 - **The IPC `move_component` flips the part when `layer` names the other
   side.** It ignored `layer` and still reported success. It now flips with
   KiCad's flip command, as the SWIG handler does. That command needs KiCad
@@ -244,6 +251,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
   A layer other than the front or back copper is now refused. The placeholder
   footprint used when the library footprint can't be loaded also failed every
   time; it now builds the kind of footprint a board holds.
+
+- **After `create_project` with a `template`, the template's design rules stay
+  in effect for the rest of the session.** Once the project was opened again,
+  `get_design_rules` returned KiCad's defaults (minimum clearance 0, minimum
+  via 0.5 mm) and the template's net classes were missing, although the
+  `.kicad_pro` on disk was correct. pcbnew keeps one project per path for the
+  whole process. `create_project` saved the board before writing the project
+  file, so that in-memory project was built from defaults. The project file is
+  now written first and the board is created from it. The files
+  `create_project` writes are unchanged (#655).
 
 ## [2.10.0] - 2026-12-02
 
