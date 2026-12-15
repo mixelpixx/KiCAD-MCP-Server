@@ -2089,6 +2089,45 @@ ROUTING_TOOLS = [
 
 LIBRARY_TOOLS = [
     {
+        "name": "create_footprint_from_image",
+        "title": "Create Silkscreen Footprint from Image",
+        "description": "Trace a PNG or JPEG logo into a reusable .kicad_mod silkscreen footprint. Crops blank margins, preserves holes and leaves the board untouched.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "imagePath": {"type": "string", "description": "Path to a PNG or JPEG file."},
+                "libraryPath": {"type": "string", "description": "Output .pretty directory."},
+                "name": {"type": "string", "description": "Footprint name without extension."},
+                "width": {
+                    "type": "number",
+                    "description": "Visible artwork width in mm. Height scales proportionally.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 2000,
+                },
+                "threshold": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255,
+                    "default": 128,
+                    "description": "Pixels darker than this grayscale level become ink.",
+                },
+                "invert": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Use light pixels as ink. Transparent pixels stay blank.",
+                },
+                "layer": {
+                    "type": "string",
+                    "enum": ["F.SilkS", "B.SilkS"],
+                    "default": "F.SilkS",
+                    "description": "B.SilkS is mirrored for reading from the back.",
+                },
+                "overwrite": {"type": "boolean", "default": False},
+            },
+            "required": ["imagePath", "libraryPath", "name", "width"],
+        },
+    },
+    {
         "name": "list_libraries",
         "title": "List Footprint Libraries",
         "description": "Lists all available footprint libraries accessible to KiCAD.",

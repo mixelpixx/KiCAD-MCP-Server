@@ -4,6 +4,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### New Tools
+
+- **`create_footprint_from_image`** converts a PNG or JPEG logo into a reusable
+  silkscreen footprint with a specified width in millimetres. It preserves
+  holes and excludes the logo from the BOM and position files (#230).
+
 ### Bug Fixes
 
 - **`export_bom` leaves out footprints marked "Exclude from bill of
