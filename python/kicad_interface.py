@@ -881,6 +881,9 @@ class KiCADInterface(SchematicHandlersMixin):
         "delete_trace": "_ipc_delete_trace",
         "query_traces": "_ipc_query_traces",
         "get_nets_list": "_ipc_get_nets_list",
+        # Read-only board analysis
+        "summarize_vias": "_ipc_summarize_vias",
+        "summarize_net_copper": "_ipc_summarize_net_copper",
         # Zone commands
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
@@ -939,6 +942,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
+        "summarize_vias",
+        "summarize_net_copper",
     }
 
     def _warn_footprint_update_loss(
@@ -1608,8 +1613,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "list_graphics",
         "query_zones",
         "run_drc",
-        "summarize_net_copper",
-        "summarize_vias",
     }
 
     # Parameters naming the board file a command works on, in lookup order.
@@ -6860,6 +6863,44 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_board_for_read(self) -> Any:
+        """The live kipy board, or None when KiCad has no board open."""
+        api = self.ipc_board_api
+        getter = getattr(api, "_get_board", None) if api is not None else None
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception as e:
+            logger.info(f"IPC read found no open board: {e}")
+            return None
+
+    @staticmethod
+    def _ipc_no_open_board() -> Dict[str, Any]:
+        return {
+            "success": False,
+            "message": "No board open in the live KiCad",
+            "_no_open_document": True,
+        }
+
+    def _ipc_summarize_vias(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for summarize_vias: via census of the board open in KiCad."""
+        from commands.via_summary import summarize_vias_ipc
+
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_no_open_board()
+        return summarize_vias_ipc(board, params)
+
+    def _ipc_summarize_net_copper(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for summarize_net_copper: one net's copper on the board open in KiCad."""
+        from commands.net_copper import summarize_net_copper_ipc
+
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_no_open_board()
+        return summarize_net_copper_ipc(board, params)
 
     def _ipc_get_nets_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_nets_list - gets nets with real-time data.
