@@ -894,6 +894,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
         "set_active_layer": "_ipc_set_active_layer",
+        "set_board_origin": "_ipc_set_board_origin",
+        "get_board_origin": "_ipc_get_board_origin",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -939,6 +941,10 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
+        # Not reads, but answered from the file the same way when KiCad does not
+        # hold the board: the file path edits the .kicad_pcb directly.
+        "set_board_origin",
+        "get_board_origin",
     }
 
     def _warn_footprint_update_loss(
@@ -1543,7 +1549,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "place_component_array",
         "replace_board_outline",
         "route_differential_pair",
-        "set_board_origin",
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
@@ -1596,7 +1601,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "find_component",
         "get_board_2d_view",
         "get_board_extents",
-        "get_board_origin",
         "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
@@ -6860,6 +6864,51 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_origin_board(self, params: Dict[str, Any]) -> Any:
+        """The live kipy board for an origin command, or None to use the file.
+
+        None when KiCad has no board open, or when ``boardPath`` names a board
+        other than the one open in KiCad: that board is edited as a file.
+        """
+        board_path = params.get("boardPath")
+        if board_path and not self._ipc_board_path_matches(board_path):
+            return None
+        api = self.ipc_board_api
+        getter = getattr(api, "_get_board", None) if api is not None else None
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception as e:
+            logger.info(f"IPC origin command found no open board: {e}")
+            return None
+
+    def _ipc_set_board_origin(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for set_board_origin: the board open in KiCad."""
+        from commands.board.origin import set_board_origin_ipc
+
+        board = self._ipc_origin_board(params)
+        if board is None:
+            return {
+                "success": False,
+                "message": "Board not open in KiCad",
+                "_no_open_document": True,
+            }
+        return set_board_origin_ipc(board, params)
+
+    def _ipc_get_board_origin(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for get_board_origin: the board open in KiCad."""
+        from commands.board.origin import get_board_origin_ipc
+
+        board = self._ipc_origin_board(params)
+        if board is None:
+            return {
+                "success": False,
+                "message": "Board not open in KiCad",
+                "_no_open_document": True,
+            }
+        return get_board_origin_ipc(board, params)
 
     def _ipc_get_nets_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_nets_list - gets nets with real-time data.
