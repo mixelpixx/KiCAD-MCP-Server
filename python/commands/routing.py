@@ -778,14 +778,13 @@ class RoutingCommands:
             # the actual placed layer after Flip().
             fp_start = footprints[from_ref]
             fp_end = footprints[to_ref]
-            start_layer = self.board.GetLayerName(fp_start.GetLayer())
-            end_layer = self.board.GetLayerName(fp_end.GetLayer())
-            copper_layers = {"F.Cu", "B.Cu"}
-            needs_via = (
-                start_layer in copper_layers
-                and end_layer in copper_layers
-                and start_layer != end_layer
-            )
+            # Compare layer IDs: the board may have renamed its copper layers
+            # (e.g. "top_layer"), so their names need not be "F.Cu" / "B.Cu".
+            start_id = fp_start.GetLayer()
+            end_id = fp_end.GetLayer()
+            start_layer = self.board.GetLayerName(start_id)
+            end_layer = self.board.GetLayerName(end_id)
+            needs_via = {start_id, end_id} == {pcbnew.F_Cu, pcbnew.B_Cu}
 
             if needs_via:
                 # Place via directly below the start pad (same X).
