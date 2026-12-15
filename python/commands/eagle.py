@@ -501,8 +501,23 @@ class _EagleSymGeom:
         <connect> map; falls back to a 1-based sequential number when the
         symbol has no pad mapping (e.g. power/supply symbols).
         """
+        nums = self.pin_numbers(pin_name, index)
+        return nums[0]
+
+    def pin_numbers(self, pin_name: str, index: int) -> List[str]:
+        """
+        All KiCad pin numbers for a pin.  Eagle maps one symbol pin to several
+        pads with a space-separated list (e.g. pad="1 1_B" on a QFN with split
+        pads).  KiCad's own Eagle importer, and the board kicad-cli imports,
+        use each pad as its own number, so emit one stacked pin per pad.
+        Without this the schematic pin "1_1_B" matches no board pad.
+        """
         pad = self.pin_pads.get(pin_name)
-        return pad if pad else str(index + 1)
+        if pad:
+            nums = pad.split()
+            if nums:
+                return nums
+        return [str(index + 1)]
 
     def with_pads(self, kicad_id: str, pin_pads: Dict[str, str]) -> "_EagleSymGeom":
         """
@@ -549,6 +564,8 @@ class _EaglePart:
         "is_power",
         "is_frame",
         "sym_geom",
+        "package",
+        "attrs",
     )
 
     def __init__(self, el: ET.Element) -> None:
@@ -560,9 +577,26 @@ class _EaglePart:
         self.is_power = self.lib_name.lower() in _POWER_LIBS
         self.is_frame = self.ds_name.lower() in _FRAME_DEVICESETS
         self.sym_geom: Optional[_EagleSymGeom] = None
+        self.package = ""  # filled from the deviceset/device after parsing
+        # Eagle part attributes (MPN, MANUFACTURER, ...) -> KiCad symbol fields
+        self.attrs: Dict[str, str] = {
+            a.get("name", ""): a.get("value", "")
+            for a in el.findall("attribute")
+            if a.get("name") and a.get("value") is not None
+        }
 
 
 # ── Eagle XML parser ───────────────────────────────────────────────────────────
+def _default_value(part: "_EaglePart") -> str:
+    """Value Eagle shows for a part with no value set: deviceset name with the
+    device name substituted for '*' (or appended), e.g. SH-8PIN, R-EU_R0603.
+    KiCad's own Eagle importer does the same; the symbol name ("M" for a
+    connector pin gate) is not what the user sees in Eagle."""
+    ds, dev = part.ds_name or "", part.device or ""
+    v = ds.replace("*", dev) if "*" in ds else ds + dev
+    return v.replace("?", "").strip()
+
+
 def parse_eagle_schematic(sch_path: str):
     """
     Parse an Eagle .sch XML file.
@@ -590,6 +624,10 @@ def parse_eagle_schematic(sch_path: str):
     gate_to_sym: Dict[Tuple[str, str, str], str] = {}
     # (lib_name, ds_name, device_name, gate_name) → {pin_name: pad}
     connects: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
+    # (lib_name, ds_name, device_name) -> package name (footprint on the board)
+    packages: Dict[Tuple[str, str, str], str] = {}
+    # (lib_name, ds_name, device_name, technology) -> {attribute: value}
+    tech_attrs: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
 
     # Dedup: track which kicad_ids are already in use
     used_kicad_ids: Dict[str, Tuple[str, str]] = {}  # kicad_id → (lib, sym)
@@ -676,6 +714,16 @@ def parse_eagle_schematic(sch_path: str):
             # Pad map per (device, gate): {(dev_name, gate): {pin: pad}}
             for dev in ds.findall("devices/device"):
                 dev_name = dev.get("name", "")
+                if dev.get("package"):
+                    packages[(lib_name, ds_name, dev_name)] = dev.get("package", "")
+                for tech in dev.findall("technologies/technology"):
+                    ta = {
+                        a.get("name", ""): a.get("value", "")
+                        for a in tech.findall("attribute")
+                        if a.get("name") and a.get("value")
+                    }
+                    if ta:
+                        tech_attrs[(lib_name, ds_name, dev_name, tech.get("name", ""))] = ta
                 for con in dev.findall("connects/connect"):
                     g = con.get("gate", "")
                     pin = con.get("pin", "")
@@ -687,6 +735,10 @@ def parse_eagle_schematic(sch_path: str):
     parts: Dict[str, _EaglePart] = {}
     for el in sch.findall("parts/part"):
         p = _EaglePart(el)
+        p.package = packages.get((p.lib_name, p.ds_name, p.device), "")
+        # Library (technology) attributes first, part-level overrides on top
+        ta = tech_attrs.get((p.lib_name, p.ds_name, p.device, el.get("technology", "")), {})
+        p.attrs = {**ta, **p.attrs}
         parts[p.name] = p
 
     # ── 3+4. Parse ALL sheets: instances (one per gate) + nets ─────────────
@@ -930,7 +982,6 @@ def _gen_multi_unit_lib_symbol(
         # Pins
         for idx, pin in enumerate(sg.pins):
             ptype = _PIN_TYPE.get(pin.direction.lower(), "bidirectional")
-            number = sg.pin_number(pin.name, idx)
             pax, pay = _gsnap(T(pin.x, pin.y))
             pang = int(pin.angle % 360)
             if xform is not None:
@@ -938,13 +989,14 @@ def _gen_multi_unit_lib_symbol(
                 bx, by = T(pin.x + math.cos(a), pin.y + math.sin(a))
                 pang = int(round(math.degrees(math.atan2(by - pay, bx - pax))) % 360)
                 pang = (pang // 90) * 90
-            L.append(
-                f"        (pin {ptype} line"
-                f" (at {_fmt(pax)} {_fmt(pay)} {pang})"
-                f" (length 0)\n"
-                f'          (name "{_escape(pin.name)}" (effects (font (size 1.016 1.016))))\n'
-                f'          (number "{_escape(number)}" (effects (font (size 1.016 1.016)))))\n'
-            )
+            for number in sg.pin_numbers(pin.name, idx):
+                L.append(
+                    f"        (pin {ptype} line"
+                    f" (at {_fmt(pax)} {_fmt(pay)} {pang})"
+                    f" (length 0)\n"
+                    f'          (name "{_escape(pin.name)}" (effects (font (size 1.016 1.016))))\n'
+                    f'          (number "{_escape(number)}" (effects (font (size 1.016 1.016)))))\n'
+                )
 
         L.append("      )\n")
 
@@ -1067,7 +1119,6 @@ def _gen_lib_symbol(
 
     for idx, pin in enumerate(sg.pins):
         ptype = _PIN_TYPE.get(pin.direction.lower(), "bidirectional")
-        number = sg.pin_number(pin.name, idx)
         # Snap the (length-0) electrical connection point to the schematic grid.
         # Most Eagle symbols already define pins on-grid (no-op); a few (e.g. the
         # N-MOSFET symbol) place pins off-grid. Instance origins and wires are
@@ -1084,13 +1135,14 @@ def _gen_lib_symbol(
             pang = (pang // 90) * 90
         # Pins are length 0 so KiCad's connection point is exactly the pin
         # position for all orientations; the drawn lead is added to the body.
-        L.append(
-            f"        (pin {ptype} line"
-            f" (at {_fmt(pax)} {_fmt(pay)} {pang})"
-            f" (length 0)\n"
-            f'          (name "{_escape(pin.name)}" (effects (font (size 1.016 1.016))))\n'
-            f'          (number "{_escape(number)}" (effects (font (size 1.016 1.016)))))\n'
-        )
+        for number in sg.pin_numbers(pin.name, idx):
+            L.append(
+                f"        (pin {ptype} line"
+                f" (at {_fmt(pax)} {_fmt(pay)} {pang})"
+                f" (length 0)\n"
+                f'          (name "{_escape(pin.name)}" (effects (font (size 1.016 1.016))))\n'
+                f'          (number "{_escape(number)}" (effects (font (size 1.016 1.016)))))\n'
+            )
 
     L.append("      )\n")
     L.append("    )\n")
@@ -1198,20 +1250,20 @@ def generate_sym_lib(sym_geoms: List["_EagleSymGeom"], lib_path: str) -> None:
         out.append(f'    (symbol "{_escape(leaf)}_1_1"\n')
         for idx, pin in enumerate(sg.pins):
             ptype = _PIN_TYPE.get(pin.direction.lower(), "bidirectional")
-            number = sg.pin_number(pin.name, idx)
             # Snap the length-0 connection point to the schematic grid so library
             # pins stay grid-aligned (matches the schematic's embedded symbols).
             spx = round(pin.x / _GRID_MM) * _GRID_MM
             spy = round(pin.y / _GRID_MM) * _GRID_MM
-            out.append(
-                f"      (pin {ptype} line"
-                f" (at {_fmt(spx)} {_fmt(spy)} {int(pin.angle % 360)})"
-                f" (length 0)\n"
-                f'        (name "{_escape(pin.name)}"'
-                f" (effects (font (size 1.016 1.016))))\n"
-                f'        (number "{_escape(number)}"'
-                f" (effects (font (size 1.016 1.016)))))\n"
-            )
+            for number in sg.pin_numbers(pin.name, idx):
+                out.append(
+                    f"      (pin {ptype} line"
+                    f" (at {_fmt(spx)} {_fmt(spy)} {int(pin.angle % 360)})"
+                    f" (length 0)\n"
+                    f'        (name "{_escape(pin.name)}"'
+                    f" (effects (font (size 1.016 1.016))))\n"
+                    f'        (number "{_escape(number)}"'
+                    f" (effects (font (size 1.016 1.016)))))\n"
+                )
         out.append("    )\n")
         out.append("  )\n")
 
@@ -1246,6 +1298,7 @@ def generate_kicad_sch(
     net_labels: List[Tuple[str, float, float, float]],
     junctions: List[Tuple[float, float]],
     output_path: str,
+    fp_lib: Optional[str] = None,
 ) -> Tuple[str, int]:
     """
     Write a .kicad_sch from parsed Eagle data.
@@ -1323,7 +1376,7 @@ def generate_kicad_sch(
             combined_id,
             sg0.ref_prefix or "U",
             bool(first.part_ref.is_power),
-            first.part_ref.value or sg0.name,
+            first.part_ref.value or _default_value(first.part_ref) or sg0.name,
             units,
         )
 
@@ -1522,7 +1575,7 @@ def generate_kicad_sch(
             ref_val = part.name
             in_bom, on_board = "yes", "yes"
 
-        val_str = part.value or sg.name
+        val_str = part.value or _default_value(part) or sg.name
 
         out.append(
             f'  (symbol (lib_id "{_escape(lib_id_use)}")'
@@ -1543,8 +1596,9 @@ def generate_kicad_sch(
             f" (at {_fmt(val_px)} {_fmt(val_py)} {val_rot})\n"
             f"      (effects (font (size 1.27 1.27)){val_just}))\n"
         )
+        fp_val = f"{fp_lib}:{part.package}" if fp_lib and part.package and not part.is_power else ""
         out.append(
-            f'    (property "Footprint" ""'
+            f'    (property "Footprint" "{_escape(fp_val)}"'
             f" (at {_fmt(kx)} {_fmt(kycmp)} 0)\n"
             f"      (effects (font (size 1.27 1.27)) hide))\n"
         )
@@ -1553,10 +1607,18 @@ def generate_kicad_sch(
             f" (at {_fmt(kx)} {_fmt(kycmp)} 0)\n"
             f"      (effects (font (size 1.27 1.27)) hide))\n"
         )
+        for _an, _av in sorted(getattr(part, "attrs", {}).items()):
+            if _an in ("Reference", "Value", "Footprint", "Datasheet", "Description"):
+                continue
+            out.append(
+                f'    (property "{_escape(_an)}" "{_escape(_av)}"'
+                f" (at {_fmt(kx)} {_fmt(kycmp)} 0)\n"
+                f"      (effects (font (size 1.27 1.27)) hide))\n"
+            )
         # Pin UUID entries (KiCad references pins here by NUMBER, not name)
         for idx, pin in enumerate(sg.pins):
-            number = sg.pin_number(pin.name, idx)
-            out.append(f'    (pin "{_escape(number)}" (uuid {_uid()}))\n')
+            for number in sg.pin_numbers(pin.name, idx):
+                out.append(f'    (pin "{_escape(number)}" (uuid {_uid()}))\n')
         out.append("  )\n\n")
 
         # Record each pin's electrical connection point in KiCad space (matches
@@ -1771,7 +1833,9 @@ class EagleCommands:
         sch_uuid = None
         sch_dangling = 0
         if sch_file and os.path.exists(sch_file):
-            sch_ok, sch_msg, sch_uuid, sch_dangling = self._import_schematic(sch_file, sch_out)
+            sch_ok, sch_msg, sch_uuid, sch_dangling = self._import_schematic(
+                sch_file, sch_out, fp_lib=safe_name
+            )
         results["sch_path"] = sch_out if sch_ok else None
         results["sch_message"] = sch_msg
         results["dangling_wires"] = sch_dangling
@@ -1780,7 +1844,30 @@ class EagleCommands:
                 f"{sch_dangling} dangling wire segment(s) remain after trim — review ERC"
             )
 
-        # 2b. Ground-truth ERC via kicad-cli. dangling_wires above counts against
+        # 3. Create .kicad_pro (with correct UUID so KiCad links it to the .kicad_sch)
+        pro_path = os.path.join(output_dir, safe_name + ".kicad_pro")
+        self._create_project_file(pro_path, safe_name, sch_uuid)
+        results["project_path"] = pro_path
+
+        # 4. Link board <-> schematic (footprint paths, lib ids, net names,
+        #    Eagle design rules, sheet placement) so DRC schematic parity and
+        #    "Update PCB from Schematic" work.  Opt out with link_board=False.
+        if pcb_ok and sch_ok and params.get("link_board", True):
+            try:
+                from commands import eagle_board_fix as ebf
+
+                link = ebf.link_board(pcb_out, sch_out, board_file, safe_name)
+                if self._kicad_cli:
+                    link.update(ebf.fix_parity(pcb_out, self._kicad_cli, sch_out))
+                else:
+                    link["parity"] = "skipped (kicad-cli not found)"
+                results["board_link"] = link
+            except Exception as e:  # noqa: BLE001 - never fail the import itself
+                logger.exception("Eagle board linking failed")
+                results.setdefault("warnings", []).append(f"Board linking failed: {e}")
+
+        # 5. Ground-truth ERC via kicad-cli (after the .kicad_pro and libraries
+        # exist, otherwise ERC cannot resolve the project symbol library). dangling_wires above counts against
         # the importer's own connection model, which can accept endpoints (label
         # anchors, synthesized pin points) that eeschema does not — so it can
         # report 0 while KiCad's ERC still flags wire_dangling errors. Running
@@ -1794,11 +1881,6 @@ class EagleCommands:
                     f"KiCad ERC reports {erc['wire_dangling']} dangling wire(s) on the "
                     "imported schematic — review before trusting connectivity"
                 )
-
-        # 3. Create .kicad_pro (with correct UUID so KiCad links it to the .kicad_sch)
-        pro_path = os.path.join(output_dir, safe_name + ".kicad_pro")
-        self._create_project_file(pro_path, safe_name, sch_uuid)
-        results["project_path"] = pro_path
 
         results["success"] = pcb_ok or sch_ok
         results["message"] = (
@@ -1876,13 +1958,13 @@ class EagleCommands:
             return False, str(e)
 
     def _import_schematic(
-        self, sch_file: str, sch_out: str
+        self, sch_file: str, sch_out: str, fp_lib: Optional[str] = None
     ) -> Tuple[bool, str, Optional[str], int]:
         try:
             parts, instances, net_wires, net_labels, junctions = parse_eagle_schematic(sch_file)
 
             sch_uuid, dangling_wires = generate_kicad_sch(
-                parts, instances, net_wires, net_labels, junctions, sch_out
+                parts, instances, net_wires, net_labels, junctions, sch_out, fp_lib=fp_lib
             )
 
             if not (os.path.exists(sch_out) and os.path.getsize(sch_out) > 50):
@@ -1915,6 +1997,18 @@ class EagleCommands:
                 logger.info("Prettified schematic: %s", sch_out)
             except Exception as e:
                 logger.warning("Schematic prettify skipped: %s", e)
+
+            # Multi-gate parts are emitted as combined symbols embedded in the
+            # schematic only; add them to the project library too, otherwise
+            # ERC reports "Symbol ... not found in symbol library".
+            try:
+                from commands.eagle_board_fix import append_missing_lib_symbols
+
+                n_added = append_missing_lib_symbols(sch_out, lib_path)
+                if n_added:
+                    logger.info("Added %d multi-gate symbols to %s", n_added, lib_path)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Adding multi-gate symbols to library skipped: %s", e)
 
             n_comp = sum(
                 1

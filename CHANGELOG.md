@@ -6,6 +6,30 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`import_eagle_project` produces a schematic that matches its board.**
+  Eagle maps one symbol pin to several pads with a space-separated list
+  (`pad="1 1_B"` on QFN parts with split pads), and the importer wrote that as
+  a single pin `1_1_B`, which matches no pad on the board kicad-cli imports. It
+  now writes one stacked pin per pad, as KiCad's own Eagle importer does.
+  Parts with no value now take the value Eagle shows (deviceset and device
+  name, e.g. `SH-8PIN`) and not the gate symbol's name (`M`); the Footprint
+  field is filled from the Eagle package; library (technology) and part
+  attributes such as `MPN` become symbol fields; and multi-gate parts are
+  written to the project symbol library, so ERC no longer reports them as
+  missing. ERC now runs after the project file exists, so it can resolve the
+  project library.
+- **`import_eagle_project` links the board to the schematic.** A new step
+  (`link_board`, default true) sets each footprint's link to its symbol and its
+  library, exports the footprints to `<project>.pretty` with an `fp-lib-table`,
+  renames the board's Eagle nets (`N$1`, ...) to the schematic's names and puts
+  pads the schematic leaves unconnected on their `unconnected-(...)` net,
+  copies the Eagle design rules (clearance, minimum track and drill, copper to
+  edge) into the board, moves the board onto the drawing sheet with the grid
+  and drill/place origin at Eagle 0,0, refills zones and reports a DRC summary.
+  On a 24-part, 4-layer Eagle design the result has 0 schematic parity issues
+  in kicad-cli 10.0.8 (41 before), every value matches Eagle, and every net
+  matches KiCad's own Eagle importer.
+
 - **`export_bom` leaves out footprints marked "Exclude from bill of
   materials".** Mounting holes, logos, test points and other footprints with
   that attribute were listed in every format, while KiCad's own BOM leaves them
