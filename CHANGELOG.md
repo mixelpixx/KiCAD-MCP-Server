@@ -248,6 +248,37 @@ All notable changes to the KiCAD MCP Server project are documented here.
   board's own names now work (KiCad 10.0.6+), and a layer the board doesn't
   have is refused before anything is drawn.
 
+- **`connect_to_net` uses a power symbol for a power net.** When the project
+  names a net only with power symbols (`+3V3`, `GND`), a pin on a sub-sheet
+  still got a local label and ended up alone on a sheet-local net. That power
+  symbol is now placed, with its definition copied from a sheet that has it when
+  the library isn't available, and the reply's `label_type` is `power_symbol`.
+  If it still can't be placed, the call falls back to a local label with a
+  warning and leaves no stray wire. Local power symbols (`(power local)`) are
+  not reused on other sheets (#634).
+
+- **`route_pad_to_pad` adds the via between a front and a back pad on boards
+  with renamed copper layers.** It compared the pads' layer names with `F.Cu`
+  and `B.Cu`, so on a board that calls them, say, `top_layer` and
+  `bottom_layer`, it drew one front-side trace with no via, the pads stayed
+  unconnected, and it still reported success. The sides are now compared by
+  layer ID.
+
+- **`get_component_geometry` returns `silk_bbox`, so `check_placement_clearance`
+  reports silkscreen overlaps.** The silkscreen drawings were looked up by the
+  names `F.SilkS` and `B.SilkS`, but KiCad names those layers `F.Silkscreen`
+  and `B.Silkscreen`, so `silk_bbox` was always empty and `silk_overlap` was
+  never reported. Silkscreen and fab drawings are now found by layer ID, which
+  also covers boards that rename those layers; there, `fab_bbox` and so
+  `body_bbox` now come from the fab outline.
+
+- **The IPC `add_copper_pour` pours on the requested layer.** With KiCad
+  running, any layer other than F.Cu, B.Cu and In1.Cu to In4.Cu was poured on
+  F.Cu while the reply still named the requested layer. Any copper layer the
+  board has is now used, by KiCad's name or the board's own (KiCad 10.0.6+). A
+  non-copper layer or one the board doesn't have is refused before anything is
+  added. `add_zone` runs `add_copper_pour`, so it is fixed too.
+
 - **The IPC `move_component` flips the part when `layer` names the other
   side.** It ignored `layer` and still reported success. It now flips with
   KiCad's flip command, as the SWIG handler does. That command needs KiCad
