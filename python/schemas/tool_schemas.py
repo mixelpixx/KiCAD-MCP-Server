@@ -2827,7 +2827,9 @@ SCHEMATIC_TOOLS = [
             "Connect a component pin to a named net by adding a wire stub and net label at the exact "
             "pin endpoint. The response includes pin_location (exact pin coords), label_location "
             "(where the label was placed), and wire_stub (the wire segment added) so you can confirm "
-            "the placement without a separate verification call."
+            "the placement without a separate verification call. The stub ends on what already "
+            "names the net in the project: a global label, a power symbol of the same kind "
+            "(label_type power_symbol, with its reference), or else a local label."
         ),
         "inputSchema": {
             "type": "object",

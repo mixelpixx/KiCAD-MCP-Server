@@ -2589,8 +2589,8 @@ class ComponentCommands(PlacementOptimizerCommands):
                 continue
 
         drawings = self._footprint_drawings(fp)
-        fab_bbox = self._items_bbox_on_layers(drawings, {"F.Fab", "B.Fab"})
-        silk_bbox = self._items_bbox_on_layers(drawings, {"F.SilkS", "B.SilkS"})
+        fab_bbox = self._items_bbox_on_layers(drawings, ("F_Fab", "B_Fab"))
+        silk_bbox = self._items_bbox_on_layers(drawings, ("F_SilkS", "B_SilkS"))
         text_bbox = self._text_bbox(fp)
         keepout_bbox = self._keepout_bbox(fp, drawings)
 
@@ -2621,15 +2621,18 @@ class ComponentCommands(PlacementOptimizerCommands):
         return []
 
     def _items_bbox_on_layers(
-        self, items: List[Any], layer_names: set[str]
+        self, items: List[Any], layer_constants: Tuple[str, ...]
     ) -> Optional[Dict[str, Any]]:
+        # Match by layer ID. KiCad names F_SilkS "F.Silkscreen", not
+        # "F.SilkS", and a board may rename its layers, so names don't work.
+        layer_ids = {getattr(pcbnew, name) for name in layer_constants if hasattr(pcbnew, name)}
         boxes = []
         for item in items:
             try:
-                layer_name = self.board.GetLayerName(item.GetLayer())
+                layer_id = item.GetLayer()
             except Exception:
                 continue
-            if layer_name in layer_names and hasattr(item, "GetBoundingBox"):
+            if layer_id in layer_ids and hasattr(item, "GetBoundingBox"):
                 boxes.append(self._bbox_payload(item.GetBoundingBox()))
         return self._merge_bboxes(boxes)
 
