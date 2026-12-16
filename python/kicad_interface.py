@@ -882,6 +882,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "query_traces": "_ipc_query_traces",
         "get_nets_list": "_ipc_get_nets_list",
         # Zone commands
+        "query_zones": "_ipc_query_zones",
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
         "refill_zones": "_ipc_refill_zones",
@@ -939,6 +940,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
+        "query_zones",
     }
 
     def _warn_footprint_update_loss(
@@ -1606,7 +1608,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_ratsnest",
         "get_stackup",
         "list_graphics",
-        "query_zones",
         "run_drc",
         "summarize_net_copper",
         "summarize_vias",
@@ -6785,6 +6786,39 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC delete_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_query_zones(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_zones import query_zones
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return query_zones(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to query zones",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_query_traces(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for query_traces - reads traces from the live KiCAD board."""

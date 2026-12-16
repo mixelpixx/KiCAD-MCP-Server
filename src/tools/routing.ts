@@ -320,7 +320,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
           y1: z.number(),
           x2: z.number(),
           y2: z.number(),
-          unit: z.enum(["mm", "inch"]).optional(),
+          unit: z.enum(["mm", "mil", "inch"]).optional(),
         })
         .optional()
         .describe("Filter to zones whose bounding box overlaps this region"),
