@@ -831,6 +831,7 @@ class KiCADInterface(SchematicHandlersMixin):
             "ipc_save_board": self._handle_ipc_save_board,
             # Footprint commands
             "create_footprint": self._handle_create_footprint,
+            "create_footprint_from_image": self._handle_create_footprint_from_image,
             "edit_footprint_pad": self._handle_edit_footprint_pad,
             "add_footprint_3d_model": self._handle_add_footprint_3d_model,
             "add_component_3d_model": self._handle_add_component_3d_model,
@@ -3230,6 +3231,23 @@ class KiCADInterface(SchematicHandlersMixin):
             )
         except Exception as e:
             logger.error(f"create_footprint error: {e}")
+            return {"success": False, "message": str(e)}
+
+    def _handle_create_footprint_from_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            from commands.image_import import create_footprint_from_image
+
+            return create_footprint_from_image(
+                image_path=params.get("imagePath", ""),
+                library_path=params.get("libraryPath", ""),
+                name=params.get("name", ""),
+                width=params.get("width", 0),
+                threshold=params.get("threshold", 128),
+                invert=params.get("invert", False),
+                layer=params.get("layer", "F.SilkS"),
+                overwrite=params.get("overwrite", False),
+            )
+        except Exception as e:
             return {"success": False, "message": str(e)}
 
     def _handle_add_footprint_3d_model(self, params: Dict[str, Any]) -> Dict[str, Any]:

@@ -2,6 +2,7 @@
  * Footprint tools for KiCAD MCP server
  *
  * create_footprint      – generate a complete .kicad_mod file in a .pretty library
+ * create_footprint_from_image – trace a PNG or JPEG into a silkscreen footprint
  * edit_footprint_pad    – update size / position / drill / shape of one pad
  * list_footprint_libraries – list available .pretty libraries
  */
@@ -118,6 +119,45 @@ export function registerFootprintTools(server: McpServer, callKicadScript: Funct
       const result = await callKicadScript("create_footprint", args);
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      };
+    },
+  );
+
+  server.tool(
+    "create_footprint_from_image",
+    "Trace a PNG or JPEG logo into a reusable .kicad_mod silkscreen footprint. " +
+      "Crops blank margins, preserves holes and leaves the board untouched.",
+    {
+      imagePath: z.string().min(1).describe("Path to a PNG or JPEG file"),
+      libraryPath: z.string().min(1).describe("Output .pretty directory (created if missing)"),
+      name: z.string().min(1).describe("Footprint name without extension"),
+      width: z
+        .number()
+        .positive()
+        .max(2000)
+        .describe("Visible artwork width in mm. Height scales proportionally."),
+      threshold: z
+        .number()
+        .int()
+        .min(0)
+        .max(255)
+        .optional()
+        .describe("Pixels darker than this grayscale level become ink (default 128)"),
+      invert: z
+        .boolean()
+        .optional()
+        .describe("Use light pixels as ink. Transparent pixels stay blank (default false)"),
+      layer: z
+        .enum(["F.SilkS", "B.SilkS"])
+        .optional()
+        .describe("F.SilkS (default) or B.SilkS, mirrored for reading from the back"),
+      overwrite: z.boolean().optional().describe("Replace an existing footprint (default false)"),
+    },
+    async (args) => {
+      const result = await callKicadScript("create_footprint_from_image", args);
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        isError: !result.success,
       };
     },
   );

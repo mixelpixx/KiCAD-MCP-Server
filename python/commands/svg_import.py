@@ -496,9 +496,11 @@ def _bounding_box(polygons: List[Polygon]) -> Tuple[float, float, float, float]:
 
 
 # ---------------------------------------------------------------------------
-# gr_poly builder
+# Board and footprint polygon builder
 # ---------------------------------------------------------------------------
-def _build_gr_poly(points: List[Point], layer: str, stroke_width: float, filled: bool) -> str:
+def build_polygon(
+    points: List[Point], layer: str, stroke_width: float, filled: bool, *, footprint: bool = False
+) -> str:
     pts_lines = []
     row: List[str] = []
     for i, (x, y) in enumerate(points):
@@ -510,7 +512,7 @@ def _build_gr_poly(points: List[Point], layer: str, stroke_width: float, filled:
     uid = str(uuid.uuid4())
     lines = (
         [
-            "\t(gr_poly",
+            "\t(fp_poly" if footprint else "\t(gr_poly",
             "\t\t(pts",
         ]
         + pts_lines
@@ -615,7 +617,7 @@ def import_svg_to_pcb(
         for poly in scaled:
             if len(poly) < 2:
                 continue
-            gr_lines.append(_build_gr_poly(poly, layer, stroke_width, filled))
+            gr_lines.append(build_polygon(poly, layer, stroke_width, filled))
 
         if not gr_lines:
             return {"success": False, "message": "No valid polygons after scaling"}

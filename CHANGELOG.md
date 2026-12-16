@@ -30,6 +30,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   names the minimums. The 0.6/0.3 mm default is refused the same way on a
   board that asks for more.
 
+### New Tools
+
+- **`create_footprint_from_image`** converts a PNG or JPEG logo into a reusable
+  silkscreen footprint with a specified width in millimetres. It preserves
+  holes and excludes the logo from the BOM and position files (#230).
+
 ### Bug Fixes
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
