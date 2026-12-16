@@ -6,6 +6,17 @@ A Model Context Protocol (MCP) server that enables AI assistants like Claude to 
 reports, pull requests and [discussion](https://github.com/mixelpixx/KiCAD-MCP-Server/discussions)
 are welcome here.
 
+> ## Moving to KiCad 11
+>
+> From **January 1, 2027**, development targets **KiCad 11** (the 10.99 nightly
+> builds today), and the SWIG (`pcbnew`) dependency is being removed in favour of
+> KiCad's IPC API and `kicad-cli`. On KiCad 8, 9 or 10? Pin your current release;
+> existing releases keep working. Details are in the
+> [announcement](https://github.com/mixelpixx/KiCAD-MCP-Server/discussions/682), and
+> the porting work is tracked in
+> [#681](https://github.com/mixelpixx/KiCAD-MCP-Server/issues/681), where help is
+> welcome.
+
 > ## Konnect is now Konnect-EDA, at Orchis.ai
 >
 > **[Konnect-EDA](https://github.com/Orchis-ai-LLC/Konnect-EDA)** grew out of this
