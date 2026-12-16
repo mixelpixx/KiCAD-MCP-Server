@@ -54,12 +54,51 @@ The following MCP commands have IPC handlers:
 | `get_layer_list`           | `_ipc_get_layer_list`           | Implemented          |
 | `place_component`          | `_ipc_place_component`          | Implemented (hybrid) |
 | `move_component`           | `_ipc_move_component`           | Implemented          |
+| `suggest_placement`        | `_ipc_suggest_placement`        | Implemented          |
 | `rotate_component`         | `_ipc_rotate_component`         | Implemented          |
 | `delete_component`         | `_ipc_delete_component`         | Implemented          |
 | `get_component_list`       | `_ipc_get_component_list`       | Implemented          |
 | `get_component_properties` | `_ipc_get_component_properties` | Implemented          |
 | `get_component_pads`       | `_ipc_get_component_pads`       | Implemented          |
 | `save_project`             | `_ipc_save_project`             | Implemented          |
+
+### Placement on a live board
+
+`suggest_placement` reads the open board, including unsaved edits. Use a dry
+run first (the default). With `apply=true`, it checks the board path, rejects
+stale snapshots and unresolved overlaps involving movers, and sends one
+undoable update. It verifies the result by reading the board after commit.
+It never saves the file. If verification fails after commit, inspect the
+editor and undo the placement before retrying. An IPC session that loses
+its connection refuses placement. File sessions keep their legacy handler.
+
+The solver uses the combined front courtyard box, then the back courtyard
+box, then KiCad's own item box if neither exists. Board containment uses
+the Edge.Cuts bounding rectangle or an explicit `board_outline`. Cutouts
+and concave edges still require a DRC check. Custom rotations can produce
+conservative boxes. Use this tool before routing, since tracks do not follow
+moved pads. Unsupported geometry or footprint children that kipy cannot
+transform safely cause an error. The existing KiCad footprint rewrite
+warning (#569) applies even after readback, since IPC cannot verify fields
+absent from its messages.
+
+**Real KiCad validation.** Run the following with kicad-python 0.9.3 and
+a nightly that supports `api-server`. It starts a private server on a copy
+of the test board and sends commands through the Python worker.
+
+```sh
+KICAD_PLACEMENT_CLI=/path/to/kicad-cli pytest --no-cov -qs tests/test_real_ipc_placement.py
+```
+
+On Linux with 10.99.0 build `4fe1ca2060`, the two movers went from 90° to
+180° and −90° to 0°. Pad HPWL fell from 149.5 to 70.0 mm with no overlaps.
+Readback confirmed the pad coordinates, net membership, custom field, models,
+and unchanged locked and excluded parts. The board file stayed byte-identical.
+A separate PCB Editor run confirmed that one Undo restored both placements.
+
+**Offline validation.** `tests/test_suggest_placement.py` exercises the solver
+with plain Python data. `tests/test_ipc_placement.py` uses kipy messages and
+a mock editor for geometry, targeting, partial updates and commit failures.
 
 ### Implemented Backend Features
 
@@ -198,7 +237,7 @@ KiCad has the board open without an `open_project`):
   `batch_move_components`, `place_component` for `place_component_array`,
   `route_trace` for `route_differential_pair`); otherwise, to work on the
   file, save the board, close it in KiCad and call `open_project`. A preview
-  (`dryRun`, or `suggest_placement` without `apply`) still runs, as a read.
+  with `dryRun` still runs as a read.
 - a board **read** with no IPC route, exports included, still answers, and its
   `_backend_note` says it reflects the board file (or the server's copy of
   it), not the editor; `save_board` first includes the editor's changes.

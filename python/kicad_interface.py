@@ -41,7 +41,6 @@ preload_pymupdf()
 
 import sexpdata
 from annotations import AnnotationLoader
-from commands.schematic_handlers import SchematicHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -394,7 +393,10 @@ elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
     print(json.dumps(error_response))
     sys.exit(1)
 
-# Import command handlers
+# The legacy handler bundle imports pcbnew, including the schematic mixin.
+# IPC dispatch must be able to start without that bundle on KiCad 11.
+from commands.schematic import SchematicLoadError, SchematicManager
+
 try:
     logger.info("Importing command handlers...")
     from commands.add_library_symbol_property import add_library_symbol_property
@@ -437,10 +439,10 @@ try:
     from commands.pcb_import import PcbImportCommands
     from commands.project import ProjectCommands
     from commands.routing import RoutingCommands
-    from commands.schematic import SchematicLoadError, SchematicManager
     from commands.schematic_batch import SchematicBatchCommands
     from commands.schematic_declutter import SchematicDeclutterCommands
     from commands.schematic_field_layout import SchematicFieldLayoutCommands
+    from commands.schematic_handlers import SchematicHandlersMixin
     from commands.schematic_hierarchy import SchematicHierarchyCommands
     from commands.schematic_lint import SchematicLintCommands
     from commands.schematic_rectangles import (
@@ -462,14 +464,20 @@ try:
 
     logger.info("Successfully imported all command handlers")
 except ImportError as e:
-    logger.error(f"Failed to import command handlers: {e}")
-    error_response = {
-        "success": False,
-        "message": "Failed to import command handlers",
-        "errorDetails": str(e),
-    }
-    print(json.dumps(error_response))
-    sys.exit(1)
+    if not USE_IPC_BACKEND or e.name != "pcbnew":
+        logger.error(f"Failed to import command handlers: {e}")
+        print(
+            json.dumps(
+                {
+                    "success": False,
+                    "message": "Failed to import command handlers",
+                    "errorDetails": str(e),
+                }
+            )
+        )
+        sys.exit(1)
+    logger.info("Starting IPC-only without legacy command handlers")
+    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
 
 
 class KiCADInterface(SchematicHandlersMixin):
@@ -505,6 +513,14 @@ class KiCADInterface(SchematicHandlersMixin):
                 logger.warning(f"Could not get IPC board API: {e}")
         else:
             logger.info("Initializing with SWIG backend")
+
+        if SchematicHandlersMixin is object:
+            self.command_routes = dict(
+                _warmup=self._handle_warmup,
+                get_backend_info=self._handle_get_backend_info,
+                suggest_placement=self._ipc_suggest_placement,
+            )
+            return
 
         logger.info("Initializing command handlers...")
 
@@ -897,6 +913,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
+        "suggest_placement": "_ipc_suggest_placement",
         "rotate_component": "_ipc_rotate_component",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
@@ -911,6 +928,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # IPC handlers that rewrite whole footprints with UpdateItems, which loses
     # footprint data inside KiCad (#569). Their replies carry a warning.
     IPC_FOOTPRINT_UPDATE_COMMANDS = {
+        "suggest_placement",
         "move_component",
         "rotate_component",
         "set_footprint_type",
@@ -949,7 +967,11 @@ class KiCADInterface(SchematicHandlersMixin):
             return
         from kicad_api.ipc_backend import footprint_update_loss_warning
 
-        if command == "add_component_3d_model":
+        if command == "suggest_placement":
+            if not result.get("applied"):
+                return
+            references = list(result["proposals"])
+        elif command == "add_component_3d_model":
             references = [
                 str(d.get("reference", ""))
                 for d in result.get("details") or []
@@ -1204,6 +1226,19 @@ class KiCADInterface(SchematicHandlersMixin):
 
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
+                if (
+                    command == "suggest_placement"
+                    and (
+                        getattr(self, "session_backend", None) == "ipc"
+                        or self.use_ipc
+                        or KICAD_BACKEND == "ipc"
+                    )
+                    and not (self.use_ipc and self.ipc_board_api and self._ipc_session_alive())
+                ):
+                    return {
+                        "success": False,
+                        "message": "IPC unavailable for suggest_placement. No file fallback attempted.",
+                    }
                 # An IPC-pinned session whose connection died (GUI closed)
                 # falls back to SWIG on the last-saved on-disk state.
                 if (
@@ -1273,6 +1308,18 @@ class KiCADInterface(SchematicHandlersMixin):
 
                         logger.debug(f"IPC command result: {result}")
                         return result
+
+            if command == "suggest_placement":
+                for key in self._BOARD_TARGET_PARAMS:
+                    if (
+                        params.get(key)
+                        and self._normalize_board_path(params[key])
+                        != self._authoritative_board_path()
+                    ):
+                        return {
+                            "success": False,
+                            "message": "Requested board does not match the loaded board",
+                        }
 
             # Fall back to SWIG-based handler
             if self.use_ipc and command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
@@ -1547,7 +1594,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
-        "suggest_placement",
         "sync_schematic_to_board",
         "update_graphic",
     }
@@ -1556,7 +1602,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # does not is a preview and is answered as a read.
     _BOARD_WRITE_CONDITIONS = {
         "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
-        "suggest_placement": lambda p: bool(p.get("apply", False)),
         "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
     }
 
@@ -6554,6 +6599,21 @@ print("ok")
             logger.error(f"IPC place_component error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_suggest_placement(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            from kicad_api.placement import suggest_placement
+
+            target = self._authoritative_board_path()
+            if self.session_backend == "ipc" and not target:
+                raise ValueError("Cannot identify the IPC session board")
+            return suggest_placement(self.ipc_board_api, params, target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "IPC suggest_placement failed",
+                "errorDetails": str(exc),
+            }
+
     def _ipc_move_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for move_component - moves component with real-time UI update"""
         try:
@@ -7274,6 +7334,8 @@ print("ok")
         """
         import time
 
+        if SchematicHandlersMixin is object:
+            return {"success": True, "version": self.ipc_backend.get_version(), "elapsed_s": 0}
         start = time.monotonic()
         try:
             # pcbnew.BOARD() triggers wxApp creation on macOS.

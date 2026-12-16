@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
 from commands.library import LibraryManager
-from commands.placement_optimizer import PlacementOptimizerCommands
+from commands.placement_optimizer import Footprint, Pad, PlacementOptimizer, Proposals
 from utils.board_items import delete_board_item
 
 logger = logging.getLogger("kicad_interface")
@@ -147,7 +147,7 @@ def _group_label(group: Any) -> str:
     return "an unnamed group"
 
 
-class ComponentCommands(PlacementOptimizerCommands):
+class ComponentCommands(PlacementOptimizer):
     """Handles component-related KiCAD operations"""
 
     def __init__(
@@ -2239,6 +2239,65 @@ class ComponentCommands(PlacementOptimizerCommands):
                 module.SetPosition(pcbnew.VECTOR2I(pos.x, bottom - 2000000))  # 2mm offset from edge
         else:
             logger.warning(f"Unknown edge alignment: {edge}")
+
+    def _placement_footprint(self, fp) -> Footprint:
+        ref = fp.GetReference()
+        bbox = self._footprint_courtyard_bbox(fp, None)
+        if bbox is None:
+            raise ValueError(f"No placement geometry for {ref}")
+        pos = fp.GetPosition()
+        pads = []
+        for pad in fp.Pads():
+            point = pad.GetPosition()
+            pads.append(Pad(pad.GetNetname(), self._nm_to_mm(point.x), self._nm_to_mm(point.y)))
+        return Footprint(
+            ref,
+            self._nm_to_mm(pos.x),
+            self._nm_to_mm(pos.y),
+            fp.GetOrientationDegrees(),
+            bbox,
+            tuple(pads),
+            fp.IsLocked(),
+        )
+
+    def suggest_placement(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Use the same optimizer for a board already loaded on the legacy backend."""
+        if not self.board:
+            return {
+                "success": False,
+                "message": "No board is loaded",
+                "errorDetails": "Load or create a board first",
+            }
+        try:
+            items = list(self.board.GetFootprints())
+            footprints = [self._placement_footprint(fp) for fp in items]
+            outline = self._resolve_outline_bbox(None)
+            if outline and (outline[0] >= outline[2] or outline[1] >= outline[3]):
+                outline = None
+
+            def apply(proposals: Proposals) -> None:
+                moved = []
+                try:
+                    for fp, original in zip(items, footprints):
+                        if original.ref not in proposals:
+                            continue
+                        x, y, angle = proposals[original.ref]
+                        moved.append((fp, fp.GetPosition(), original.angle))
+                        fp.SetPosition(pcbnew.VECTOR2I(round(x * 1e6), round(y * 1e6)))
+                        fp.SetOrientationDegrees(angle)
+                except Exception:
+                    for fp, pos, angle in reversed(moved):
+                        fp.SetPosition(pos)
+                        fp.SetOrientationDegrees(angle)
+                    raise
+
+            return self.optimize_placement(params, footprints, outline, apply)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "suggest_placement failed",
+                "errorDetails": str(exc),
+            }
 
     # -----------------------------------------------------------------------
     # check_courtyard_overlaps
