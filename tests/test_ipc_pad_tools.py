@@ -316,3 +316,58 @@ def test_ipc_board_api_reads_pads_of_the_live_footprint(monkeypatch):
     assert second["shape"] == "roundrect"
     assert second["drillSize"] is None
     assert api.get_component_pads("U9") is None
+
+
+@pytest.mark.parametrize("include", [True, False])
+def test_component_list_uses_live_pad_centres(monkeypatch, include):
+    board = MagicMock()
+    board.get_item_bounding_box.return_value = None
+    board.get_footprints.return_value = [
+        _kipy_footprint(
+            "J?",
+            30,
+            10,
+            "B.Cu",
+            [
+                _kipy_pad("10", 31, 10, "", "PT_SMD"),
+                _kipy_pad("2", 32.54, 10, "GND", "PT_SMD"),
+            ],
+        ),
+        _kipy_footprint("J?", 40, 10, "B.Cu", []),
+    ]
+    iface = _make_iface({})
+    if include:
+        iface.board = None
+    iface.ipc_board_api = IPCBoardAPI.__new__(IPCBoardAPI)
+    monkeypatch.setattr(IPCBoardAPI, "_get_board", lambda self: board)
+    result = iface._ipc_get_component_list(
+        {
+            "boundingBox": {"x1": 32, "x2": 33, "y1": 9, "y2": 11},
+            "matchPadCenter": True,
+            "includePads": include,
+            "layer": "B.Cu",
+        }
+    )
+    assert result["success"], result
+    (row,) = result["components"]
+    assert row["position"]["x"] == 30
+    if include:
+        assert row["pads"] == [
+            {"number": "2", "net": "GND", "x": 32.54, "y": 10},
+            {"number": "10", "net": "", "x": 31, "y": 10},
+        ]
+    else:
+        assert "pads" not in row
+    board.get_footprints.assert_called_once_with()
+    iface.component_commands.get_component_list.assert_not_called()
+
+
+def test_component_list_pad_read_failure_is_not_an_empty_board(monkeypatch):
+    board = MagicMock()
+    board.get_footprints.side_effect = RuntimeError("IPC disconnected")
+    iface = _make_iface({})
+    iface.ipc_board_api = IPCBoardAPI.__new__(IPCBoardAPI)
+    monkeypatch.setattr(IPCBoardAPI, "_get_board", lambda self: board)
+    result = iface._ipc_get_component_list({"includePads": True})
+    assert not result["success"]
+    assert "IPC disconnected" in result["message"]
