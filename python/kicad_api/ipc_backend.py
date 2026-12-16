@@ -655,7 +655,7 @@ class IPCBackend(KiCADBackend):
         logger.warning("Closing projects via IPC is not supported")
 
     # Board Operations
-    def get_board(self) -> BoardAPI:
+    def get_board(self) -> "IPCBoardAPI":
         """Get board API for real-time manipulation."""
         if not self.is_connected():
             raise ConnectionError("Not connected to KiCAD")
