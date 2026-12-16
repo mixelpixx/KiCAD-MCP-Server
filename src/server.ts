@@ -459,12 +459,14 @@ export class KiCADMcpServer {
           exec(
             testCommand,
             {
-              timeout: 5000,
+              // A cold pcbnew import can take several seconds, especially when
+              // more than one server instance starts at once; 5s was too tight.
+              timeout: 30000,
               env: { ...process.env },
             },
             (error: any, stdout: string, stderr: string) => {
               if (error) {
-                reject(error);
+                reject(Object.assign(error, { stderr }));
               } else {
                 resolve({ stdout, stderr });
               }
@@ -493,7 +495,16 @@ export class KiCADMcpServer {
           logger.info("✓ pcbnew module validated successfully");
         }
       } catch (error: any) {
-        errors.push(`pcbnew validation failed: ${error.message}`);
+        if (error?.killed) {
+          errors.push(
+            `pcbnew validation timed out after 30s (signal ${error.signal ?? "unknown"}): ${error.message}`,
+          );
+        } else {
+          errors.push(`pcbnew validation failed: ${error.message}`);
+        }
+        if (error?.stderr) {
+          errors.push(`stderr: ${String(error.stderr).trim()}`);
+        }
 
         if (isWindows) {
           errors.push("");
