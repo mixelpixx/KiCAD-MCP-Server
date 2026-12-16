@@ -16,7 +16,9 @@ since an import can give vias new UUIDs.
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import subprocess
 import tempfile
 from collections import Counter
@@ -24,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import sexpdata
+from utils.sexpr_format import iter_child_offsets, match_paren
 from utils.subprocess_flags import windows_no_console_flags
 
 IU_PER_MM = 1_000_000
@@ -47,23 +51,54 @@ class Via:
         }
 
 
-def read_vias(board: Any) -> List[Via]:
-    """Every via on a pcbnew BOARD."""
+def read_vias(path: str) -> List[Via]:
+    """Read saved vias, not the editor's potentially unsaved connectivity."""
+    text = Path(path).read_text(encoding="utf-8-sig").strip()
+    if not re.match(r"\(kicad_pcb(?=[\s)])", text) or match_paren(text, 0) != len(text) - 1:
+        raise ValueError(f"Invalid board: {path}")
+
+    # Skip footprints and filled polygons, which can dwarf the via data.
+    wanted = re.compile(r"\(\s*(layers|net|via)(?=[\s)])")
+    nets = {0: ""}
+    names = {}
     out = []
-    for item in board.GetTracks():
-        if item.GetClass() != "PCB_VIA":
+    for start in iter_child_offsets(text):
+        match = wanted.match(text, start)
+        if not match:
             continue
-        via = item.Cast() if hasattr(item, "Cast") else item
-        pos = via.GetPosition()
+        node = sexpdata.loads(text[start : match_paren(text, start) + 1])
+        if match[1] == "net":
+            if len(node) != 3 or type(node[1]) is not int or type(node[2]) is not str:
+                raise ValueError("Invalid legacy net entry")
+            nets[node[1]] = node[2]
+            continue
+        if match[1] == "layers":
+            names = {row[1]: row[3] for row in node[1:] if len(row) > 3}
+            continue
+        fields = {str(row[0]): row[1:] for row in node[1:] if isinstance(row, list) and row}
+        values = fields.get("net", [""])
+        if len(values) != 1 or type(values[0]) not in (str, int):
+            raise ValueError("Via net must be a quoted name or integer code")
+        net = values[0]
+        if isinstance(net, int):
+            if net not in nets:
+                raise ValueError(f"Unknown via net code: {net}")
+            net = nets[net]
+        x, y = fields["at"]
+        drill = fields.get("drill", [0])[0]
+        for value in (x, y, drill):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("Via coordinates and drill must be finite numbers")
+        top, bottom = fields["layers"]
         out.append(
             Via(
-                uuid=via.m_Uuid.AsString(),
-                x=int(pos.x),
-                y=int(pos.y),
-                top=board.GetLayerName(via.TopLayer()),
-                bottom=board.GetLayerName(via.BottomLayer()),
-                net=via.GetNetname() if via.GetNetCode() > 0 else "",
-                drill=int(via.GetDrillValue()) if hasattr(via, "GetDrillValue") else 0,
+                uuid=str((fields.get("uuid") or fields["tstamp"])[0]),
+                x=round(x * IU_PER_MM),
+                y=round(y * IU_PER_MM),
+                top=names.get(top, top),
+                bottom=names.get(bottom, bottom),
+                net=net,
+                drill=round(drill * IU_PER_MM),
             )
         )
     return out
@@ -199,17 +234,20 @@ def reference_file(board_path: str, reference: str, tmpdir: str) -> Tuple[Option
 
 def audit_via_nets(board_path: str, reference: str) -> Dict[str, Any]:
     """Compare the vias of the saved board at *board_path* with *reference*."""
-    import pcbnew
-
     if not os.path.isfile(board_path):
         return {"success": False, "message": f"Board file not found: {board_path}"}
     with tempfile.TemporaryDirectory(prefix="via-audit-") as tmp:
         ref_path, ref_desc = reference_file(board_path, reference, tmp)
         if ref_path is None:
             return {"success": False, "message": f"Failed to read the reference: {ref_desc}"}
-        ref_board = pcbnew.LoadBoard(ref_path)
-        ref_vias = read_vias(ref_board)
-    cur_vias = read_vias(pcbnew.LoadBoard(board_path))
+        try:
+            ref_vias = read_vias(ref_path)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
+            return {"success": False, "message": f"Failed to read {ref_desc}: {exc}"}
+    try:
+        cur_vias = read_vias(board_path)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError) as exc:
+        return {"success": False, "message": f"Failed to read {board_path}: {exc}"}
     result = compare_vias(ref_vias, cur_vias)
     n = result["net_changed_count"]
     summary = (
