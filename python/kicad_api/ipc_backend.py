@@ -655,7 +655,7 @@ class IPCBackend(KiCADBackend):
         logger.warning("Closing projects via IPC is not supported")
 
     # Board Operations
-    def get_board(self) -> BoardAPI:
+    def get_board(self) -> "IPCBoardAPI":
         """Get board API for real-time manipulation."""
         if not self.is_connected():
             raise ConnectionError("Not connected to KiCAD")
@@ -977,6 +977,85 @@ class IPCBoardAPI(BoardAPI):
         except Exception as e:
             logger.error(f"Failed to list components: {e}")
             return []
+
+    @staticmethod
+    def _box_mm(box: Any) -> Optional[Dict[str, Any]]:
+        from kipy.util.units import to_mm
+
+        if box is None:
+            return None
+        pos, size = box.pos, box.size
+        return {
+            "min_x": to_mm(pos.x),
+            "min_y": to_mm(pos.y),
+            "max_x": to_mm(pos.x + size.x),
+            "max_y": to_mm(pos.y + size.y),
+            "width": to_mm(size.x),
+            "height": to_mm(size.y),
+            "unit": "mm",
+        }
+
+    @staticmethod
+    def _courtyard_box(fp: Any) -> Any:
+        """Approximate KiCad's cached courtyard bounds from live drawings."""
+        from collections import Counter
+
+        try:
+            from kipy.board_types import BoardLayer, BoardShape, to_concrete_board_shape
+            from kipy.util.units import from_mm
+
+            items = fp.definition.items
+            for layer in (BoardLayer.BL_F_CrtYd, BoardLayer.BL_B_CrtYd):
+                result = None
+                widths: Counter = Counter()
+                for item in items:
+                    if not isinstance(item, BoardShape) or item.layer != layer:
+                        continue
+                    widths[item.attributes.stroke.width] += 1
+                    shape: Any = to_concrete_board_shape(item)
+                    if shape is None:
+                        return None
+                    box = shape.bounding_box()
+                    if result is None:
+                        result = box
+                    else:
+                        result.merge(box)
+                if result is not None:
+                    # FOOTPRINT::BuildCourtyardCaches shrinks the polygon by 5 um
+                    # and sets the dominant line width. Box2.inflate grows the
+                    # total size, not each side. IPC does not expose the polygon.
+                    width = widths.most_common(1)[0][0] or from_mm(0.05)
+                    result.inflate(2 * (width - from_mm(0.005)))
+                    return result
+        except (ImportError, AttributeError, NotImplementedError, ValueError) as exc:
+            logger.debug("Courtyard geometry unavailable: %s", exc)
+        return None
+
+    def get_component_properties(self, reference: str) -> Optional[Dict[str, Any]]:
+        """Read geometry only for the requested live footprint."""
+        from kipy.util.units import to_mm
+
+        board = self._get_board()
+        for fp in board.get_footprints():
+            if not fp.reference_field or fp.reference_field.text.value != reference:
+                continue
+            definition = fp.definition
+            link = getattr(definition, "library_link", None) or getattr(definition, "id", "")
+            bbox = board.get_item_bounding_box(fp, include_text=True)
+            courtyard = self._courtyard_box(fp)
+            return {
+                "reference": reference,
+                "value": fp.value_field.text.value if fp.value_field else "",
+                "footprint": str(link),
+                "position": {"x": to_mm(fp.position.x), "y": to_mm(fp.position.y), "unit": "mm"},
+                "rotation": fp.orientation.degrees if fp.orientation else 0,
+                "layer": ipc_layer_name(fp.layer),
+                "id": fp.id.value,
+                "boundingBox": self._box_mm(bbox),
+                "courtyard": self._box_mm(courtyard),
+                "courtyardApproximate": courtyard is not None,
+            }
+        return None
 
     def get_component_pads(self, reference: str) -> Optional[Dict[str, Any]]:
         """Pads of one footprint on the live board, with its position and layer (#597).
