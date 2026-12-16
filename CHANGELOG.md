@@ -6,6 +6,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
+  text justification the wrong way round for pins on the right, left and
+  bottom edges. KiCad then drew those names outside the box, on top of the
+  wire that connects to the pin. KiCad itself writes right-edge (angle 0)
+  and top-edge (angle 90) pins with `justify right`, and left-edge (angle
+  of 180) and bottom-edge (angle 270) pins with `justify left`, so the text
+  runs from the pin into the box. The tool now does the same. Connectivity
+  is unchanged. Pins written before this fix keep the old justification
+  until they are edited in KiCad or added again.
+
 - **`export_bom` leaves out footprints marked "Exclude from bill of
   materials".** Mounting holes, logos, test points and other footprints with
   that attribute were listed in every format, while KiCad's own BOM leaves them
