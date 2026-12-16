@@ -655,7 +655,7 @@ class IPCBackend(KiCADBackend):
         logger.warning("Closing projects via IPC is not supported")
 
     # Board Operations
-    def get_board(self) -> BoardAPI:
+    def get_board(self) -> "IPCBoardAPI":
         """Get board API for real-time manipulation."""
         if not self.is_connected():
             raise ConnectionError("Not connected to KiCAD")
@@ -825,14 +825,15 @@ class IPCBoardAPI(BoardAPI):
         return False
 
     def get_enabled_layers(self) -> List[str]:
-        """Get list of enabled layers."""
-        try:
-            board = self._get_board()
-            layers = board.get_enabled_layers()
-            return [str(layer) for layer in layers]
-        except Exception as e:
-            logger.error(f"Failed to get enabled layers: {e}")
-            return []
+        """Return user-visible names in board order. Propagate incomplete reads."""
+        board = self._get_board()
+        layers = board.get_enabled_layers()
+        if not hasattr(board, "get_layer_name"):
+            # kicad-python 0.5 only exposes canonical layer tokens.
+            from kipy.proto.board.board_types_pb2 import BoardLayer
+
+            return [ipc_layer_name(BoardLayer.Name(layer)) for layer in layers]
+        return [board.get_layer_name(layer) for layer in layers]
 
     def set_active_layer(self, layer_name: str) -> Dict[str, Any]:
         """Make a layer the PCB editor's active layer.
