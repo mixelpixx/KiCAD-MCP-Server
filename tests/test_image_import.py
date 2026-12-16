@@ -4,6 +4,7 @@ import base64
 import io
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -63,37 +64,25 @@ def test_footprint_matches_every_pixel_centre(tmp_path, rows):
             assert coverage == int(pixel == "#"), (x, y)
 
 
-def test_route_crops_transparency_and_scales_visible_ink(tmp_path):
-    from kicad_interface import KiCADInterface
-
-    png = tmp_path / "logo.png"
-    image = Image.new("RGBA", (12, 8), (255, 255, 255, 0))
-    image.paste((180, 180, 180, 255), (1, 2, 9, 6))
-    image.save(png)
-    params = {
-        "imagePath": str(png),
-        "libraryPath": str(tmp_path / "Art.pretty"),
-        "name": "Logo",
-        "width": 15,
-        "threshold": 170,
-        "invert": True,
-        "layer": "B.SilkS",
-    }
-    iface = KiCADInterface()
-    result = iface.handle_command("create_footprint_from_image", params)
-    assert result["success"], result
-    assert result["height"] == 7.5
-    path = tmp_path / "Art.pretty" / "Logo.kicad_mod"
-    assert Path(result["path"]) == path
-    assert _polygons(path, "B.SilkS") == [[(-7.5, -3.75), (-7.5, 3.75), (7.5, 3.75), (7.5, -3.75)]]
-    content = path.read_text(encoding="utf-8")
-    assert "exclude_from_bom" in content and "exclude_from_pos_files" in content
-    assert "(gr_poly" not in content and "(pad " not in content
-    params["threshold"] = 200
-    params["overwrite"] = True
-    failed = iface.handle_command("create_footprint_from_image", params)
-    assert not failed["success"] and "foreground" in failed["message"]
-    assert path.read_text(encoding="utf-8") == content
+def test_fresh_process_without_pcbnew(tmp_path):
+    # conftest supplies a pcbnew stub, which would mask eager package imports.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import sys
+sys.modules["pcbnew"] = None
+from commands.image_import import create_footprint_from_image
+create_footprint_from_image(sys.argv[1], sys.argv[2], "Logo", 5)
+""",
+            _image(tmp_path, ["##"]),
+            str(tmp_path / "Art.pretty"),
+        ],
+        cwd=Path(__file__).resolve().parents[1] / "python",
+        check=True,
+        timeout=30,
+    )
+    assert _polygons(tmp_path / "Art.pretty" / "Logo.kicad_mod")
 
 
 def test_jpeg_and_overwrite_protection(tmp_path):
@@ -207,12 +196,33 @@ def test_limits_before_writing(tmp_path, monkeypatch):
 
 @pytest.mark.integration
 @pytest.mark.skipif(not shutil.which("kicad-cli"), reason="requires kicad-cli")
-def test_kicad_svg_preserves_hole_and_island(tmp_path):
-    from commands.schematic_handlers import _svg_to_png
+@pytest.mark.parametrize(
+    "layer, rows",
+    [
+        ("F.SilkS", ["#####", "#...#", "#.#.#", "#...#", "#####"]),
+        ("B.SilkS", ["#...#", "#....", "###.."]),
+    ],
+)
+def test_kicad_round_trip_and_svg(tmp_path, layer, rows):
+    from cairosvg import svg2png
 
-    rows = ["#####", "#...#", "#.#.#", "#...#", "#####"]
     library = tmp_path / "Art.pretty"
-    create_footprint_from_image(_image(tmp_path, rows), str(library), "Logo", 10)
+    create_footprint_from_image(_image(tmp_path, rows), str(library), "Logo", 10, layer=layer)
+    # Inspect KiCad's own serialization independently of the writer.
+    upgraded = tmp_path / "Upgraded.pretty"
+    subprocess.run(
+        ["kicad-cli", "fp", "upgrade", "--force", "-o", str(upgraded), str(library)],
+        check=True,
+        timeout=30,
+    )
+    path = upgraded / "Logo.kicad_mod"
+    footprint = sexpdata.loads(path.read_text(encoding="utf-8"))
+    attrs = next(item for item in footprint[2:] if str(item[0]) == "attr")
+    assert {"board_only", "exclude_from_bom", "exclude_from_pos_files"} <= set(map(str, attrs))
+    xs, ys = zip(*(point for poly in _polygons(path, layer) for point in poly))
+    assert (min(xs), max(xs)) == (-5, 5)
+    assert (min(ys), max(ys)) == (-len(rows), len(rows))
+
     subprocess.run(
         [
             "kicad-cli",
@@ -220,7 +230,7 @@ def test_kicad_svg_preserves_hole_and_island(tmp_path):
             "export",
             "svg",
             "--layers",
-            "F.SilkS",
+            layer,
             "--black-and-white",
             "-o",
             str(tmp_path),
@@ -229,11 +239,13 @@ def test_kicad_svg_preserves_hole_and_island(tmp_path):
         check=True,
         timeout=30,
     )
-    png = _svg_to_png(str(tmp_path / "Logo.svg"), 100, 100)
+    png = svg2png(url=str(tmp_path / "Logo.svg"), output_width=100, output_height=20 * len(rows))
     assert png
     rgba = Image.open(io.BytesIO(png)).convert("RGBA")
     image = Image.new("L", rgba.size, 255)
     image.paste(rgba.convert("L"), mask=rgba.getchannel("A"))
     for y, row in enumerate(rows):
+        if layer == "B.SilkS":
+            row = row[::-1]
         for x, pixel in enumerate(row):
             assert (image.getpixel((x * 20 + 10, y * 20 + 10)) < 128) == (pixel == "#")

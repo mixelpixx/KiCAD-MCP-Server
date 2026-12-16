@@ -5,10 +5,13 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
 
-from commands.footprint import KICAD9_FOOTPRINT_VERSION
 from commands.svg_import import Polygon, build_polygon
 from PIL import Image, ImageOps
 from utils.file_io import write_text_atomic
+
+# The original footprint writer's revision covers all primitives used here.
+# KiCad 10.99 reads it directly. Writing this subset needs no runtime version probe.
+_FOOTPRINT_VERSION = "20241229"
 
 # Bound both decoded image memory and path complexity (e.g. a dithered photo).
 _MAX_PIXELS = 16_000_000
@@ -187,7 +190,7 @@ def create_footprint_from_image(
 
     lines = [
         f'(footprint "{name}"',
-        f"  (version {KICAD9_FOOTPRINT_VERSION})",
+        f"  (version {_FOOTPRINT_VERSION})",
         '  (generator "kicad-mcp")',
         '  (layer "F.Cu")',
         "  (attr board_only exclude_from_pos_files exclude_from_bom)",
