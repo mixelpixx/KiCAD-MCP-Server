@@ -50,6 +50,11 @@ The following MCP commands have IPC handlers:
 | `set_board_size`           | `_ipc_set_board_size`           | Implemented          |
 | `get_board_info`           | `_ipc_get_board_info`           | Implemented          |
 | `add_board_outline`        | `_ipc_add_board_outline`        | Implemented          |
+| `clear_board_outline`      | `_ipc_clear_board_outline`      | Implemented          |
+| `replace_board_outline`    | `_ipc_replace_board_outline`    | Implemented          |
+| `list_graphics`            | `_ipc_list_graphics`            | Implemented          |
+| `update_graphic`           | `_ipc_update_graphic`           | Implemented          |
+| `delete_graphic`           | `_ipc_delete_graphic`           | Implemented          |
 | `add_mounting_hole`        | `_ipc_add_mounting_hole`        | Implemented          |
 | `get_layer_list`           | `_ipc_get_layer_list`           | Implemented          |
 | `place_component`          | `_ipc_place_component`          | Implemented (hybrid) |
@@ -60,6 +65,44 @@ The following MCP commands have IPC handlers:
 | `get_component_properties` | `_ipc_get_component_properties` | Implemented          |
 | `get_component_pads`       | `_ipc_get_component_pads`       | Implemented          |
 | `save_project`             | `_ipc_save_project`             | Implemented          |
+
+### Board outlines and graphics
+
+These commands operate on the live board in IPC sessions and leave saving
+to the editor. An explicit `boardPath` or `pcbPath` must match the bound
+board. Loss of an IPC session or an unverifiable target stops the operation.
+If a connection breaks during commit and rollback cannot be confirmed,
+inspect the board before retrying.
+
+- Rectangles use a top-left origin, circles use a center, and polygon
+  vertices are absolute. Coordinates support mm, mil and inch. Rounded
+  rectangles use tangent lines and three-point arcs on the nanometre grid.
+  Invalid or self-intersecting outlines are rejected before editing.
+- Replacing an outline creates the new shapes and deletes the old board
+  drawings on Edge.Cuts in one undo step. This includes cutouts. Neither
+  clearing nor replacing removes footprint children or drilled holes.
+- Graphic edits use the existing UUID. A single edit can open a contour.
+  Run DRC after editing individual edges.
+- Hole and pad diameters are always in mm. NPTH pads use mask layers only.
+  PTH pads also include all copper layers. Both use generated footprints.
+- Board text uses the existing IPC handler. Until #668, it only accepts
+  enabled F.SilkS, B.SilkS, F.Cu and B.Cu. Unsupported requests fail.
+  The drawing API requires the corresponding item types and transaction
+  support in both kipy and KiCad. Older IPC versions may lack these.
+
+**Automated contracts** run with `pytest tests/test_ipc_outline.py
+tests/test_ipc_mounting_hole_position.py`. They use kipy messages and
+mock board calls, including partial creation, rejected deletion, wrong
+UUIDs and disconnection.
+
+**Real KiCad** runs separately with
+`KICAD_OUTLINE_CLI=/path/to/kicad-cli pytest -s tests/test_real_ipc_outline.py`.
+This starts a private API server on a disposable board. A separate worker
+exercises all eight commands. The test checks live geometry, injects a
+failure before commit, compares restored UUIDs and data, explicitly saves
+each outline and runs CLI DRC. Tested with kipy 0.9.3 and KiCad 10.99.0
+build 4fe1ca2060. The isolated configuration lacks the MountingHole
+library, which produces two library warnings for the generated footprints.
 
 ### Implemented Backend Features
 
