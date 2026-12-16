@@ -655,7 +655,7 @@ class IPCBackend(KiCADBackend):
         logger.warning("Closing projects via IPC is not supported")
 
     # Board Operations
-    def get_board(self) -> BoardAPI:
+    def get_board(self) -> "IPCBoardAPI":
         """Get board API for real-time manipulation."""
         if not self.is_connected():
             raise ConnectionError("Not connected to KiCAD")
@@ -768,41 +768,49 @@ class IPCBoardAPI(BoardAPI):
             logger.error(f"Failed to set board size: {e}")
             return False
 
+    def get_extents(self, unit: str = "mm") -> Dict[str, Any]:
+        """Use KiCad's stroke-inclusive boxes for board Edge.Cuts drawings."""
+        scale = {"mm": 1000000, "mil": 25400, "inch": 25400000}.get(unit)
+        if not scale:
+            raise ValueError(f"Unsupported unit: {unit}")
+        board = self._get_board()
+        boxes = [
+            self._get_box2_extents(board.get_item_bounding_box(shape))
+            for shape in board.get_shapes()
+            if ipc_layer_name(shape.layer) == "Edge.Cuts"
+        ]
+        left = min((b[0] for b in boxes), default=0)
+        top = min((b[1] for b in boxes), default=0)
+        right = max((b[2] for b in boxes), default=0)
+        bottom = max((b[3] for b in boxes), default=0)
+        return {
+            "left": left / scale,
+            "top": top / scale,
+            "right": right / scale,
+            "bottom": bottom / scale,
+            "width": (right - left) / scale,
+            "height": (bottom - top) / scale,
+            "center": {
+                "x": (left + (right - left) // 2) / scale,
+                "y": (top + (bottom - top) // 2) / scale,
+            },
+            "unit": unit,
+        }
+
     def get_size(self) -> Dict[str, Any]:
         """Get current board size from bounding box."""
         try:
-            board = self._get_board()
-
-            # Get shapes on Edge.Cuts layer to determine board size
-            shapes = board.get_shapes()
-
-            if not shapes:
-                return {"width": 0, "height": 0, "unit": "mm"}
-
-            # Find bounding box of edge cuts
-            from kipy.util.units import to_mm
-
-            min_x = min_y = float("inf")
-            max_x = max_y = float("-inf")
-
-            for shape in shapes:
-                # Check if on Edge.Cuts layer
-                bbox = board.get_item_bounding_box(shape)
-                if bbox:
-                    left, top, right, bottom = self._get_box2_extents(bbox)
-                    min_x = min(min_x, left)
-                    min_y = min(min_y, top)
-                    max_x = max(max_x, right)
-                    max_y = max(max_y, bottom)
-
-            if min_x == float("inf"):
-                return {"width": 0, "height": 0, "unit": "mm"}
-
-            return {"width": to_mm(max_x - min_x), "height": to_mm(max_y - min_y), "unit": "mm"}
-
+            bounds = self.get_extents()
+            return {key: bounds[key] for key in ("width", "height", "unit")}
         except Exception as e:
             logger.error(f"Failed to get board size: {e}")
-            return {"width": 0, "height": 0, "unit": "mm", "error": str(e)}
+            return {
+                "width": 0,
+                "height": 0,
+                "unit": "mm",
+                "error": str(e),
+                "_geometry_error": not isinstance(e, ConnectionError),
+            }
 
     @staticmethod
     def _get_box2_extents(bbox: Any) -> tuple[float, float, float, float]:
