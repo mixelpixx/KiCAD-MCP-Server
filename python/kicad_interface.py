@@ -6262,6 +6262,7 @@ print("ok")
         an unknown net is an error, and padConnection is applied.
         """
         from commands.routing import LENGTH_UNITS_MM
+        from kicad_api.ipc_backend import InvalidLayerError
 
         try:
             layer = params.get("layer", "F.Cu")
@@ -6314,17 +6315,20 @@ print("ok")
                     "errorDetails": f"Net '{net}' does not exist on the board",
                 }
 
-            success = self.ipc_board_api.add_zone(
-                points=formatted_points,
-                layer=layer,
-                net_name=net,
-                clearance=clearance,
-                min_thickness=min_width,
-                priority=priority,
-                fill_mode=fill_type,
-                name=name,
-                pad_connection=pad_connection,
-            )
+            try:
+                success = self.ipc_board_api.add_zone(
+                    points=formatted_points,
+                    layer=layer,
+                    net_name=net,
+                    clearance=clearance,
+                    min_thickness=min_width,
+                    priority=priority,
+                    fill_mode=fill_type,
+                    name=name,
+                    pad_connection=pad_connection,
+                )
+            except InvalidLayerError as e:
+                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
