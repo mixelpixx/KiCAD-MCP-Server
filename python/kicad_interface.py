@@ -871,6 +871,8 @@ class KiCADInterface(SchematicHandlersMixin):
 
     # Commands that can be handled via IPC for real-time updates
     IPC_CAPABLE_COMMANDS = {
+        "get_ratsnest": "_ipc_get_ratsnest",
+        "estimate_airwire_lengths": "_ipc_get_ratsnest",
         # Routing commands
         "route_trace": "_ipc_route_trace",
         "route_arc_trace": "_ipc_route_arc_trace",
@@ -936,6 +938,8 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "get_ratsnest",
+        "estimate_airwire_lengths",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -1574,7 +1578,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "check_clearance",
         "check_courtyard_overlaps",
         "check_placement_clearance",
-        "estimate_airwire_lengths",
         "export_3d",
         "export_3d_cli",
         "export_bom",
@@ -1603,7 +1606,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_net_pads",
         "get_pad_position",
         "get_pads",
-        "get_ratsnest",
         "get_stackup",
         "list_graphics",
         "query_zones",
@@ -6864,6 +6866,39 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_get_ratsnest(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.airwires import live_airwires
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_airwires(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to estimate ratsnest",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_nets_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_nets_list - gets nets with real-time data.
