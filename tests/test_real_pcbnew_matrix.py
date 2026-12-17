@@ -821,6 +821,67 @@ def test_create_project_copies_a_template_board(tmp_path: Path) -> None:
     assert project["sheets"] and "meta" in project
 
 
+def test_route_pad_to_pad_adds_a_via_between_sides_with_renamed_layers() -> None:
+    """With renamed copper layers, a front pad and a back pad are still joined through a via."""
+    import pcbnew
+    from commands.library import LibraryManager
+    from commands.routing import RoutingCommands
+
+    found = LibraryManager().find_footprint("Resistor_SMD:R_0805_2012Metric")
+    if not found:
+        pytest.skip("KiCad's Resistor_SMD footprint library is not installed")
+
+    board = pcbnew.BOARD()
+    board.SetLayerName(pcbnew.F_Cu, "top_layer")
+    board.SetLayerName(pcbnew.B_Cu, "bottom_layer")
+    for ref, x_mm, back in (("R1", 10, False), ("R2", 20, True)):
+        fp = pcbnew.FootprintLoad(*found)
+        fp.SetReference(ref)
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(10)))
+        board.Add(fp)
+        if back:
+            fp.Flip(fp.GetPosition(), False)
+
+    result = RoutingCommands(board=board).route_pad_to_pad(
+        {"fromRef": "R1", "fromPad": "2", "toRef": "R2", "toPad": "1"}
+    )
+
+    assert result["success"] is True, result
+    assert result.get("via_added") is True, result
+    tracks = list(board.GetTracks())
+    vias = [t for t in tracks if t.GetClass() == "PCB_VIA"]
+    segments = [t for t in tracks if t.GetClass() == "PCB_TRACK"]
+    assert len(vias) == 1
+    assert sorted(t.GetLayer() for t in segments) == sorted([pcbnew.F_Cu, pcbnew.B_Cu])
+
+
+def test_placement_clearance_sees_silkscreen_with_real_pcbnew() -> None:
+    """silk_bbox comes from the F.Silkscreen drawings, so overlapping silk is reported."""
+    import pcbnew
+    from commands.component import ComponentCommands
+    from commands.library import LibraryManager
+
+    found = LibraryManager().find_footprint("Resistor_SMD:R_0805_2012Metric")
+    if not found:
+        pytest.skip("KiCad's Resistor_SMD footprint library is not installed")
+
+    board = pcbnew.BOARD()
+    for ref, x_mm in (("R1", 10.0), ("R2", 10.2)):
+        fp = pcbnew.FootprintLoad(*found)
+        fp.SetReference(ref)
+        fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(x_mm), pcbnew.FromMM(10)))
+        board.Add(fp)
+    commands = ComponentCommands(board=board)
+
+    geometry = commands.get_component_geometry({"reference": "R1"})["geometry"]
+    assert geometry["silk_bbox"] is not None
+    assert geometry["fab_bbox"] is not None
+
+    result = commands.check_placement_clearance({"refs": ["R1", "R2"]})
+    assert result["success"] is True, result
+    assert result["summary"].get("silk_overlap", 0) >= 1, result["summary"]
+
+
 def test_create_project_template_rules_survive_reloading_in_the_same_process(
     tmp_path: Path,
 ) -> None:
