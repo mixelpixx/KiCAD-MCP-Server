@@ -1,19 +1,20 @@
-"""
-KiCAD command implementations package
-"""
+"""KiCad commands. File-only tools must be importable without pcbnew."""
 
-from .board import BoardCommands
-from .component import ComponentCommands
-from .design_rules import DesignRuleCommands
-from .export import ExportCommands
-from .project import ProjectCommands
-from .routing import RoutingCommands
+from importlib import import_module
 
-__all__ = [
-    "ProjectCommands",
-    "BoardCommands",
-    "ComponentCommands",
-    "RoutingCommands",
-    "DesignRuleCommands",
-    "ExportCommands",
-]
+_MODULES = {
+    "ProjectCommands": "project",
+    "BoardCommands": "board",
+    "ComponentCommands": "component",
+    "RoutingCommands": "routing",
+    "DesignRuleCommands": "design_rules",
+    "ExportCommands": "export",
+}
+__all__ = list(_MODULES)
+
+
+def __getattr__(name: str):
+    # Keep the package-level exports without loading the board backend on import.
+    if name not in _MODULES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(f".{_MODULES[name]}", __name__), name)
