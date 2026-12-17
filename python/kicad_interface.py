@@ -6453,19 +6453,15 @@ print("ok")
                     "message": "Missing parameters",
                     "errorDetails": "text and position (or x and y in mm) are required",
                 }
-            # ipc_board_api.add_text expects mm
-            to_mm = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
-            if to_mm is None:
-                return {
-                    "success": False,
-                    "message": f"unit must be mm, mil or inch, got {position['unit']!r}",
-                }
-            x = position["x"] * to_mm
-            y = position["y"] * to_mm
+            from utils.geometry import nm, point_nm, unit_scale
+
+            scale = unit_scale(position["unit"])
+            x, y = point_nm(position, scale)
+            size = nm(params.get("size", 1.0), scale, positive=True)
+            thickness = nm(params.get("thickness", 0.15), scale, positive=True)
             layer = params.get("layer", "F.SilkS")
-            size = params.get("size", 1.0)
             rotation = params.get("rotation", 0)
-            style = params.get("style") or "normal"
+            style = params.get("style", "normal")
             if style not in TEXT_STYLES:
                 return {
                     "success": False,
@@ -6474,14 +6470,14 @@ print("ok")
 
             success = self.ipc_board_api.add_text(
                 text=text,
-                x=x,
-                y=y,
+                x=x / 1_000_000,
+                y=y / 1_000_000,
                 layer=layer,
-                size=size,
+                size=size / 1_000_000,
                 rotation=rotation,
                 bold=style == "bold",
                 italic=style == "italic",
-                thickness=params.get("thickness", 0.15),
+                thickness=thickness / 1_000_000,
                 mirror=params.get("mirror", False),
             )
 
@@ -7376,25 +7372,7 @@ print("ok")
         if not self.use_ipc or not self.ipc_board_api:
             return {"success": False, "message": "IPC backend not available"}
 
-        try:
-            success = self.ipc_board_api.add_text(
-                text=params.get("text", ""),
-                x=params.get("x", 0),
-                y=params.get("y", 0),
-                layer=params.get("layer", "F.SilkS"),
-                size=params.get("size", 1.0),
-                rotation=params.get("rotation", 0),
-            )
-            return {
-                "success": success,
-                "message": (
-                    "Text added (visible in KiCAD UI)" if success else "Failed to add text"
-                ),
-                "realtime": True,
-            }
-        except Exception as e:
-            logger.error(f"Error adding text via IPC: {e}")
-            return {"success": False, "message": str(e)}
+        return {**self._ipc_add_text(params), "realtime": True}
 
     def _handle_ipc_list_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """List components using IPC backend"""

@@ -87,6 +87,11 @@ inspect the board before retrying.
   PTH pads also include all copper layers. Both use generated footprints.
 - Board text uses the existing IPC handler. Until #668, it only accepts
   enabled F.SilkS, B.SilkS, F.Cu and B.Cu. Unsupported requests fail.
+  Text size and thickness use the position unit (flat coordinates use mm).
+  For rotated text the handler checks KiCad's serialized board after commit.
+  Some 10.99 builds report the requested angle over IPC but save zero.
+  If verification fails, the handler removes the new text by UUID in a
+  second undoable operation and reports the error.
   The drawing API requires the corresponding item types and transaction
   support in both kipy and KiCad. Older IPC versions may lack these.
 

@@ -623,6 +623,23 @@ class IPCBackend(KiCADBackend):
         return IPCBoardAPI(self._kicad, self._notify_change)
 
 
+def _check_text_rotation(board, uid: str, rotation: float) -> None:
+    # Some nightlies echo the requested angle over IPC but serialize it as zero.
+    import sexpdata
+
+    for item in sexpdata.loads(board.get_as_string()):
+        if not isinstance(item, list) or str(item[0]) != "gr_text":
+            continue
+        fields = {str(v[0]): v[1:] for v in item if isinstance(v, list)}
+        if fields.get("uuid") == [uid]:
+            at = fields["at"]
+            angle = at[2] if len(at) == 3 else 0
+            if math.remainder(angle - rotation, 360) != 0:
+                raise ValueError(f"KiCad serialized text rotation as {angle} instead of {rotation}")
+            return
+    raise RuntimeError("Cannot verify text rotation in the serialized board")
+
+
 class IPCBoardAPI(BoardAPI):
     """
     Board API implementation for IPC backend.
@@ -2025,59 +2042,78 @@ class IPCBoardAPI(BoardAPI):
         thickness: float = 0.15,
         mirror: bool = False,
     ) -> bool:
-        """Add text to the board."""
-        try:
-            from kicad_api.outline import transaction
-            from kipy.board_types import BoardText
-            from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
-            from utils.geometry import nm
+        """Add board text in millimeters. Raise if KiCad cannot honor the request."""
+        from kicad_api.outline import transaction
+        from kipy.board_types import BoardText
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+        from utils.geometry import nm
 
-            board = self._get_board()
+        board = self._get_board()
 
-            # Create text
-            board_text = BoardText()
-            board_text.value = text
-            board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
-            if not math.isfinite(rotation):
-                raise ValueError("Invalid text angle")
-            board_text.attributes.angle = rotation
-            side = nm(size, MM_TO_NM, positive=True)
-            board_text.attributes.size = Vector2.from_xy(side, side)
-            board_text.attributes.stroke_width = nm(thickness, MM_TO_NM, positive=True)
-            board_text.attributes.mirrored = mirror
-            board_text.attributes.bold = bold
-            board_text.attributes.italic = italic
+        if not isinstance(text, str) or not text:
+            raise ValueError("Expected nonempty board text")
+        if not all(isinstance(flag, bool) for flag in (bold, italic, mirror)):
+            raise ValueError("bold, italic and mirror must be boolean")
+        board_text = BoardText()
+        board_text.value = text
+        board_text.position = Vector2.from_xy(nm(x, MM_TO_NM), nm(y, MM_TO_NM))
+        if type(rotation) not in (int, float) or not math.isfinite(rotation):
+            raise ValueError("Invalid text angle")
+        board_text.attributes.angle = rotation
+        side = nm(size, MM_TO_NM, positive=True)
+        board_text.attributes.size = Vector2.from_xy(side, side)
+        stroke = nm(thickness, MM_TO_NM, positive=True)
+        board_text.attributes.stroke_width = stroke
+        board_text.attributes.mirrored = mirror
+        board_text.attributes.bold = bold
+        board_text.attributes.italic = italic
 
-            # Set layer
-            layer_map = {
-                "F.SilkS": BoardLayer.BL_F_SilkS,
-                "B.SilkS": BoardLayer.BL_B_SilkS,
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-            }
-            if layer not in layer_map or layer_map[layer] not in board.get_enabled_layers():
-                raise ValueError(f"Unsupported or disabled text layer: {layer}")
-            board_text.layer = layer_map[layer]
+        # Set layer
+        layer_map = {
+            "F.SilkS": BoardLayer.BL_F_SilkS,
+            "B.SilkS": BoardLayer.BL_B_SilkS,
+            "F.Cu": BoardLayer.BL_F_Cu,
+            "B.Cu": BoardLayer.BL_B_Cu,
+        }
+        if layer not in layer_map or layer_map[layer] not in board.get_enabled_layers():
+            raise ValueError(f"Unsupported or disabled text layer: {layer}")
+        board_text.layer = layer_map[layer]
 
-            # Add text with transaction
-            with transaction(board, f"Added text: {text}"):
-                (created,) = board.create_items(board_text)
-                if (
-                    not created.id.value
-                    or created.layer != board_text.layer
-                    or created.position != board_text.position
-                ):
-                    raise RuntimeError("KiCad returned a different text item")
+        # Add text with transaction
+        with transaction(board, f"Added text: {text}"):
+            (created,) = board.create_items(board_text)
+            attrs = created.attributes
+            if (
+                not created.id.value
+                or created.value != text
+                or created.layer != board_text.layer
+                or created.position != board_text.position
+                or (attrs.size.x, attrs.size.y) != (side, side)
+                or attrs.stroke_width != stroke
+                or math.remainder(attrs.angle - rotation, 360) != 0
+                or (attrs.bold, attrs.italic, attrs.mirrored) != (bold, italic, mirror)
+            ):
+                raise RuntimeError("KiCad returned a different text item")
 
-            self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
+        # The serialized board only includes committed items.
+        if rotation % 360:
+            try:
+                _check_text_rotation(board, created.id.value, rotation)
+            except Exception as error:
+                from kicad_api.outline import delete_graphic
 
-            return True
+                try:
+                    delete_graphic(board, {"uuid": created.id.value})
+                except Exception as cleanup:
+                    raise RuntimeError(
+                        f"{error}. Could not confirm removal of {created.id.value}: {cleanup}"
+                    ) from error
+                raise
 
-        except Exception as e:
-            logger.error(f"Failed to add text: {e}")
-            return False
+        self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
+
+        return True
 
     def get_tracks(self) -> List[Dict[str, Any]]:
         """Get all tracks on the board."""

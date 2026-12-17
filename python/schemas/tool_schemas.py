@@ -762,6 +762,9 @@ BOARD_TOOLS = [
                     "minimum": 0.1,
                     "default": 1.0,
                 },
+                "rotation": {"type": "number", "description": "Text rotation in degrees"},
+                "style": {"type": "string", "enum": ["normal", "italic", "bold"]},
+                "mirror": {"type": "boolean", "description": "Mirror the text"},
                 "thickness": {
                     "type": "number",
                     "description": "Text thickness in millimeters",
