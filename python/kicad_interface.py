@@ -885,6 +885,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
         "summarize_net_copper": "_ipc_summarize_net_copper",
+        "check_courtyard_overlaps": "_ipc_check_courtyard_overlaps",
         # Zone commands
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
@@ -945,6 +946,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_component_pads",
         "summarize_vias",
         "summarize_net_copper",
+        "check_courtyard_overlaps",
     }
 
     def _warn_footprint_update_loss(
@@ -1578,7 +1580,6 @@ class KiCADInterface(SchematicHandlersMixin):
     _BOARD_READS_WITHOUT_IPC = {
         "audit_via_nets",
         "check_clearance",
-        "check_courtyard_overlaps",
         "check_placement_clearance",
         "estimate_airwire_lengths",
         "export_3d",
@@ -7026,6 +7027,40 @@ print("ok")
         if board is None:
             return self._ipc_no_open_board()
         return summarize_net_copper_ipc(board, params)
+
+    def _ipc_check_courtyard_overlaps(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_courtyard import live_courtyards
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_courtyards(board, params)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to check courtyard overlaps",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_nets_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_nets_list - gets nets with real-time data.
