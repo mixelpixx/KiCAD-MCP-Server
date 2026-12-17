@@ -392,6 +392,7 @@ _NOT_LIVE_BOARD_COMMANDS = {
             "update_symbol_from_library",
             "add_library_symbol_property",
             "create_footprint",
+            "create_footprint_from_image",
             "edit_footprint_pad",
             "add_footprint_3d_model",
             "import_3d_model",
