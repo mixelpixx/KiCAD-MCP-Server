@@ -41,7 +41,6 @@ preload_pymupdf()
 
 import sexpdata
 from annotations import AnnotationLoader
-from commands.schematic_handlers import SchematicHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -394,6 +393,8 @@ elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
     print(json.dumps(error_response))
     sys.exit(1)
 
+from commands.schematic import SchematicLoadError, SchematicManager
+
 # Import command handlers
 try:
     logger.info("Importing command handlers...")
@@ -437,10 +438,10 @@ try:
     from commands.pcb_import import PcbImportCommands
     from commands.project import ProjectCommands
     from commands.routing import RoutingCommands
-    from commands.schematic import SchematicLoadError, SchematicManager
     from commands.schematic_batch import SchematicBatchCommands
     from commands.schematic_declutter import SchematicDeclutterCommands
     from commands.schematic_field_layout import SchematicFieldLayoutCommands
+    from commands.schematic_handlers import SchematicHandlersMixin
     from commands.schematic_hierarchy import SchematicHierarchyCommands
     from commands.schematic_lint import SchematicLintCommands
     from commands.schematic_rectangles import (
@@ -462,14 +463,18 @@ try:
 
     logger.info("Successfully imported all command handlers")
 except ImportError as e:
-    logger.error(f"Failed to import command handlers: {e}")
-    error_response = {
-        "success": False,
-        "message": "Failed to import command handlers",
-        "errorDetails": str(e),
-    }
-    print(json.dumps(error_response))
-    sys.exit(1)
+    if USE_IPC_BACKEND and e.name == "pcbnew":
+        # KiCad 11 has no SWIG module. Keep the native IPC routes available.
+        SchematicHandlersMixin = object  # type: ignore[misc,assignment]
+    else:
+        logger.error(f"Failed to import command handlers: {e}")
+        error_response = {
+            "success": False,
+            "message": "Failed to import command handlers",
+            "errorDetails": str(e),
+        }
+        print(json.dumps(error_response))
+        sys.exit(1)
 
 
 class KiCADInterface(SchematicHandlersMixin):
@@ -505,6 +510,14 @@ class KiCADInterface(SchematicHandlersMixin):
                 logger.warning(f"Could not get IPC board API: {e}")
         else:
             logger.info("Initializing with SWIG backend")
+
+        if SchematicHandlersMixin is object:
+            self.command_routes = dict(
+                _warmup=self._handle_warmup,
+                get_backend_info=self._handle_get_backend_info,
+                route_differential_pair=self._ipc_route_differential_pair,
+            )
+            return
 
         logger.info("Initializing command handlers...")
 
@@ -874,6 +887,7 @@ class KiCADInterface(SchematicHandlersMixin):
     IPC_CAPABLE_COMMANDS = {
         # Routing commands
         "route_trace": "_ipc_route_trace",
+        "route_differential_pair": "_ipc_route_differential_pair",
         "route_arc_trace": "_ipc_route_arc_trace",
         "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
@@ -1501,6 +1515,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "group_components",
         "edit_component",
         "route_trace",
+        "route_differential_pair",
         "route_arc_trace",
         "route_pad_to_pad",
         "add_via",
@@ -1548,7 +1563,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "move_footprint_text",
         "place_component_array",
         "replace_board_outline",
-        "route_differential_pair",
         "set_board_origin",
         "set_design_rules",
         "set_net_color",
@@ -1570,7 +1584,6 @@ class KiCADInterface(SchematicHandlersMixin):
     _IPC_ALTERNATIVES = {
         "batch_move_components": "move_component for each component",
         "place_component_array": "place_component for each position",
-        "route_differential_pair": "route_trace for each trace of the pair",
     }
 
     # Board reads with no IPC route: they answer from the server's SWIG copy or
@@ -6126,6 +6139,39 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC route_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_route_differential_pair(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Add both traces to the live board in one undo step."""
+        from kicad_api.ipc_backend import InvalidLayerError
+
+        positive = params.get("positiveNet") or params.get("netPos")
+        negative = params.get("negativeNet") or params.get("netNeg")
+        if not all(isinstance(n, str) and n.strip() for n in (positive, negative)):
+            return {
+                "success": False,
+                "message": "Missing parameters",
+                "errorDetails": "positiveNet and negativeNet are required",
+            }
+        try:
+            pair = self.ipc_board_api.add_differential_pair(
+                positive,
+                negative,
+                params.get("startPos"),
+                params.get("endPos"),
+                params.get("layer", "F.Cu"),
+                params.get("width"),
+                params.get("gap"),
+            )
+            return {"success": True, "message": "Added differential pair traces", "diffPair": pair}
+        except InvalidLayerError as e:
+            return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
+        except Exception as e:
+            logger.error("IPC differential pair failed: %s", e)
+            return {
+                "success": False,
+                "message": "Failed to route differential pair",
+                "errorDetails": str(e),
+            }
 
     def _ipc_route_arc_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_arc_trace - adds copper arc with real-time UI update"""
