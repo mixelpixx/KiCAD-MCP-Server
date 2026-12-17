@@ -1,17 +1,28 @@
 """Shared geometry helpers for the read-only PDN and EMC board queries.
 
 The helpers stay free of command routing so each query can be tested with a
-mocked pcbnew board. Thickness and coordinates coming out of pcbnew are
-nanometres (KiCad 6+ internal units).
+mocked board. Thickness and coordinates are nanometres (KiCad 6+ internal
+units) on both the SWIG and the IPC path.
+
+``pcbnew`` is optional: KiCad 11 has no SWIG bindings, and the IPC path of
+these queries must import without them. The SWIG-only helpers look the
+module up when called and fall back to KiCad 9/10 values without it.
 """
 
+import importlib
 from typing import Any, Dict, Optional, Tuple
-
-import pcbnew
 
 NM_PER_MM = 1_000_000
 
 _UNIT_TO_MM = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}
+
+
+def _pcbnew() -> Any:
+    """The SWIG ``pcbnew`` module, or None where KiCad has no SWIG bindings."""
+    try:
+        return importlib.import_module("pcbnew")
+    except ImportError:
+        return None
 
 
 def no_board() -> Dict[str, Any]:
@@ -46,8 +57,8 @@ def nm_to_mm(value: Any) -> Optional[float]:
 
 
 def pcb_const(name: str, default: int) -> int:
-    """Read a pcbnew integer constant, falling back when the stub returns a mock."""
-    value = getattr(pcbnew, name, default)
+    """Read a pcbnew integer constant, falling back without pcbnew or on a stub mock."""
+    value = getattr(_pcbnew(), name, default)
     parsed = as_int(value)
     return default if parsed is None else parsed
 
@@ -174,8 +185,13 @@ def xy_mm(position: Any) -> Optional[Tuple[float, float]]:
 
 
 def is_via(item: Any) -> bool:
-    """True when ``item`` is a pcbnew via rather than a track segment."""
-    marker = getattr(pcbnew, "PCB_VIA_T", None)
+    """True when ``item`` is a pcbnew via rather than a track segment.
+
+    Without pcbnew there are no SWIG items, so nothing is a SWIG via.
+    """
+    marker = getattr(_pcbnew(), "PCB_VIA_T", None)
+    if marker is None:
+        return False
     try:
         return item.Type() == marker
     except Exception:
