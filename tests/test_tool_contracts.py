@@ -25,10 +25,9 @@ except ImportError:
     jsonschema = None
 
 bt = pytest.importorskip("kipy.board_types")
-from kipy.geometry import Angle, Vector2
-
 import kicad_interface as worker
 from kicad_api.ipc_backend import IPCBoardAPI
+from kipy.geometry import Angle, Vector2
 
 FIXTURES = Path(__file__).parent / "fixtures"
 CONTRACTS = json.loads((FIXTURES / "tool_contracts.json").read_text())
