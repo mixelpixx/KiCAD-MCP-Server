@@ -2007,7 +2007,22 @@ class EagleCommands:
         self._create_project_file(pro_path, safe_name, sch_uuid)
         results["project_path"] = pro_path
 
-        # 4. Ground-truth ERC via kicad-cli, after the .kicad_pro and libraries
+        # 4. Link the board to the schematic: footprint library and links,
+        #    schematic net names and values, Eagle design rules.  Text edits
+        #    and kicad-cli only (see commands/eagle_board_link.py).  Opt out
+        #    with link_board=False.
+        if pcb_ok and sch_ok and self._kicad_cli and params.get("link_board", True):
+            try:
+                from commands.eagle_board_link import link_board
+
+                results["board_link"] = link_board(
+                    pcb_out, sch_out, board_file, safe_name, self._kicad_cli
+                )
+            except Exception as e:  # noqa: BLE001 - never fail the import itself
+                logger.exception("Eagle board linking failed")
+                results.setdefault("warnings", []).append(f"Board linking failed: {e}")
+
+        # 5. Ground-truth ERC via kicad-cli, after the .kicad_pro and libraries
         # exist (otherwise ERC cannot resolve the project symbol library). dangling_wires above counts against
         # the importer's own connection model, which can accept endpoints (label
         # anchors, synthesized pin points) that eeschema does not — so it can
