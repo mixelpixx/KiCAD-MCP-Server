@@ -1,0 +1,154 @@
+"""import_svg_logo reads compact arc flags and smooth curves as the SVG grammar defines them.
+
+Each case pairs a path with the same shape written out in full, so the expected
+points come from the plain C, Q and spaced-flag A forms.
+
+Path data grammar: https://www.w3.org/TR/SVG2/paths.html#PathDataBNF
+Reflected control points: https://www.w3.org/TR/SVG2/paths.html#ReflectedControlPoints
+"""
+
+import re
+import sys
+from pathlib import Path
+from typing import List, Tuple
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
+
+from commands.svg_import import (  # noqa: E402
+    _parse_path_tokens,
+    _tokenize_path,
+    import_svg_to_pcb,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def _subpaths(d: str) -> List[List[Tuple[float, float]]]:
+    return _parse_path_tokens(_tokenize_path(d))
+
+
+def _assert_same_shape(d: str, written_out: str) -> None:
+    actual, expected = _subpaths(d), _subpaths(written_out)
+    assert [len(p) for p in actual] == [len(p) for p in expected]
+    for actual_points, expected_points in zip(actual, expected):
+        for point, expected_point in zip(actual_points, expected_points):
+            assert point == pytest.approx(expected_point)
+
+
+@pytest.mark.parametrize(
+    "d, written_out",
+    [
+        pytest.param("M2 8a6 6 0 0112 0z", "M2 8a6 6 0 0 1 12 0z", id="both-flags-joined-to-x"),
+        pytest.param("M2 8A6 6 0 0114 8z", "M2 8A6 6 0 0 1 14 8z", id="absolute"),
+        pytest.param("M2 8a6 6 0 01-1 5z", "M2 8a6 6 0 0 1 -1 5z", id="signed-x"),
+        pytest.param("M2 8a6 6 0 10.5.5z", "M2 8a6 6 0 1 0 .5 .5z", id="decimals-without-zero"),
+        pytest.param("M2 8a6 6 0 0 112 0z", "M2 8a6 6 0 0 1 12 0z", id="only-sweep-joined"),
+        pytest.param("M2 8a6 6 0 0,112,0z", "M2 8a6 6 0 0 1 12 0z", id="comma-between-flags"),
+        pytest.param("M2 8a6 6 0 011e1 0z", "M2 8a6 6 0 0 1 10 0z", id="exponent-in-x"),
+        pytest.param(
+            "M2 8a6 6 0 0112 0 6 6 0 01-12 0z",
+            "M2 8a6 6 0 0 1 12 0a6 6 0 0 1 -12 0z",
+            id="second-arc-without-a-letter",
+        ),
+        pytest.param(
+            "M2 8a6 6 0 0112 0l1 10a3 3 0 11-2 0z",
+            "M2 8a6 6 0 0 1 12 0l1 10a3 3 0 1 1 -2 0z",
+            id="arc-after-another-command",
+        ),
+    ],
+)
+def test_compact_arc_flags(d: str, written_out: str) -> None:
+    _assert_same_shape(d, written_out)
+
+
+@pytest.mark.parametrize("flags", ["2 1", "0 -1", "0 z"])
+def test_invalid_arc_flag_is_refused(flags: str) -> None:
+    with pytest.raises(ValueError, match="arc flag"):
+        _subpaths(f"M2 8a6 6 0 {flags} 12 0z")
+
+
+@pytest.mark.parametrize(
+    "d, written_out",
+    [
+        pytest.param(
+            "M0 0C0 10 10 10 10 0S20 -10 20 0", "M0 0C0 10 10 10 10 0C10 -10 20 -10 20 0", id="C-S"
+        ),
+        pytest.param(
+            "M1 1c0 10 10 10 10 0s10 -10 10 0", "M1 1c0 10 10 10 10 0c0 -10 10 -10 10 0", id="c-s"
+        ),
+        pytest.param(
+            "M0 0C0 10 10 10 10 0S20 -10 20 0S30 5 30 0",
+            "M0 0C0 10 10 10 10 0C10 -10 20 -10 20 0C20 10 30 5 30 0",
+            id="C-S-S",
+        ),
+        pytest.param(
+            "M0 0C0 10 10 10 10 0S20 -10 20 0 30 5 30 0",
+            "M0 0C0 10 10 10 10 0C10 -10 20 -10 20 0C20 10 30 5 30 0",
+            id="C-S-without-second-letter",
+        ),
+        pytest.param("M0 0Q5 10 10 0T20 0", "M0 0Q5 10 10 0Q15 -10 20 0", id="Q-T"),
+        pytest.param("M1 1q5 10 10 0t10 0", "M1 1q5 10 10 0q5 -10 10 0", id="q-t"),
+        pytest.param(
+            "M0 0Q5 10 10 0T20 0T30 0", "M0 0Q5 10 10 0Q15 -10 20 0Q25 10 30 0", id="Q-T-T"
+        ),
+        pytest.param(
+            "M0 0Q5 10 10 0T20 0 30 0",
+            "M0 0Q5 10 10 0Q15 -10 20 0Q25 10 30 0",
+            id="Q-T-without-second-letter",
+        ),
+    ],
+)
+def test_smooth_curve_reflects_the_previous_control_point(d: str, written_out: str) -> None:
+    _assert_same_shape(d, written_out)
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param("M10 0", id="M"),
+        pytest.param("M0 0C0 10 10 10 10 5L10 0", id="C-L"),
+        pytest.param("M0 0C0 10 10 10 10 5M10 0", id="C-M"),
+        pytest.param("M0 0Q5 10 10 5V0", id="Q-V"),
+        pytest.param("M0 0C0 10 10 10 10 5A5 5 0 0 1 10 0", id="C-A"),
+        pytest.param("M10 0C0 10 10 10 10 5z", id="C-z"),
+    ],
+)
+def test_smooth_curve_after_another_command_starts_at_the_current_point(before: str) -> None:
+    """Only a curve of the same degree directly before S or T supplies a control point."""
+    _assert_same_shape(f"{before}S20 -10 20 0", f"{before}C10 0 20 -10 20 0")
+    _assert_same_shape(f"{before}T20 0", f"{before}Q10 0 20 0")
+
+
+def test_smooth_curve_ignores_a_control_point_of_the_other_degree() -> None:
+    _assert_same_shape("M0 0Q5 10 10 0S20 -10 20 0", "M0 0Q5 10 10 0C10 0 20 -10 20 0")
+    _assert_same_shape("M0 0C0 10 10 10 10 0T20 0", "M0 0C0 10 10 10 10 0Q10 0 20 0")
+
+
+def test_joined_numbers_outside_arcs_are_unchanged() -> None:
+    assert _subpaths("M.5.5L1e1-2.5.5.25zm1 1l1 0") == [
+        [(0.5, 0.5), (10.0, -2.5), (0.5, 0.25), (0.5, 0.5)],
+        [(1.5, 1.5), (2.5, 1.5)],
+    ]
+
+
+def test_import_writes_a_logo_with_compact_flags_and_a_smooth_curve(tmp_path: Path) -> None:
+    svg = tmp_path / "logo.svg"
+    svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path d="M2 8a6 6 0 0112 0z"/><path d="M2 8Q5 18 8 8T14 8z"/></svg>',
+        encoding="utf-8",
+    )
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb\n)\n", encoding="utf-8")
+
+    result = import_svg_to_pcb(str(pcb), str(svg), x_mm=0, y_mm=0, width_mm=12)
+
+    assert result["success"] is True, result
+    assert result["polygon_count"] == 2
+    ys = [float(y) for y in re.findall(r"\(xy \S+ (\S+)\)", pcb.read_text(encoding="utf-8"))]
+    # The arc reaches 6 above the baseline. Q bulges 5 below it and T mirrors that above.
+    assert min(ys) == pytest.approx(0)
+    assert max(ys) == pytest.approx(11)
+    assert result["logo_height_mm"] == pytest.approx(11)

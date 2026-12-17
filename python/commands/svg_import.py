@@ -36,15 +36,41 @@ Polygon = List[Point]
 # ---------------------------------------------------------------------------
 _TOKEN_RE = re.compile(r"([MmZzLlHhVvCcSsQqTtAa])|([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)")
 
+# An arc flag is exactly one character, "0" or "1", so it may be joined to what
+# follows: "a6 6 0 0112 0" is rx=6 ry=6 rotation=0 large=0 sweep=1 x=12 y=0.
+# https://www.w3.org/TR/SVG2/paths.html#PathDataBNF
+_ARC_FLAG_RE = re.compile(r"[\s,]*([01])")
+_ARC_ARG_COUNT = 7
+_ARC_FLAG_POSITIONS = (3, 4)
+
 
 def _tokenize_path(d: str) -> List[str]:
-    tokens = []
-    for tok, num in _TOKEN_RE.findall(d):
-        if tok:
-            tokens.append(tok)
-        elif num:
-            tokens.append(num)
-    return tokens
+    tokens: List[str] = []
+    in_arc = False
+    arg_index = 0  # numbers read since the last command letter
+    pos = 0
+    while True:
+        if in_arc and arg_index % _ARC_ARG_COUNT in _ARC_FLAG_POSITIONS:
+            flag = _ARC_FLAG_RE.match(d, pos)
+            if not flag:
+                raise ValueError(
+                    f"Invalid SVG path: expected arc flag 0 or 1 at {d[pos:pos + 20]!r}"
+                )
+            tokens.append(flag.group(1))
+            arg_index += 1
+            pos = flag.end()
+            continue
+
+        match = _TOKEN_RE.search(d, pos)
+        if not match:
+            return tokens
+        tokens.append(match.group())
+        pos = match.end()
+        if match.group(1):
+            in_arc = match.group(1) in "Aa"
+            arg_index = 0
+        else:
+            arg_index += 1
 
 
 def _parse_path_tokens(tokens: List[str]) -> List[Polygon]:
@@ -164,7 +190,6 @@ def _parse_path_tokens(tokens: List[str]) -> List[Polygon]:
         else:
             cmd = tok
             i += 1
-            last_ctrl = None  # reset smooth control on new command letter
 
         rel = cmd.islower()
 
@@ -471,9 +496,11 @@ def _bounding_box(polygons: List[Polygon]) -> Tuple[float, float, float, float]:
 
 
 # ---------------------------------------------------------------------------
-# gr_poly builder
+# Board and footprint polygon builder
 # ---------------------------------------------------------------------------
-def _build_gr_poly(points: List[Point], layer: str, stroke_width: float, filled: bool) -> str:
+def build_polygon(
+    points: List[Point], layer: str, stroke_width: float, filled: bool, *, footprint: bool = False
+) -> str:
     pts_lines = []
     row: List[str] = []
     for i, (x, y) in enumerate(points):
@@ -485,7 +512,7 @@ def _build_gr_poly(points: List[Point], layer: str, stroke_width: float, filled:
     uid = str(uuid.uuid4())
     lines = (
         [
-            "\t(gr_poly",
+            "\t(fp_poly" if footprint else "\t(gr_poly",
             "\t\t(pts",
         ]
         + pts_lines
@@ -590,7 +617,7 @@ def import_svg_to_pcb(
         for poly in scaled:
             if len(poly) < 2:
                 continue
-            gr_lines.append(_build_gr_poly(poly, layer, stroke_width, filled))
+            gr_lines.append(build_polygon(poly, layer, stroke_width, filled))
 
         if not gr_lines:
             return {"success": False, "message": "No valid polygons after scaling"}
