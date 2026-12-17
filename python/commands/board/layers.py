@@ -104,6 +104,11 @@ class BoardLayerCommands:
                 # their canonical names — no manual naming needed for the
                 # default case.
                 needed_count = 2 + ordinal  # F.Cu + B.Cu + inner layers
+                # KiCad only accepts an even copper-layer count: a board saved
+                # with 5 copper layers no longer opens ("5 is not a valid layer
+                # count"). Round up, enabling the next inner layer as its pair.
+                if needed_count % 2:
+                    needed_count += 1
                 if needed_count > self.board.GetCopperLayerCount():
                     self.board.SetCopperLayerCount(needed_count)
             elif position == "top":
@@ -138,6 +143,14 @@ class BoardLayerCommands:
                     "number": number,
                 },
                 "copperLayerCount": self.board.GetCopperLayerCount(),
+                **(
+                    {
+                        "note": "KiCad needs an even number of copper layers, so the "
+                        "next inner layer was enabled as well"
+                    }
+                    if position == "inner" and int(number) % 2
+                    else {}
+                ),
             }
 
         except Exception as e:

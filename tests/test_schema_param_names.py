@@ -60,9 +60,8 @@ pytestmark = [
 # zod-declared (or object-literal-sent) keys the Python handler never reads.
 KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {
     "align_components": {"alignmentType", "referenceComponent"},
-    "duplicate_component": {"count", "offset"},
     "list_libraries": {"search_paths"},
-    "place_component_array": {"columnSpacing", "footprint", "rowSpacing", "startReference"},
+    "place_component_array": {"footprint"},
     "set_design_rules": {"courtyardClearance", "requireCourtyard"},
 }
 
