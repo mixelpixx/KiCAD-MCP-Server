@@ -139,10 +139,13 @@ def _make_sheet_pin_text(
 ) -> str:
     """Generate a sheet pin S-expression as formatted text (indented for inside sheet block).
 
-    orientation: 0=right side of sheet box, 180=left side.
+    orientation: 0=right side of sheet box, 180=left side, 90=top, 270=bottom.
+    The name text runs from the pin into the box, as eeschema writes it
+    (SCH_SHEET_PIN::SetSide): right and top pins are right-justified, left
+    and bottom pins left-justified.
     """
     uid = str(uuid.uuid4())
-    justify = "left" if orientation == 0 else "right"
+    justify = "left" if orientation in (180, 270) else "right"
     return (
         f'\t\t(pin "{escape_sexpr_string(pin_name)}" {pin_type}\n'
         f"\t\t\t(at {position[0]} {position[1]} {orientation})\n"

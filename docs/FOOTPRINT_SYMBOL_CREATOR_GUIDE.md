@@ -2,7 +2,7 @@
 
 Added in: v2.2.1-alpha (PRs #48, #49, contributor: @Kletternaut)
 
-When existing KiCAD libraries don't have the component you need, these 8 tools let you create custom footprints and symbols programmatically. This enables automated part creation for custom PCB designs, specialized components, or rapid prototyping workflows where manual library editing would be time-consuming.
+When existing KiCAD libraries don't have the component you need, these tools let you create custom footprints and symbols programmatically. This enables automated part creation for custom PCB designs, specialized components, or rapid prototyping workflows where manual library editing would be time-consuming.
 
 ## Part 1: Footprint Creator
 
@@ -56,6 +56,44 @@ Each pad object in the `pads` array supports:
 - **SMD (smd)**: Surface-mount pads for components that sit on top of the PCB. Default layers: F.Cu, F.Paste, F.Mask
 - **THT (thru_hole)**: Through-hole pads for components with leads that pass through the PCB. Requires `drill` parameter. Default layers: \*.Cu, F.Mask, B.Mask
 - **NPTH (np_thru_hole)**: Non-plated through-holes for mechanical mounting. Requires `drill` parameter. Default layers: \*.Mask
+
+### create_footprint_from_image
+
+Convert a PNG or JPEG logo into a reusable silkscreen footprint. For example, ask
+“Make a 15 mm wide footprint from logo.png in my Art.pretty library.”
+
+```json
+{
+  "imagePath": "/project/logo.png",
+  "libraryPath": "/project/Art.pretty",
+  "name": "Logo_15mm",
+  "width": 15
+}
+```
+
+The tool creates `Art.pretty/Logo_15mm.kicad_mod` and returns its path, width and
+height in mm, layer and polygon count. It crops blank margins before scaling,
+preserves aspect ratio and centres the artwork at the footprint origin. Filled
+`fp_poly` shapes leave holes open. The logo has no pads, is excluded from the BOM
+and position files, and can be placed later without changing the current board.
+
+| Optional parameter | Default   | Effect                                                               |
+| ------------------ | --------- | -------------------------------------------------------------------- |
+| `threshold`        | `128`     | Grayscale values below this integer (0–255) become ink.              |
+| `invert`           | `false`   | Use light pixels as ink. Fully transparent pixels always stay blank. |
+| `layer`            | `F.SilkS` | Choose `B.SilkS` for a logo readable from the back.                  |
+| `overwrite`        | `false`   | Allow replacing an existing footprint of the same name.              |
+
+Use high-contrast artwork up to 16 megapixels. If tracing exceeds 100,000
+horizontal foreground runs, reduce noise or resize the image. Check fine lines
+and gaps against your fabricator's silkscreen limits. To preview the example,
+open the footprint in KiCad or export the silk layer to an existing directory.
+
+```sh
+kicad-cli fp export svg --fp Logo_15mm --layers F.SilkS -o /project /project/Art.pretty
+```
+
+For SVG input placed directly on a board, see [import_svg_logo](SVG_IMPORT_GUIDE.md).
 
 ### edit_footprint_pad
 
