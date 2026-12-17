@@ -6,6 +6,7 @@ unlike the DRC dialog, whose default is to refill first.
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,7 +241,7 @@ def test_run_drc_creates_report_parent_dir(tmp_path, monkeypatch):
     assert report_path.read_text() == "text report"
 
 
-@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+@pytest.mark.parametrize("link", [os.symlink, os.link])
 @pytest.mark.parametrize("destination", ["b_drc_violations.json", "report.txt"])
 def test_run_drc_replaces_links_substituted_during_cli(tmp_path, monkeypatch, link, destination):
     import subprocess
@@ -253,7 +254,7 @@ def test_run_drc_replaces_links_substituted_during_cli(tmp_path, monkeypatch, li
 
     def substitute(cmd, **kwargs):
         if "json" in cmd:
-            getattr(tmp_path / destination, link)(board)
+            link(board, tmp_path / destination)
         return cli(cmd, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", substitute)
