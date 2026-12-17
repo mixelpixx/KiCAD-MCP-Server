@@ -367,11 +367,18 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .describe(
           "Which placement strategies to combine (default: ['grid']). Pass ['grid', 'around_refs', 'in_zones'] for full coverage.",
         ),
-      viaSize: z.number().optional().describe("Via pad diameter in mm (default 0.6)."),
+      viaSize: z
+        .number()
+        .optional()
+        .describe(
+          "Via pad diameter in mm (default 0.6). Refused below the board's minimum via diameter or annular ring.",
+        ),
       viaDrill: z
         .number()
         .optional()
-        .describe("Via drill diameter in mm (default 0.3). Must be smaller than viaSize."),
+        .describe(
+          "Via drill diameter in mm (default 0.3). Must be smaller than viaSize; refused below the board's minimum drill.",
+        ),
       clearance: z
         .number()
         .optional()
@@ -399,6 +406,12 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .number()
         .optional()
         .describe("Gap between a via's copper and the board edge in mm (default 0.5)."),
+      verifyWithDrc: z
+        .boolean()
+        .optional()
+        .describe(
+          "Check the placed vias with kicad-cli DRC (all rules, custom .kicad_dru ones included) and remove the ones it flags, running DRC again while a type is at kicad-cli's 199-per-type report limit. Rules come from the saved .kicad_pro / .kicad_dru: save the project first if they changed in this session (default false).",
+        ),
       maxVias: z
         .number()
         .int()
