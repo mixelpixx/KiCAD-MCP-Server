@@ -18,6 +18,9 @@ Two paths:
 import logging
 import os
 import re
+import stat
+import tempfile
+from contextlib import suppress
 from typing import Any, Dict, Optional, Tuple
 
 from utils.paren_match import match_paren
@@ -57,18 +60,20 @@ def _origin_request(params: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], D
     try:
         x = float(x)
         y = float(y)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return _failure("x and y must be numeric"), {}
 
     unit = params.get("unit", "mm")
     if unit not in _UNIT_FACTORS:
         return _failure(f"unit must be one of: {', '.join(_UNIT_FACTORS)}"), {}
     factor = _UNIT_FACTORS[unit]
-    return None, {
-        "type": origin_type,
-        "x_nm": int(round(x * factor)),
-        "y_nm": int(round(y * factor)),
-    }
+    try:
+        x_nm, y_nm = round(x * factor), round(y * factor)
+    except (ValueError, OverflowError):
+        return _failure("x and y must be finite after conversion to nanometres"), {}
+    if not all(-(2**31) <= nm < 2**31 for nm in (x_nm, y_nm)):
+        return _failure("x and y must fit KiCad's signed 32-bit nanometre range"), {}
+    return None, {"type": origin_type, "x_nm": x_nm, "y_nm": y_nm}
 
 
 def _kinds(origin_type: str) -> Tuple[str, ...]:
@@ -100,7 +105,7 @@ def _mm_text(nm: int) -> str:
 
 
 def _depth_at(text: str, index: int) -> int:
-    """Open-paren depth just before ``index``, ignoring quoted text."""
+    """Open-paren depth just before ``index``, or -1 inside a quoted string."""
     depth = 0
     in_string = False
     i = 0
@@ -119,12 +124,12 @@ def _depth_at(text: str, index: int) -> int:
         elif ch == ")":
             depth -= 1
         i += 1
-    return depth
+    return -1 if in_string else depth
 
 
 def _board_root(text: str) -> Optional[Tuple[int, int]]:
     """Inclusive span of the ``(kicad_pcb ...)`` list, or None for any other file."""
-    stripped = text.lstrip()
+    stripped = text.removeprefix("\ufeff").lstrip()
     if not stripped.startswith("(kicad_pcb") or stripped[len("(kicad_pcb")] not in " \t\r\n)":
         return None
     start = len(text) - len(stripped)
@@ -144,9 +149,16 @@ def _setup_span(text: str, root: Tuple[int, int]) -> Optional[Tuple[int, int]]:
     return None
 
 
+def _setup_child(setup: str, pattern: str) -> Optional[re.Match]:
+    for match in re.finditer(pattern, setup):
+        if _depth_at(setup, match.start()) == 1:
+            return match
+    return None
+
+
 def _find_origin(setup: str, kind: str) -> Optional[re.Match]:
     token = _TOKENS[kind]
-    return re.search(r"\(" + token + r"\s+" + _NUMBER + r"\s+" + _NUMBER + r"\s*\)", setup)
+    return _setup_child(setup, r"\(" + token + r"\s+" + _NUMBER + r"\s+" + _NUMBER + r"\s*\)")
 
 
 def _read_origins(text: str) -> Optional[Dict[str, Dict[str, float]]]:
@@ -171,12 +183,17 @@ def _write_origin(text: str, kind: str, x_nm: int, y_nm: int) -> Optional[str]:
     root = _board_root(text)
     if root is None:
         return None
+    newline = "\r\n" if "\r\n" in text else "\n"
     entry = f"({_TOKENS[kind]} {_mm_text(x_nm)} {_mm_text(y_nm)})"
 
     span = _setup_span(text, root)
     if span is None:
         close = root[1]
-        return text[:close] + f"\n\t(setup\n\t\t{entry}\n\t)\n" + text[close:]
+        return (
+            text[:close]
+            + f"{newline}\t(setup{newline}\t\t{entry}{newline}\t){newline}"
+            + text[close:]
+        )
 
     start, end = span
     setup = text[start : end + 1]
@@ -185,26 +202,35 @@ def _write_origin(text: str, kind: str, x_nm: int, y_nm: int) -> Optional[str]:
         setup = setup[: existing.start()] + entry + setup[existing.end() :]
     else:
         # KiCad writes the origins just before (pcbplotparams ...).
-        anchor = setup.find("(pcbplotparams")
+        grid = _find_origin(setup, "grid") if kind == "aux" else None
+        following = grid or _setup_child(setup, r"\(pcbplotparams(?=[\s)])")
+        anchor = following.start() if following else -1
         line = setup.rfind("\n", 0, anchor) + 1 if anchor >= 0 else 0
         if anchor >= 0 and line > 0 and setup[line:anchor].strip() == "":
-            setup = setup[:line] + setup[line:anchor] + entry + "\n" + setup[line:]
+            setup = setup[:line] + setup[line:anchor] + entry + newline + setup[line:]
+        elif grid:
+            setup = setup[:anchor] + entry + " " + setup[anchor:]
         else:
             close = len(setup) - 1
-            setup = setup[:close].rstrip() + f"\n\t\t{entry}\n\t" + setup[close:]
+            setup = setup[:close].rstrip() + f"{newline}\t\t{entry}{newline}\t" + setup[close:]
     return text[:start] + setup + text[end + 1 :]
 
 
 def _write_board_text(path: str, text: str) -> None:
     """Replace the board file in one step, keeping its line endings."""
-    temporary = path + ".mcp-tmp"
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="", dir=os.path.dirname(path), delete=False
+    )
     try:
-        with open(temporary, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        with temporary:
+            temporary.write(text)
+        os.chmod(temporary.name, mode)
+        os.replace(temporary.name, path)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary.name)
+        raise
 
 
 # --------------------------------------------------------------------------
@@ -223,6 +249,7 @@ def set_board_origin_ipc(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     error, request = _origin_request(params)
     if error:
         return error
+    changed = None
     try:
         from kipy.geometry import Vector2
 
@@ -230,13 +257,20 @@ def set_board_origin_ipc(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         point = Vector2.from_xy(request["x_nm"], request["y_nm"])
         for kind in _kinds(request["type"]):
             board.set_origin(types[kind], point)
+            changed = kind
     except Exception as e:
         logger.error(f"IPC set_board_origin failed: {e}")
+        if changed is not None:
+            return _failure(
+                f"The {_LABELS[changed]} was already changed. "
+                f"The {_LABELS[kind]} could not be confirmed: {e}. "
+                "Check the live values before retrying."
+            )
         return _failure(f"set_board_origin failed: {e}")
     return _set_reply(
         request,
         f"Set {_LABELS[request['type']]} on the board open in KiCad. "
-        f"Save the board (save_project) to write it to the file.",
+        "Not saved yet. Explicitly save the board (save_project) before closing KiCad.",
     )
 
 
@@ -267,6 +301,10 @@ class BoardOriginCommands:
             board_path = params.get("boardPath")
             if not board_path:
                 return _failure("boardPath is required")
+            if os.path.islink(board_path):
+                return _failure(
+                    "boardPath is a symlink. Use the actual board file path to write origins."
+                )
             if not os.path.isfile(board_path):
                 return _failure(f"Board file not found: {board_path}")
 

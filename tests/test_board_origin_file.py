@@ -5,6 +5,8 @@ section of the .kicad_pcb as text: ``(aux_axis_origin X Y)`` and
 ``(grid_origin X Y)`` in millimetres, the tokens KiCad itself writes.
 """
 
+import os
+import stat
 import subprocess
 import sys
 import textwrap
@@ -50,6 +52,136 @@ def board(tmp_path):
     path = tmp_path / "board.kicad_pcb"
     path.write_text(BOARD, encoding="utf-8")
     return path
+
+
+@pytest.mark.parametrize(
+    "setup", ["", "(setup)", "(setup\r\n\t\t(pcbplotparams)\r\n\t)", "(setup (grid_origin 3 4))"]
+)
+@pytest.mark.parametrize("bom", [b"", b"\xef\xbb\xbf"])
+def test_insert_preserves_board_format(commands, board, setup, bom):
+    board.write_bytes(bom + f"(kicad_pcb\r\n\t{setup}\r\n)\r\n".encode())
+    params = {"boardPath": str(board)}
+    assert commands.get_board_origin(params)["success"]
+    assert commands.set_board_origin(dict(params, x=1, y=2))["success"]
+    data = board.read_bytes()
+    assert data.startswith(bom + b"(kicad_pcb")
+    assert b"\n" not in data.replace(b"\r\n", b"")
+    assert commands.get_board_origin(params)["aux"] == {"x": 1, "y": 2}
+    if "grid_origin" in setup:
+        assert data.index(b"(aux_axis_origin") < data.index(b"(grid_origin")
+
+
+def _symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Cannot create symlinks: {exc}")
+
+
+def test_board_symlink_allows_reads_but_rejects_writes_before_open(commands, board, monkeypatch):
+    original = board.read_bytes()
+    link = board.with_name("link.kicad_pcb")
+    _symlink_or_skip(link, board)
+    params = {"boardPath": str(link)}
+    assert commands.get_board_origin(params)["aux"] == {"x": 62.23, "y": 153.67}
+
+    def fail_open(*args, **kwargs):
+        pytest.fail("Opened symlink during write")
+
+    monkeypatch.setattr("commands.board.origin.open", fail_open, raising=False)
+    result = commands.set_board_origin(dict(params, x=1, y=2))
+    assert result["success"] is False
+    assert "symlink" in result["message"].lower()
+    assert link.is_symlink() and link.readlink() == board
+    assert board.read_bytes() == original
+
+
+def test_replace_ignores_existing_temp_symlink(commands, board):
+    target = board.parent / "unrelated"
+    target.write_bytes(b"untouched")
+    link = board.with_name(board.name + ".mcp-tmp")
+    _symlink_or_skip(link, target)
+    result = commands.set_board_origin({"boardPath": str(board), "x": 1, "y": 2})
+    assert result["success"], result
+    assert target.read_bytes() == b"untouched"
+    assert link.is_symlink() and link.resolve() == target
+    assert not board.is_symlink()
+    assert b"(aux_axis_origin 1 2)" in board.read_bytes()
+
+
+def test_replace_preserves_mode(commands, board):
+    board.chmod(0o640)
+    mode = stat.S_IMODE(board.stat().st_mode)
+    assert commands.set_board_origin({"boardPath": str(board), "x": 1, "y": 2})["success"]
+    assert stat.S_IMODE(board.stat().st_mode) == mode
+
+
+def test_failed_replace_cleans_up_only_its_temp_file(commands, board, monkeypatch):
+    original = board.read_bytes()
+    unrelated = board.with_name(board.name + ".mcp-tmp")
+    unrelated.write_bytes(b"untouched")
+
+    def fail_replace(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    result = commands.set_board_origin({"boardPath": str(board), "x": 1, "y": 2})
+    assert not result["success"] and "replace failed" in result["message"]
+    assert board.read_bytes() == original
+    assert set(board.parent.iterdir()) == {board, unrelated}
+    assert unrelated.read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize(
+    "decoy",
+    [
+        '"(grid_origin 3 4)"',
+        '(pcbplotparams (outputdirectory "(grid_origin 3 4)"))',
+        "(nested (grid_origin 3 4))",
+    ],
+)
+def test_only_direct_setup_origins_are_read_and_replaced(commands, board, decoy):
+    text = f"(kicad_pcb (setup {decoy} (grid_origin 5 6)))"
+    board.write_text(text, encoding="utf-8")
+    params = {"boardPath": str(board)}
+    assert commands.get_board_origin(params)["grid"] == {"x": 5, "y": 6}
+    assert commands.set_board_origin(dict(params, type="grid", x=7, y=8))["success"]
+    assert board.read_text(encoding="utf-8") == text.replace(
+        "(grid_origin 5 6)", "(grid_origin 7 8)"
+    )
+
+
+def test_insert_skips_quoted_and_nested_plot_anchors(commands, board):
+    prefix = '(kicad_pcb (setup "start\n  (pcbplotparams)" (nested\n  (pcbplotparams))\n'
+    suffix = '  (pcbplotparams (outputdirectory "plots"))))'
+    board.write_text(prefix + suffix, encoding="utf-8")
+    params = {"boardPath": str(board)}
+    assert commands.set_board_origin(dict(params, type="grid", x=1, y=2))["success"]
+    assert board.read_text(encoding="utf-8") == prefix + "  (grid_origin 1 2)\n" + suffix
+    assert commands.get_board_origin(params)["grid"] == {"x": 1, "y": 2}
+
+
+@pytest.mark.parametrize(
+    "x, y, unit",
+    [
+        (2147.483648, 0, "mm"),
+        (0, -2147.483649, "mm"),
+        (90000, 0, "mil"),
+        (0, float("nan"), "mm"),
+        (1e308, 0, "mm"),
+    ],
+)
+def test_invalid_origin_keeps_file_unchanged(commands, board, x, y, unit):
+    original = board.read_bytes()
+    result = commands.set_board_origin({"boardPath": str(board), "x": x, "y": y, "unit": unit})
+    assert not result["success"]
+    assert board.read_bytes() == original
+
+
+def test_signed_nm_limits_round_trip(commands, board):
+    params = {"boardPath": str(board), "x": -2147.483648, "y": 2147.483647}
+    assert commands.set_board_origin(params)["success"]
+    assert commands.get_board_origin(params)["aux"] == {"x": params["x"], "y": params["y"]}
 
 
 def test_reads_the_origins_kicad_wrote(commands, board):
