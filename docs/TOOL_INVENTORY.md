@@ -5,9 +5,9 @@
      in this file are preserved, so improving the wording here is safe. -->
 
 **Version:** 2.10.0
-**Tools registered on the server:** 263
-**Tools indexed for keyword discovery:** 263 in 21 categories
-**Last updated:** 2026-11-22
+**Tools registered on the server:** 264
+**Tools indexed for keyword discovery:** 264 in 21 categories
+**Last updated:** 2026-12-15
 
 ## How to read this document
 
@@ -365,19 +365,20 @@ _Source: `src/tools/library-symbol.ts`_
 
 ---
 
-## Footprint Creator (7 tools)
+## Footprint Creator (8 tools)
 
 _Source: `src/tools/footprint.ts`_
 
-| Tool                         | Description                                                                                                                                     | Discovery   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `create_footprint`           | Create custom .kicad_mod footprint (SMD/THT pads, courtyard, silkscreen)                                                                        | `footprint` |
-| `add_footprint_3d_model`     | Attach (or replace) a 3D model — .step/.stp/.wrl — to a .kicad_mod footprint file.                                                              | `footprint` |
-| `import_3d_model`            | Copy a 3D model file (.step/.stp/.wrl/.x3d/.iges) into the project's \*.3dshapes library folder and return a portable ${KIPRJMOD}/...           | `footprint` |
-| `add_component_3d_model`     | Attach a 3D model to one or more PLACED footprints on the open board, live via the KiCAD IPC API (changes appear instantly, no file conflicts). | `footprint` |
-| `edit_footprint_pad`         | Edit pad in existing footprint (size, position, drill, shape)                                                                                   | `footprint` |
-| `register_footprint_library` | Register .pretty library in fp-lib-table                                                                                                        | `library`   |
-| `list_footprint_libraries`   | List available .pretty libraries                                                                                                                | `library`   |
+| Tool                          | Description                                                                                                                                     | Discovery   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `create_footprint`            | Create custom .kicad_mod footprint (SMD/THT pads, courtyard, silkscreen)                                                                        | `footprint` |
+| `create_footprint_from_image` | Trace a PNG or JPEG logo into a reusable .kicad_mod silkscreen footprint.                                                                       | `footprint` |
+| `add_footprint_3d_model`      | Attach (or replace) a 3D model — .step/.stp/.wrl — to a .kicad_mod footprint file.                                                              | `footprint` |
+| `import_3d_model`             | Copy a 3D model file (.step/.stp/.wrl/.x3d/.iges) into the project's \*.3dshapes library folder and return a portable ${KIPRJMOD}/...           | `footprint` |
+| `add_component_3d_model`      | Attach a 3D model to one or more PLACED footprints on the open board, live via the KiCAD IPC API (changes appear instantly, no file conflicts). | `footprint` |
+| `edit_footprint_pad`          | Edit pad in existing footprint (size, position, drill, shape)                                                                                   | `footprint` |
+| `register_footprint_library`  | Register .pretty library in fp-lib-table                                                                                                        | `library`   |
+| `list_footprint_libraries`    | List available .pretty libraries                                                                                                                | `library`   |
 
 ---
 
@@ -555,7 +556,7 @@ _Source: `src/tools/toolboxes.ts`_
 | `validation.ts`          | File Validation                        | 2       |
 | `library.ts`             | Footprint Libraries and Library Tables | 7       |
 | `library-symbol.ts`      | Symbol Libraries                       | 9       |
-| `footprint.ts`           | Footprint Creator                      | 7       |
+| `footprint.ts`           | Footprint Creator                      | 8       |
 | `symbol-creator.ts`      | Symbol Creator                         | 8       |
 | `datasheet.ts`           | Datasheet Tools                        | 2       |
 | `jlcpcb-api.ts`          | JLCPCB Integration                     | 5       |
@@ -568,11 +569,11 @@ _Source: `src/tools/toolboxes.ts`_
 | `digikey-api.ts`         | digikey-api.ts                         | 3       |
 | `gui-driver.ts`          | gui-driver.ts                          | 12      |
 | `toolboxes.ts`           | toolboxes.ts                           | 3       |
-| **Total**                |                                        | **263** |
+| **Total**                |                                        | **264** |
 
 ## Summary by discovery category
 
-These are the categories `search_tools` searches. They cover 263 of the 263 registered tools.
+These are the categories `search_tools` searches. They cover 264 of the 264 registered tools.
 
 | Category                   | Tools indexed |
 | -------------------------- | ------------- |
@@ -591,12 +592,12 @@ These are the categories `search_tools` searches. They cover 263 of the 263 regi
 | `autoroute`                | 4             |
 | `variants`                 | 5             |
 | `validation`               | 2             |
-| `footprint`                | 5             |
+| `footprint`                | 6             |
 | `import`                   | 2             |
 | `jlcpcb`                   | 7             |
 | `parts-registry`           | 3             |
 | `digikey`                  | 3             |
 | `gui-driver`               | 12            |
-| **Indexed total**          | **263**       |
+| **Indexed total**          | **264**       |
 | Registered but not indexed | 0             |
-| **Registered total**       | **263**       |
+| **Registered total**       | **264**       |
