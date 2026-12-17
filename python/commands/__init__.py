@@ -1,4 +1,4 @@
-"""KiCad commands. Keep file tools and IPC solvers importable without pcbnew."""
+"""KiCad commands. File-only tools must be importable without pcbnew."""
 
 from importlib import import_module
 
