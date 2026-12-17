@@ -120,6 +120,8 @@ def _commands(
         out = cmd[cmd.index("--output") + 1]
         if "json" in cmd and rc == 0:
             Path(out).write_text(json.dumps(report))
+        elif "report" in cmd and rc == 0:
+            Path(out).write_text("text report")
         return SimpleNamespace(returncode=rc, stdout=stdout, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -235,6 +237,33 @@ def test_run_drc_creates_report_parent_dir(tmp_path, monkeypatch):
     assert res["success"] is True, res
     assert report_path.parent.is_dir()
     assert res["reportPath"] == str(report_path)
+    assert report_path.read_text() == "text report"
+
+
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+@pytest.mark.parametrize("destination", ["b_drc_violations.json", "report.txt"])
+def test_run_drc_replaces_links_substituted_during_cli(tmp_path, monkeypatch, link, destination):
+    import subprocess
+
+    runs = []
+    cmds, board = _commands(tmp_path, monkeypatch, KICAD10_HELP, runs)
+    report = tmp_path / "report.txt"
+    original = board.read_bytes()
+    cli = subprocess.run
+
+    def substitute(cmd, **kwargs):
+        if "json" in cmd:
+            getattr(tmp_path / destination, link)(board)
+        return cli(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", substitute)
+    result = cmds.run_drc({"reportPath": str(report)})
+    assert board.read_bytes() == original
+    assert result["success"], result
+    assert report.read_text() == "text report"
+    assert json.loads(Path(result["violationsFile"]).read_text())["board"] == str(board)
+    assert not (tmp_path / destination).samefile(board)
+    assert str(report) not in runs[-1]
 
 
 def test_run_drc_fails_when_report_export_subprocess_fails(tmp_path, monkeypatch):
