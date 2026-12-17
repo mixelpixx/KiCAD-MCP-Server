@@ -566,6 +566,7 @@ class _EaglePart:
         "sym_geom",
         "package",
         "attrs",
+        "technology",
     )
 
     def __init__(self, el: ET.Element) -> None:
@@ -574,6 +575,7 @@ class _EaglePart:
         self.lib_name = el.get("library", "")
         self.ds_name = el.get("deviceset", "")
         self.device = el.get("device", "")
+        self.technology = el.get("technology", "")
         self.is_power = self.lib_name.lower() in _POWER_LIBS
         self.is_frame = self.ds_name.lower() in _FRAME_DEVICESETS
         self.sym_geom: Optional[_EagleSymGeom] = None
@@ -588,13 +590,21 @@ class _EaglePart:
 
 # ── Eagle XML parser ───────────────────────────────────────────────────────────
 def _default_value(part: "_EaglePart") -> str:
-    """Value Eagle shows for a part with no value set: deviceset name with the
-    device name substituted for '*' (or appended), e.g. SH-8PIN, R-EU_R0603.
-    KiCad's own Eagle importer does the same; the symbol name ("M" for a
-    connector pin gate) is not what the user sees in Eagle."""
-    ds, dev = part.ds_name or "", part.device or ""
-    v = ds.replace("*", dev) if "*" in ds else ds + dev
-    return v.replace("?", "").strip()
+    """Value Eagle shows for a part with no value set: its device name.
+
+    Eagle builds it from the deviceset name: the technology replaces '*' (or
+    is appended when there is no '*'), then the device (package variant) name
+    replaces '?' (or is appended when there is no '?').  So deviceset "74*00"
+    with technology LS and device N is 74LS00N, R-EU_ with device R0603 is
+    R-EU_R0603.  The symbol name ("M" for a connector pin gate) is not what
+    the user sees in Eagle.
+    """
+    v = part.ds_name or ""
+    tech = part.technology or ""
+    dev = part.device or ""
+    v = v.replace("*", tech) if "*" in v else v + tech
+    v = v.replace("?", dev) if "?" in v else v + dev
+    return v.strip()
 
 
 def parse_eagle_schematic(sch_path: str):
@@ -609,7 +619,9 @@ def parse_eagle_schematic(sch_path: str):
     parts      : dict  part_name → _EaglePart   (sym_geom filled in)
     instances  : list  of _EagleInst            (one per gate, all sheets)
     net_wires  : list  of (net_name, x1, y1, x2, y2)
-    net_labels : list  of (net_name, x, y, angle_deg)
+    net_labels : list  of (net_name, x, y, angle_deg[, "global"]); labels the
+                 importer adds for nets Eagle connects by name alone (see
+                 _synthesized_labels) are included, global ones marked
     junctions  : list  of (x, y)
     """
     root = ET.parse(sch_path).getroot()
@@ -745,8 +757,10 @@ def parse_eagle_schematic(sch_path: str):
     # Each Eagle sheet is laid out side-by-side in X so nothing overlaps.
     instances: List[_EagleInst] = []
     net_wires: List[Tuple[str, float, float, float, float]] = []
-    net_labels: List[Tuple[str, float, float, float]] = []
+    net_labels: List[Tuple[Any, ...]] = []
     junctions: List[Tuple[float, float]] = []
+    # (net name, wires, has <label>, has a supply-symbol pin) per segment
+    net_segments: List[Tuple[str, List[Tuple[float, float, float, float]], bool, bool]] = []
 
     # Variant cache: (lib, sym, pad_signature) → _EagleSymGeom (with pad map)
     variant_geoms: Dict[Tuple[str, str, Tuple], _EagleSymGeom] = {}
@@ -813,11 +827,11 @@ def parse_eagle_schematic(sch_path: str):
         for net in sheet.findall("nets/net"):
             net_name = net.get("name", "")
             for seg in net.findall("segment"):
+                seg_wires: List[Tuple[float, float, float, float]] = []
                 for w in seg.findall("wire"):
                     try:
-                        net_wires.append(
+                        seg_wires.append(
                             (
-                                net_name,
                                 float(w.get("x1", 0)) + dx,
                                 float(w.get("y1", 0)),
                                 float(w.get("x2", 0)) + dx,
@@ -826,6 +840,13 @@ def parse_eagle_schematic(sch_path: str):
                         )
                     except (ValueError, TypeError):
                         pass
+                net_wires.extend((net_name, *sw) for sw in seg_wires)
+                has_power = any(
+                    (parts.get(pr.get("part", "")) is not None)
+                    and parts[pr.get("part", "")].is_power
+                    for pr in seg.findall("pinref")
+                )
+                net_segments.append((net_name, seg_wires, bool(seg.findall("label")), has_power))
                 for lbl in seg.findall("label"):
                     try:
                         angle, _ = _parse_rot(lbl.get("rot", "R0"))
@@ -850,7 +871,59 @@ def parse_eagle_schematic(sch_path: str):
                     except (ValueError, TypeError):
                         pass
 
+    net_labels.extend(_synthesized_labels(net_segments))
     return parts, instances, net_wires, net_labels, junctions
+
+
+_AUTO_NET_RE = re.compile(r"N\$\d+$")
+
+
+def _synthesized_labels(
+    net_segments: List[Tuple[str, List[Tuple[float, float, float, float]], bool, bool]],
+) -> List[Tuple[Any, ...]]:
+    """Labels for net segments Eagle connects by name alone.
+
+    In Eagle a net's name is enough: every segment of a net is connected to
+    the others (on any sheet), and the name the user gave a net (GND, SDA)
+    belongs to it with or without a <label>.  KiCad connects wires only by
+    geometry and labels, so without a label a named net becomes an auto-named
+    net (Net-(U1-GND)) and the segments of a split net come apart.
+
+    So, like KiCad's own Eagle importer, put a small label on every segment
+    that has none, when the net has a user-given name (not Eagle's automatic
+    N$<n>) or has more than one segment.  A segment with a supply symbol
+    (GND, +5V) is named by that symbol already and is left alone; the other
+    segments of such a net get a global label, which joins the power net,
+    because a local label would make a separate net "/GND".
+
+    Returns (name, x, y, angle[, "global"]) tuples in Eagle space, placed on
+    the middle of the segment's longest wire.
+    """
+    seg_count: Dict[str, int] = {}
+    powered: set = set()
+    for name, _w, _l, has_power in net_segments:
+        seg_count[name] = seg_count.get(name, 0) + 1
+        if has_power:
+            powered.add(name)
+    out: List[Tuple[Any, ...]] = []
+    for name, wires, has_label, has_power in net_segments:
+        if not name or has_label or has_power or not wires:
+            continue
+        if _AUTO_NET_RE.match(name) and seg_count[name] < 2:
+            continue
+        x1, y1, x2, y2 = max(wires, key=lambda w: (w[2] - w[0]) ** 2 + (w[3] - w[1]) ** 2)
+        if abs(y2 - y1) < 1e-6:  # horizontal: grid point nearest the middle
+            lo, hi = sorted((x1, x2))
+            mx = min(max(round((x1 + x2) / 2 / _GRID_MM) * _GRID_MM, lo), hi)
+            lx, ly, ang = mx, y1, 0.0
+        elif abs(x2 - x1) < 1e-6:  # vertical
+            lo, hi = sorted((y1, y2))
+            my = min(max(round((y1 + y2) / 2 / _GRID_MM) * _GRID_MM, lo), hi)
+            lx, ly, ang = x1, my, 90.0
+        else:  # diagonal: an end point is the only point surely on the grid
+            lx, ly, ang = x1, y1, 0.0
+        out.append((name, lx, ly, ang, "global") if name in powered else (name, lx, ly, ang))
+    return out
 
 
 # ── KiCad lib_symbol generator ─────────────────────────────────────────────────
@@ -1290,19 +1363,94 @@ def generate_sym_lib_table(project_dir: str, lib_filename: str) -> None:
         fh.write(content)
 
 
+def _blocks(text: str, head: str):
+    """Yield every balanced (...) block in text that starts with `head`
+    (e.g. '(symbol'), skipping quoted strings while matching brackets."""
+    i = 0
+    while True:
+        i = text.find(head, i)
+        if i < 0:
+            return
+        depth, j, instr = 0, i, False
+        while j < len(text):
+            c = text[j]
+            if instr:
+                if c == "\\":
+                    j += 1
+                elif c == '"':
+                    instr = False
+            elif c == '"':
+                instr = True
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        yield text[i : j + 1]
+        i = j + 1
+
+
+def board_footprints(pcb_path: str) -> Dict[str, str]:
+    """reference -> footprint lib_id, read from a .kicad_pcb as text."""
+    try:
+        text = Path(pcb_path).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: Dict[str, str] = {}
+    for blk in _blocks(text, '(footprint "'):
+        m = re.match(r'\(footprint\s+"((?:[^"\\]|\\.)*)"', blk)
+        r = re.search(r'\(property\s+"Reference"\s+"((?:[^"\\]|\\.)*)"', blk)
+        if m and r:
+            out.setdefault(r.group(1), m.group(1).replace('\\"', '"'))
+    return out
+
+
+def append_missing_lib_symbols(sch_path: str, lib_path: str, prefix: str = "eagle_import:") -> int:
+    """Copy symbols embedded in the schematic's lib_symbols that the generated
+    .kicad_sym lacks (multi-gate parts such as connectors and dual isolators)
+    into the library, so ERC does not report 'not found in symbol library'."""
+    sch = Path(sch_path).read_text(encoding="utf-8")
+    lib = Path(lib_path).read_text(encoding="utf-8")
+    have = set(re.findall(r'\n\s*\(symbol\s+"([^"]+)"', lib))
+    ls = next(_blocks(sch, "(lib_symbols"), "")
+    add = []
+    for blk in _blocks(ls[1:], "(symbol"):
+        m = re.match(r'\(symbol\s+"([^"]+)"', blk)
+        if not m or not m.group(1).startswith(prefix):
+            continue
+        name = m.group(1)[len(prefix) :]
+        if name in have:
+            continue
+        add.append(blk.replace(f'"{m.group(1)}"', f'"{name}"', 1))
+        have.add(name)
+    if add:
+        k = lib.rstrip().rfind(")")
+        lib = lib[:k].rstrip() + "\n" + "\n".join("  " + a for a in add) + "\n)\n"
+        with open(lib_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(lib)
+    return len(add)
+
+
 # ── KiCad schematic generator ──────────────────────────────────────────────────
 def generate_kicad_sch(
     parts: Dict[str, _EaglePart],
     instances: List[_EagleInst],
     net_wires: List[Tuple[str, float, float, float, float]],
-    net_labels: List[Tuple[str, float, float, float]],
+    net_labels: List[Tuple[Any, ...]],
     junctions: List[Tuple[float, float]],
     output_path: str,
-    fp_lib: Optional[str] = None,
+    footprints: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, int]:
     """
     Write a .kicad_sch from parsed Eagle data.
     Returns (schematic UUID, dangling wire segment count after trimming).
+
+    footprints maps a reference to the footprint it has on the board (the
+    lib_id kicad-cli gave it), for the symbol's Footprint field, so the
+    schematic and the board agree in DRC schematic parity.  Parts not in it
+    get an empty Footprint field.
     """
     # Y offset: flip Eagle Y (Y-up) to KiCad Y (Y-down).  Snap the base to the
     # grid so that everything on-grid in Eagle also lands on KiCad's grid.
@@ -1399,7 +1547,7 @@ def generate_kicad_sch(
     for jx, jy in junctions:
         bxs.append(jx)
         bys.append(ky(jy))
-    for _n, lx, ly, _a in net_labels:
+    for _n, lx, ly, _a, *_k in net_labels:
         bxs.append(lx)
         bys.append(ky(ly))
 
@@ -1596,7 +1744,7 @@ def generate_kicad_sch(
             f" (at {_fmt(val_px)} {_fmt(val_py)} {val_rot})\n"
             f"      (effects (font (size 1.27 1.27)){val_just}))\n"
         )
-        fp_val = f"{fp_lib}:{part.package}" if fp_lib and part.package and not part.is_power else ""
+        fp_val = (footprints or {}).get(part.name, "") if not part.is_power else ""
         out.append(
             f'    (property "Footprint" "{_escape(fp_val)}"'
             f" (at {_fmt(kx)} {_fmt(kycmp)} 0)\n"
@@ -1698,8 +1846,8 @@ def generate_kicad_sch(
         return lx, ly, 0.0, 0.0
 
     # Final label placement in KiCad space, with outward-pointing justification.
-    snapped_labels: List[Tuple[str, float, float, int, str]] = []
-    for net_name, lx, ly, angle in net_labels:
+    snapped_labels: List[Tuple[str, float, float, int, str, str]] = []
+    for net_name, lx, ly, angle, *kind in net_labels:
         slx, sly, dxe, dye = _snap_to_net(net_name, lx, ly)
         kdx, kdy = dxe, -dye  # wire direction in KiCad space
         # A label has two justify axes. The vertical axis is always "bottom"; the
@@ -1714,7 +1862,9 @@ def generate_kicad_sch(
             rot = 90
             hjust = "right" if kdy < 0 else "left"
         just = f"{hjust} bottom"
-        snapped_labels.append((net_name, px(slx), py(ky(sly)), rot, just))
+        snapped_labels.append(
+            (net_name, px(slx), py(ky(sly)), rot, just, kind[0] if kind else "local")
+        )
 
     # ── Connection points + dangling-wire trimming ──────────────────────
     # Labels ARE trim anchors: a wire that legitimately terminates at a net label
@@ -1723,7 +1873,7 @@ def generate_kicad_sch(
     conn_pts = set()
     for _p in pin_world_pts:
         conn_pts.add((round(_p[0], 3), round(_p[1], 3)))
-    for _nn, _lx, _ly, _r, _j in snapped_labels:
+    for _nn, _lx, _ly, _r, _j, _lk in snapped_labels:
         conn_pts.add((round(_lx, 3), round(_ly, 3)))
     junction_pts = [(px(jx), py(ky(jy))) for jx, jy in junctions]
     for _jx, _jy in junction_pts:
@@ -1753,8 +1903,16 @@ def generate_kicad_sch(
         )
 
     # Net labels (moved onto the wire, justified so the text runs off it)
-    for net_name, lxk, lyk, lrot, ljust in snapped_labels:
+    for net_name, lxk, lyk, lrot, ljust, lkind in snapped_labels:
         just_s = f" (justify {ljust})" if ljust else ""
+        if lkind == "global":
+            # joins the power net of the same name (see _synthesized_labels)
+            out.append(
+                f'  (global_label "{_escape(net_name)}" (shape passive)'
+                f" (at {_fmt(lxk)} {_fmt(lyk)} {lrot})\n"
+                f"    (effects (font (size 1.016 1.016)){just_s}) (uuid {_uid()}))\n"
+            )
+            continue
         out.append(
             f'  (label "{_escape(net_name)}" (at {_fmt(lxk)} {_fmt(lyk)} {lrot})\n'
             f"    (effects (font (size 1.016 1.016)){just_s}) (uuid {_uid()}))\n"
@@ -1834,7 +1992,7 @@ class EagleCommands:
         sch_dangling = 0
         if sch_file and os.path.exists(sch_file):
             sch_ok, sch_msg, sch_uuid, sch_dangling = self._import_schematic(
-                sch_file, sch_out, fp_lib=safe_name
+                sch_file, sch_out, footprints=board_footprints(pcb_out) if pcb_ok else None
             )
         results["sch_path"] = sch_out if sch_ok else None
         results["sch_message"] = sch_msg
@@ -1849,25 +2007,8 @@ class EagleCommands:
         self._create_project_file(pro_path, safe_name, sch_uuid)
         results["project_path"] = pro_path
 
-        # 4. Link board <-> schematic (footprint paths, lib ids, net names,
-        #    Eagle design rules, sheet placement) so DRC schematic parity and
-        #    "Update PCB from Schematic" work.  Opt out with link_board=False.
-        if pcb_ok and sch_ok and params.get("link_board", True):
-            try:
-                from commands import eagle_board_fix as ebf
-
-                link = ebf.link_board(pcb_out, sch_out, board_file, safe_name)
-                if self._kicad_cli:
-                    link.update(ebf.fix_parity(pcb_out, self._kicad_cli, sch_out))
-                else:
-                    link["parity"] = "skipped (kicad-cli not found)"
-                results["board_link"] = link
-            except Exception as e:  # noqa: BLE001 - never fail the import itself
-                logger.exception("Eagle board linking failed")
-                results.setdefault("warnings", []).append(f"Board linking failed: {e}")
-
-        # 5. Ground-truth ERC via kicad-cli (after the .kicad_pro and libraries
-        # exist, otherwise ERC cannot resolve the project symbol library). dangling_wires above counts against
+        # 4. Ground-truth ERC via kicad-cli, after the .kicad_pro and libraries
+        # exist (otherwise ERC cannot resolve the project symbol library). dangling_wires above counts against
         # the importer's own connection model, which can accept endpoints (label
         # anchors, synthesized pin points) that eeschema does not — so it can
         # report 0 while KiCad's ERC still flags wire_dangling errors. Running
@@ -1958,13 +2099,13 @@ class EagleCommands:
             return False, str(e)
 
     def _import_schematic(
-        self, sch_file: str, sch_out: str, fp_lib: Optional[str] = None
+        self, sch_file: str, sch_out: str, footprints: Optional[Dict[str, str]] = None
     ) -> Tuple[bool, str, Optional[str], int]:
         try:
             parts, instances, net_wires, net_labels, junctions = parse_eagle_schematic(sch_file)
 
             sch_uuid, dangling_wires = generate_kicad_sch(
-                parts, instances, net_wires, net_labels, junctions, sch_out, fp_lib=fp_lib
+                parts, instances, net_wires, net_labels, junctions, sch_out, footprints=footprints
             )
 
             if not (os.path.exists(sch_out) and os.path.getsize(sch_out) > 50):
@@ -2002,8 +2143,6 @@ class EagleCommands:
             # schematic only; add them to the project library too, otherwise
             # ERC reports "Symbol ... not found in symbol library".
             try:
-                from commands.eagle_board_fix import append_missing_lib_symbols
-
                 n_added = append_missing_lib_symbols(sch_out, lib_path)
                 if n_added:
                     logger.info("Added %d multi-gate symbols to %s", n_added, lib_path)
