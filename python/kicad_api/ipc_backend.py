@@ -143,6 +143,42 @@ def _open_board_path_from_kicad(kicad: Any) -> Optional[str]:
     return None
 
 
+def find_components(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """Search one live footprint collection without per-item geometry requests."""
+    patterns = {key: params.get(key, "").lower() for key in ("reference", "value", "footprint")}
+    if not any(patterns.values()):
+        return {
+            "success": False,
+            "message": "Missing search criteria",
+            "errorDetails": "At least one of reference, value, or footprint pattern is required",
+        }
+    matches = []
+    layers: Dict[int, str] = {}
+    lookup = getattr(board, "get_layer_name", ipc_layer_name)
+    for fp in board.get_footprints():
+        definition = fp.definition
+        link = getattr(definition, "library_link", None) or getattr(definition, "id", "")
+        fields = {
+            "reference": fp.reference_field.text.value if fp.reference_field else "",
+            "value": fp.value_field.text.value if fp.value_field else "",
+            "footprint": str(link),
+        }
+        if not all(pattern in fields[key].lower() for key, pattern in patterns.items()):
+            continue
+        if fp.layer not in layers:
+            layers[fp.layer] = lookup(fp.layer)
+        pos = fp.position
+        matches.append(
+            {
+                **fields,
+                "position": {"x": pos.x / 1_000_000, "y": pos.y / 1_000_000, "unit": "mm"},
+                "rotation": fp.orientation.degrees if fp.orientation else 0,
+                "layer": layers[fp.layer],
+            }
+        )
+    return {"success": True, "matchCount": len(matches), "components": matches}
+
+
 def ipc_layer_name(layer: Any) -> str:
     """Canonical KiCad layer name for an IPC layer value.
 
