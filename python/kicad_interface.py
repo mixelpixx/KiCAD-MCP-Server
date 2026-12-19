@@ -6760,15 +6760,9 @@ print("ok")
             return {"success": False, "message": str(e)}
 
     def _ipc_get_component_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_component_list.
-
-        Position and layer come from the live footprint list. Pad centres are
-        not on that list, so only those are read from the file-loaded board.
-        Filtering the file board and labelling the reply as live would report
-        stale positions, and with no file loaded the filters used to be ignored.
-        """
+        """Read anchors and optional pad centres from the same live footprints."""
         try:
-            from commands.component import _query_box, row_inside_query
+            from utils.component_query import _pad_number_key, _query_box, row_inside_query
 
             raw_box = params.get("boundingBox")
             box = None
@@ -6785,34 +6779,21 @@ print("ok")
                 }
             include_pads = bool(params.get("includePads"))
             match_pads = bool(params.get("matchPadCenter"))
-            if (include_pads or match_pads) and not self.board:
-                return {
-                    "success": False,
-                    "message": "includePads and matchPadCenter need the loaded board",
-                    "errorDetails": "No board is loaded",
-                }
-
-            components = self.ipc_board_api.list_components()
-            pads_by_ref: Dict[str, Any] = {}
-            if include_pads or match_pads:
-                swig_result = self.component_commands.get_component_list({"includePads": True})
-                if not swig_result.get("success"):
-                    return swig_result
-                pads_by_ref = {
-                    row.get("reference"): row.get("pads") or []
-                    for row in swig_result.get("components", [])
-                }
+            if include_pads or (match_pads and box is not None):
+                components = self.ipc_board_api.list_components(include_pads=True)
+            else:
+                components = self.ipc_board_api.list_components()
 
             kept = []
             for comp in components:
                 shown = self._normalize_ipc_layer_name(comp.get("layer", ""))
                 row = dict(comp)
                 row["layer"] = shown
-                pads = pads_by_ref.get(comp.get("reference")) or []
+                pads = row.pop("pads", [])
                 if not row_inside_query(row, box, layer, match_pads, pads):
                     continue
                 if include_pads:
-                    row["pads"] = pads
+                    row["pads"] = sorted(pads, key=lambda pad: _pad_number_key(pad["number"]))
                 kept.append(row)
 
             return {"success": True, "components": kept, "count": len(kept)}
