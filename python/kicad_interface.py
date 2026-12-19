@@ -885,6 +885,8 @@ class KiCADInterface(SchematicHandlersMixin):
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
         "summarize_net_copper": "_ipc_summarize_net_copper",
+        "get_drc_violations": "_ipc_get_drc_violations",
+        "run_drc": "_ipc_run_drc",
         # Zone commands
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
@@ -951,6 +953,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_origin",
         "summarize_vias",
         "summarize_net_copper",
+        "get_drc_violations",
+        "run_drc",
     }
 
     def _warn_footprint_update_loss(
@@ -1214,6 +1218,19 @@ class KiCADInterface(SchematicHandlersMixin):
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
+            # Capture the IPC pin before a downgrade can change the session identity.
+            # Keep implicit targets implicit for IPC, but constrain any file retry.
+            drc_pin = None
+            if (
+                command in ("run_drc", "get_drc_violations")
+                and getattr(self, "session_backend", None) == "ipc"
+            ):
+                from utils.drc import drc_target_matches
+
+                drc_pin = self._authoritative_board_path()
+                if drc_pin and not drc_target_matches(drc_pin, params):
+                    return dict(success=False, message="DRC target does not match the pinned board")
+
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
                 pinned_ipc = getattr(self, "session_backend", None) == "ipc"
@@ -1294,6 +1311,8 @@ class KiCADInterface(SchematicHandlersMixin):
                         return result
 
             # Fall back to SWIG-based handler
+            if drc_pin:
+                params = {**params, "boardPath": drc_pin}
             if self.use_ipc and command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 logger.warning(
                     f"IPC handler not available for {command}, falling back to SWIG (deprecated)"
@@ -1347,11 +1366,11 @@ class KiCADInterface(SchematicHandlersMixin):
                         result["_backend_note"] = swig_fallback_note
                     if live_board_access == "read" and result.get("success"):
                         result["_backend_note"] = self._LIVE_BOARD_READ_NOTE
-                    # run_drc runs kicad-cli on the board file. In a realtime
+                    # File fallback runs kicad-cli on the board file. In a realtime
                     # session the live board can differ from that file, and a
                     # clean report said nothing about it (#553).
                     if (
-                        command == "run_drc"
+                        command in ("run_drc", "get_drc_violations")
                         and result.get("success")
                         and getattr(self, "session_backend", None) == "ipc"
                         and self._ipc_session_alive()
@@ -1616,7 +1635,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_extents",
         "get_component_geometry",
         "get_design_rules",
-        "get_drc_violations",
         "get_net_pads",
         "get_pad_position",
         "get_pads",
@@ -1624,7 +1642,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_stackup",
         "list_graphics",
         "query_zones",
-        "run_drc",
     }
 
     # Parameters naming the board file a command works on, in lookup order.
@@ -7018,6 +7035,58 @@ print("ok")
         if board is None:
             return self._ipc_no_open_board()
         return summarize_net_copper_ipc(board, params)
+
+    def _ipc_run_drc(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_drc(params, False)
+
+    def _ipc_get_drc_violations(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_drc(params, True)
+
+    def _ipc_drc(self, params: Dict[str, Any], list_violations: bool) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.drc import drc_target_matches, live_drc
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            if isinstance(path, str) and path and not drc_target_matches(path, params):
+                return dict(success=False, message="DRC target does not match the active board")
+            target = self._normalize_board_path(
+                params.get("boardPath")
+                or params.get("pcbPath")
+                or self._authoritative_board_path()
+                or path
+            )
+            if (
+                self.ipc_board_api is None
+                or not isinstance(path, str)
+                or not path
+                or self._normalize_board_path(path) != target
+            ):
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_drc(board, Path(path), params, list_violations)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to run DRC",
+                "errorDetails": str(exc),
+            }
 
     @staticmethod
     def _ipc_origin_unavailable() -> Dict[str, Any]:
