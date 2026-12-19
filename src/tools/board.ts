@@ -58,9 +58,9 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
     "set_board_origin",
     "Set the auxiliary (drill/place) origin and/or grid origin of a .kicad_pcb. " +
       "The aux origin is the datum used by export_drill's drillOrigin:'plot' option and " +
-      "by pick-and-place / plot exports with useAuxOrigin. File-based (LoadBoard -> " +
-      "SaveBoard): if the board is open in the KiCad GUI, a later GUI save will overwrite " +
-      "this edit.",
+      "by pick-and-place / plot exports with useAuxOrigin. When the board is open in KiCad, " +
+      "the board in the editor is changed (save it to write the file); otherwise the " +
+      ".kicad_pcb file is edited directly.",
     {
       boardPath: z.string().describe("Path to the .kicad_pcb file"),
       type: z
