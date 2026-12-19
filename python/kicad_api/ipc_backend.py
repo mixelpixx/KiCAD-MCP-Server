@@ -118,6 +118,26 @@ def _copper_layer(board: Any, layer_name: str) -> int:
     return layer
 
 
+def _enabled_layer(board: Any, layer_name: str) -> int:
+    """BoardLayer value of any enabled layer, or raise InvalidLayerError.
+
+    Like ``_copper_layer`` without the copper requirement, for items such as
+    text that can go on any layer, as on the SWIG path.
+    """
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    layer = _lookup_board_layer(board, layer_name)
+    if layer == BoardLayer.BL_UNDEFINED:
+        raise InvalidLayerError(f"Layer '{layer_name}' does not exist")
+    try:
+        enabled = {int(lid) for lid in board.get_enabled_layers()}
+    except Exception:
+        enabled = set()
+    if enabled and layer not in enabled:
+        raise InvalidLayerError(f"Layer '{layer_name}' is not enabled on this board")
+    return layer
+
+
 def _footprint_side_is_back(board: Any, layer_name: str) -> bool:
     """True for the back copper, False for the front, else raise InvalidLayerError."""
     from kipy.proto.board.board_types_pb2 import BoardLayer
@@ -2063,11 +2083,15 @@ class IPCBoardAPI(BoardAPI):
         bold: bool = False,
         italic: bool = False,
     ) -> bool:
-        """Add text to the board."""
+        """Add text to the board.
+
+        Raises InvalidLayerError, before anything is added, for a layer the
+        board doesn't have enabled.
+        """
+        text_layer = _enabled_layer(self._get_board(), layer)
         try:
             from kipy.board_types import BoardText
             from kipy.geometry import Angle, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -2080,14 +2104,7 @@ class IPCBoardAPI(BoardAPI):
             board_text.attributes.bold = bold
             board_text.attributes.italic = italic
 
-            # Set layer
-            layer_map = {
-                "F.SilkS": BoardLayer.BL_F_SilkS,
-                "B.SilkS": BoardLayer.BL_B_SilkS,
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-            }
-            board_text.layer = layer_map.get(layer, BoardLayer.BL_F_SilkS)
+            board_text.layer = text_layer  # type: ignore[assignment]  # a BoardLayer value
 
             # Add text with transaction
             commit = board.begin_commit()
