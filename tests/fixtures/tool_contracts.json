@@ -1,0 +1,22 @@
+[
+  {
+    "name": "move_component",
+    "arguments": { "reference": "R2", "position": { "x": 1, "y": 0.5, "unit": "inch" } },
+    "jsonrpc": { "reference": "R2", "x": 25.4, "y": 12.7 },
+    "expected": { "x_nm": 25400000, "y_nm": 12700000 }
+  },
+  {
+    "name": "rotate_component",
+    "arguments": { "reference": "R2", "angle": 135 },
+    "expected": { "degrees": 135 }
+  },
+  {
+    "name": "modify_trace",
+    "arguments": {
+      "traceUuid": "22222222-2222-4222-8222-222222222222",
+      "width": 0.375,
+      "net": "SIG"
+    },
+    "expected": { "width_nm": 375000, "net": "SIG" }
+  }
+]
