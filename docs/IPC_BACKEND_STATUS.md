@@ -41,6 +41,8 @@ The following MCP commands have IPC handlers:
 | `add_net`                  | `_ipc_add_net`                  | Implemented          |
 | `delete_trace`             | `_ipc_delete_trace`             | Falls back to SWIG   |
 | `query_traces`             | `_ipc_query_traces`             | Implemented          |
+| `get_board_origin`         | `_ipc_get_board_origin`         | Implemented          |
+| `set_board_origin`         | `_ipc_set_board_origin`         | Implemented          |
 | `get_nets_list`            | `_ipc_get_nets_list`            | Implemented          |
 | `add_copper_pour`          | `_ipc_add_copper_pour`          | Implemented          |
 | `add_copper_keepout`       | `_ipc_add_copper_keepout`       | IPC only             |
