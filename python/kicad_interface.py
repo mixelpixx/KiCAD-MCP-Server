@@ -894,6 +894,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_board_text": "_ipc_add_text",
         "set_board_size": "_ipc_set_board_size",
         "get_board_info": "_ipc_get_board_info",
+        "get_board_extents": "_ipc_get_board_extents",
+        "get_board_2d_view": "_ipc_get_board_2d_view",
         "add_board_outline": "_ipc_add_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
@@ -942,6 +944,8 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "get_board_2d_view",
+        "get_board_extents",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -1242,6 +1246,10 @@ class KiCADInterface(SchematicHandlersMixin):
                 and command in self.IPC_CAPABLE_COMMANDS
                 and self._session_allows_ipc()
             )
+
+            # An explicit unrelated PCB is a CLI file read, not a live preview.
+            if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
+                ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
             if command == "add_copper_keepout" and not ipc_can_serve:
                 return {
@@ -1612,8 +1620,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pos",
         "export_svg",
         "find_component",
-        "get_board_2d_view",
-        "get_board_extents",
         "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
@@ -6591,6 +6597,58 @@ print("ok")
             logger.error(f"IPC set_board_size error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_get_board_extents(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        if self.ipc_board_api is None or not self._ipc_has_open_board():
+            return {"success": False, "message": "No IPC board", "_no_open_document": True}
+        try:
+            return {
+                "success": True,
+                "extents": self.ipc_board_api.get_extents(params.get("unit", "mm")),
+            }
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {"success": False, "message": f"Failed to get board extents: {exc}"}
+
+    def _ipc_get_board_2d_view(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Render a copy of the unsaved board without changing the open document."""
+        import tempfile
+
+        from commands.board.view import BoardViewCommands
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            if not path or self.ipc_board_api is None:
+                return {"success": False, "message": "No IPC board", "_no_open_document": True}
+            # The editor may have switched boards since dispatch, and _get_board can be cached.
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            document_path = os.path.join(doc.project.path, doc.board_filename)
+            destination = params.get("pcbPath") or path
+            target = self._normalize_board_path(destination)
+            if (
+                self._normalize_board_path(path) != target
+                or self._normalize_board_path(document_path) != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Live board does not match the preview target",
+                    "_no_open_document": True,
+                }
+            with tempfile.TemporaryDirectory() as folder:
+                snapshot = os.path.join(folder, "preview.kicad_pcb")
+                board.save_as(snapshot, include_project=False)
+                return BoardViewCommands().get_board_2d_view(
+                    {**params, "pcbPath": destination}, snapshot=snapshot
+                )
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {"success": False, "message": f"Failed to render live board: {exc}"}
+
     def _ipc_get_board_info(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_board_info"""
         try:
@@ -6602,6 +6660,11 @@ print("ok")
             # violation). Signal _no_open_document so the dispatcher can fall back
             # to the SWIG/file backend.
             if isinstance(size, dict) and size.get("error"):
+                if size.get("_geometry_error") and self._ipc_has_open_board():
+                    return {
+                        "success": False,
+                        "message": f"Failed to read board size: {size['error']}",
+                    }
                 return {
                     "success": False,
                     "message": f"No board open in the live KiCad: {size['error']}",

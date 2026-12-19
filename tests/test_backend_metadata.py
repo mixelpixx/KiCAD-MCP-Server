@@ -165,10 +165,10 @@ class _BoundingBoxBoard:
         self._boxes = boxes
 
     def get_shapes(self):
-        return list(range(len(self._boxes)))
+        return [types.SimpleNamespace(layer=47, box=box) for box in self._boxes]
 
     def get_item_bounding_box(self, shape):
-        return self._boxes[shape]
+        return shape.box
 
 
 def _stub_kipy_units(monkeypatch):
