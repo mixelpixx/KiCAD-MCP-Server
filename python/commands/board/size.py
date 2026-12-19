@@ -5,16 +5,14 @@ Board size command implementations for KiCAD interface
 import logging
 from typing import Any, Dict, Optional
 
-import pcbnew
-
 logger = logging.getLogger("kicad_interface")
 
 
 class BoardSizeCommands:
     """Handles board size operations"""
 
-    def __init__(self, board: Optional[pcbnew.BOARD] = None):
-        """Initialize with optional board instance"""
+    def __init__(self, board: Optional[Any] = None):
+        """Initialize with optional board instance (the board the backend loaded)"""
         self.board = board
 
     def set_board_size(self, params: Dict[str, Any]) -> Dict[str, Any]:
