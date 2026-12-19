@@ -185,49 +185,9 @@ def _keepout_polygon_mm(points: List[Dict[str, float]]) -> List[tuple[float, flo
             raise ValueError(f"Vertex {index} must contain finite numeric x and y")
         vertices.append((float(x), float(y)))
 
-    if len(set(vertices)) != len(vertices):
-        raise ValueError("Keepout vertices must be distinct; omit the closing vertex")
-    area_twice = sum(
-        x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(vertices, vertices[1:] + vertices[:1])
-    )
-    if abs(area_twice) < 1e-12:
-        raise ValueError("Keepout polygon has zero area")
+    from utils.geometry import validate_polygon
 
-    def crosses(
-        a: tuple[float, float],
-        b: tuple[float, float],
-        c: tuple[float, float],
-        d: tuple[float, float],
-    ) -> bool:
-        def orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
-            return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-
-        def on_segment(
-            p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]
-        ) -> bool:
-            return min(p[0], q[0]) <= r[0] <= max(p[0], q[0]) and min(p[1], q[1]) <= r[1] <= max(
-                p[1], q[1]
-            )
-
-        o1, o2, o3, o4 = orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b)
-        if o1 == 0 and on_segment(a, b, c) or o2 == 0 and on_segment(a, b, d):
-            return True
-        if o3 == 0 and on_segment(c, d, a) or o4 == 0 and on_segment(c, d, b):
-            return True
-        return (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0)
-
-    count = len(vertices)
-    for index in range(count):
-        for other in range(index + 1, count):
-            if other == index + 1 or (index == 0 and other == count - 1):
-                continue
-            if crosses(
-                vertices[index],
-                vertices[(index + 1) % count],
-                vertices[other],
-                vertices[(other + 1) % count],
-            ):
-                raise ValueError("Keepout polygon must not cross itself")
+    validate_polygon(vertices, "Keepout")
     return vertices
 
 
@@ -661,6 +621,23 @@ class IPCBackend(KiCADBackend):
             raise ConnectionError("Not connected to KiCAD")
 
         return IPCBoardAPI(self._kicad, self._notify_change)
+
+
+def _check_text_rotation(board, uid: str, rotation: float) -> None:
+    # Some nightlies echo the requested angle over IPC but serialize it as zero.
+    import sexpdata
+
+    for item in sexpdata.loads(board.get_as_string()):
+        if not isinstance(item, list) or str(item[0]) != "gr_text":
+            continue
+        fields = {str(v[0]): v[1:] for v in item if isinstance(v, list)}
+        if fields.get("uuid") == [uid]:
+            at = fields["at"]
+            angle = at[2] if len(at) == 3 else 0
+            if math.remainder(angle - rotation, 360) != 0:
+                raise ValueError(f"KiCad serialized text rotation as {angle} instead of {rotation}")
+            return
+    raise RuntimeError("Cannot verify text rotation in the serialized board")
 
 
 class IPCBoardAPI(BoardAPI):
@@ -2062,45 +2039,81 @@ class IPCBoardAPI(BoardAPI):
         rotation: float = 0,
         bold: bool = False,
         italic: bool = False,
+        thickness: float = 0.15,
+        mirror: bool = False,
     ) -> bool:
-        """Add text to the board."""
-        try:
-            from kipy.board_types import BoardText
-            from kipy.geometry import Angle, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
+        """Add board text in millimeters. Raise if KiCad cannot honor the request."""
+        from kicad_api.outline import transaction
+        from kipy.board_types import BoardText
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+        from utils.geometry import nm
 
-            board = self._get_board()
+        board = self._get_board()
 
-            # Create text
-            board_text = BoardText()
-            board_text.value = text
-            board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
-            board_text.angle = Angle.from_degrees(rotation)
-            board_text.attributes.bold = bold
-            board_text.attributes.italic = italic
+        if not isinstance(text, str) or not text:
+            raise ValueError("Expected nonempty board text")
+        if not all(isinstance(flag, bool) for flag in (bold, italic, mirror)):
+            raise ValueError("bold, italic and mirror must be boolean")
+        board_text = BoardText()
+        board_text.value = text
+        board_text.position = Vector2.from_xy(nm(x, MM_TO_NM), nm(y, MM_TO_NM))
+        if type(rotation) not in (int, float) or not math.isfinite(rotation):
+            raise ValueError("Invalid text angle")
+        board_text.attributes.angle = rotation
+        side = nm(size, MM_TO_NM, positive=True)
+        board_text.attributes.size = Vector2.from_xy(side, side)
+        stroke = nm(thickness, MM_TO_NM, positive=True)
+        board_text.attributes.stroke_width = stroke
+        board_text.attributes.mirrored = mirror
+        board_text.attributes.bold = bold
+        board_text.attributes.italic = italic
 
-            # Set layer
-            layer_map = {
-                "F.SilkS": BoardLayer.BL_F_SilkS,
-                "B.SilkS": BoardLayer.BL_B_SilkS,
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-            }
-            board_text.layer = layer_map.get(layer, BoardLayer.BL_F_SilkS)
+        # Set layer
+        layer_map = {
+            "F.SilkS": BoardLayer.BL_F_SilkS,
+            "B.SilkS": BoardLayer.BL_B_SilkS,
+            "F.Cu": BoardLayer.BL_F_Cu,
+            "B.Cu": BoardLayer.BL_B_Cu,
+        }
+        if layer not in layer_map or layer_map[layer] not in board.get_enabled_layers():
+            raise ValueError(f"Unsupported or disabled text layer: {layer}")
+        board_text.layer = layer_map[layer]
 
-            # Add text with transaction
-            commit = board.begin_commit()
-            board.create_items(board_text)
-            board.push_commit(commit, f"Added text: {text}")
+        # Add text with transaction
+        with transaction(board, f"Added text: {text}"):
+            (created,) = board.create_items(board_text)
+            attrs = created.attributes
+            if (
+                not created.id.value
+                or created.value != text
+                or created.layer != board_text.layer
+                or created.position != board_text.position
+                or (attrs.size.x, attrs.size.y) != (side, side)
+                or attrs.stroke_width != stroke
+                or math.remainder(attrs.angle - rotation, 360) != 0
+                or (attrs.bold, attrs.italic, attrs.mirrored) != (bold, italic, mirror)
+            ):
+                raise RuntimeError("KiCad returned a different text item")
 
-            self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
+        # The serialized board only includes committed items.
+        if rotation % 360:
+            try:
+                _check_text_rotation(board, created.id.value, rotation)
+            except Exception as error:
+                from kicad_api.outline import delete_graphic
 
-            return True
+                try:
+                    delete_graphic(board, {"uuid": created.id.value})
+                except Exception as cleanup:
+                    raise RuntimeError(
+                        f"{error}. Could not confirm removal of {created.id.value}: {cleanup}"
+                    ) from error
+                raise
 
-        except Exception as e:
-            logger.error(f"Failed to add text: {e}")
-            return False
+        self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
+
+        return True
 
     def get_tracks(self) -> List[Dict[str, Any]]:
         """Get all tracks on the board."""

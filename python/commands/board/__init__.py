@@ -3,16 +3,9 @@ Board-related command implementations for KiCAD interface
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
-import pcbnew
-
-from .layers import BoardLayerCommands
 from .outline import BoardOutlineCommands
-
-# Import specialized modules
-from .size import BoardSizeCommands
-from .view import BoardViewCommands
 
 logger = logging.getLogger("kicad_interface")
 
@@ -20,8 +13,12 @@ logger = logging.getLogger("kicad_interface")
 class BoardCommands:
     """Handles board-related KiCAD operations"""
 
-    def __init__(self, board: Optional[pcbnew.BOARD] = None):
+    def __init__(self, board: Any = None):
         """Initialize with optional board instance"""
+        from .layers import BoardLayerCommands
+        from .size import BoardSizeCommands
+        from .view import BoardViewCommands
+
         self.board = board
 
         # Initialize specialized command classes
