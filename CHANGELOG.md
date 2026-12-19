@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`set_board_origin` and `get_board_origin`** now use IPC on the board open
+  in KiCad. Save the board to persist changes. For offline boards, both tools
+  use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
+
 - **`add_gnd_stitching_vias`: `verifyWithDrc`.** The placement check knows the
   net-class clearance only, so custom `.kicad_dru` rules (a 0.6 mm
   field-I/O separation, say) were broken by two vias on a real 4-layer board.
