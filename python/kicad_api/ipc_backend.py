@@ -99,7 +99,7 @@ def _lookup_board_layer(board: Any, layer_name: str) -> int:
     return int(BoardLayer.BL_UNDEFINED)
 
 
-def _copper_layer(board: Any, layer_name: str) -> int:
+def _copper_layer(board: Any, layer_name: str, *, require_enabled: bool = False) -> int:
     """BoardLayer value of an enabled copper layer, or raise InvalidLayerError."""
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
@@ -112,8 +112,10 @@ def _copper_layer(board: Any, layer_name: str) -> int:
     try:
         enabled = {int(lid) for lid in board.get_enabled_layers()}
     except Exception:
+        if require_enabled:
+            raise
         enabled = set()
-    if enabled and layer not in enabled:
+    if (enabled or require_enabled) and layer not in enabled:
         raise InvalidLayerError(f"Layer '{layer_name}' is not enabled on this board")
     return layer
 
@@ -1544,6 +1546,89 @@ class IPCBoardAPI(BoardAPI):
         except Exception as e:
             logger.error(f"Failed to delete component: {e}")
             return False
+
+    def add_differential_pair(
+        self,
+        positive: str,
+        negative: str,
+        start: Any,
+        end: Any,
+        layer: str,
+        width: Optional[float],
+        gap: Optional[float],
+    ) -> Dict[str, Any]:
+        """Create both members together, including net assignments, or drop the edit."""
+        from kipy.board_types import Track
+        from kipy.geometry import Vector2
+        from utils.differential_pair import pair_offset
+
+        board = self._get_board()
+        layer_id = _copper_layer(board, layer, require_enabled=True)
+        if positive == negative:
+            raise ValueError("positiveNet and negativeNet must be different")
+        nets = {net.name: net for net in board.get_nets()}
+        for name in (positive, negative):
+            if name not in nets:
+                raise ValueError(f"Net '{name}' not found")
+
+        def to_nm(value: float, scale: int = MM_TO_NM) -> int:
+            if type(value) not in (float, int) or not math.isfinite(value):
+                raise ValueError("Coordinates, width and gap must be finite numbers")
+            return round(value * scale)
+
+        def point(spec: Any) -> Tuple[int, int]:
+            if isinstance(spec, dict):
+                if "x" in spec and "y" in spec:
+                    scale = {"mm": MM_TO_NM, "mil": 25400, "inch": INCH_TO_NM}.get(
+                        spec.get("unit", "mm")
+                    )
+                    if scale is None:
+                        raise ValueError("Point unit must be mm, mil or inch")
+                    return to_nm(spec["x"], scale), to_nm(spec["y"], scale)
+                if "componentRef" in spec and "pad" in spec:
+                    ref = spec["componentRef"]
+                    for fp in board.get_footprints():
+                        if not fp.reference_field or fp.reference_field.text.value != ref:
+                            continue
+                        for pad in fp.definition.pads:
+                            if pad.number == str(spec["pad"]):
+                                return pad.position.x, pad.position.y
+                    raise ValueError(f"Pad {spec['pad']} not found on {ref}")
+            raise ValueError("startPos and endPos require x and y or componentRef and pad")
+
+        x, y = point(start)
+        u, v = point(end)
+        width_nm = to_nm(0.25 if width is None else width)
+        gap_nm = to_nm(0.2 if gap is None else gap)
+        ox, oy, length = pair_offset(u - x, v - y, width_nm, gap_nm)
+        tracks = []
+        for name, sign in ((positive, 1), (negative, -1)):
+            track = Track()
+            track.start = Vector2.from_xy(x + sign * ox, y + sign * oy)
+            track.end = Vector2.from_xy(u + sign * ox, v + sign * oy)
+            track.width = width_nm
+            track.layer = layer_id  # type: ignore[assignment]
+            track.net = nets[name]
+            tracks.append(track)
+
+        commit = board.begin_commit()
+        try:
+            created = board.create_items(tracks)
+            if len(created) != 2 or {item.net.name for item in created} != {positive, negative}:
+                raise RuntimeError("KiCad did not create both tracks with their assigned nets")
+            board.push_commit(commit, "Added differential pair traces")
+        except Exception:
+            board.drop_commit(commit)
+            raise
+
+        return {
+            "posNet": positive,
+            "negNet": negative,
+            "layer": layer,
+            "width": width_nm / MM_TO_NM,
+            "gap": gap_nm / MM_TO_NM,
+            "length": length / MM_TO_NM,
+        }
 
     def add_track(
         self,
