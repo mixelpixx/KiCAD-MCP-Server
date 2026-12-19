@@ -378,6 +378,12 @@ jobs:
           export PYTHONPATH="$KICAD_PYTHONPATH:$PYTHONPATH"
           pytest tests/test_real_pcbnew_matrix.py tests/test_pymupdf_swig_iterator.py tests/test_netclass_patterns_real_pcbnew.py tests/test_stitching_real_pcbnew.py -m "integration and real_pcbnew"
 
+      # kicad-cli end-to-end tests (no SWIG): they skip themselves on KiCad
+      # versions whose kicad-cli can't run them.
+      - name: Run kicad-cli integration tests
+        run: |
+          pytest tests/test_eagle_import.py tests/test_eagle_board_link.py -m integration
+
   # Docker build test
   docker-build:
     name: Docker Build Test

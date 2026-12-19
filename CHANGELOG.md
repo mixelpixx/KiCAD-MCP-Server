@@ -54,6 +54,51 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`import_eagle_project`: the schematic matches the board.** Eagle maps one
+  symbol pin to several pads with a space-separated list (`pad="1 1_B"` on QFN
+  parts with split pads), and the importer wrote that as one pin `1 1_B`,
+  which matches no pad on the board kicad-cli imports. It now writes one
+  stacked pin per pad, as KiCad's own Eagle importer does. The Footprint field
+  is the footprint kicad-cli put on the board for that reference (it was
+  empty); library (technology) and part attributes such as `MPN` become
+  symbol fields; multi-gate parts are added to the project symbol library, so
+  ERC no longer reports them missing; and ERC runs after the project file
+  exists, so it can find that library.
+
+- **`import_eagle_project`: values are the ones Eagle shows.** A part with no
+  value took its gate symbol's name (`M` for a connector pin). It now takes
+  the device name Eagle shows: the technology replaces `*` in the deviceset
+  name (or is appended), then the package variant replaces `?` (or is
+  appended), so `74*00` with technology LS and variant N is `74LS00N`.
+
+- **`import_eagle_project`: named nets keep their name, and split nets stay
+  connected.** Eagle connects every segment of a net by its name, with or
+  without a `<label>`; KiCad needs a label. A net the user named but never
+  labelled became an auto-named net (`GND` came out as `Net-(C1-Pad2)`), and
+  the segments of a net drawn in pieces came apart. The importer now puts a
+  small label on each such segment, as KiCad's own Eagle importer does: for
+  every net with a user-given name and every net with more than one segment.
+  A segment of a supply net (GND, +5V) without a supply symbol gets a global
+  label, so it joins the supply symbol's net.
+
+- **`import_eagle_project` links the board to the schematic.** A new step
+  (`link_board`, default true) does what "Update PCB from Schematic" would:
+  each footprint is linked to its symbol, takes the schematic's value and
+  extra fields (`MPN`, ...), and points at a footprint in the new project
+  library `<project>.pretty`; the board's Eagle nets (`N$1`, `GND`) take the
+  schematic's names, and pads the schematic leaves unconnected get their
+  `unconnected-(...)` net; the Eagle design rules (clearance, minimum track
+  and drill, copper to edge) go into the project; and zones are refilled. The
+  result reports a DRC summary with schematic parity. No SWIG: the files are
+  edited as text, and the footprint library is built by
+  `kicad-cli fp upgrade` from the Eagle libraries in the `.brd`, so its
+  footprints match the board's copies (rotated and bottom-side parts
+  included). A package
+  name that two Eagle libraries share gets the library name as a suffix
+  (`0603_rcl`, `0603_alt`), so each footprint points at its own pads. On a
+  24-part, 4-layer Eagle design the result has 0 schematic parity issues and
+  0 footprint-library mismatches in kicad-cli 10.0.8.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the
