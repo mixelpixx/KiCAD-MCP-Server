@@ -906,6 +906,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "rotate_component": "_ipc_rotate_component",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
+        "get_component_geometry": "_ipc_get_component_geometry",
         "get_component_properties": "_ipc_get_component_properties",
         "get_component_pads": "_ipc_get_component_pads",
         "set_footprint_type": "_ipc_set_footprint_type",
@@ -942,6 +943,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "get_component_geometry",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -1614,7 +1616,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "find_component",
         "get_board_2d_view",
         "get_board_extents",
-        "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
         "get_net_pads",
@@ -7324,6 +7325,39 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC get_component_properties error: {e}")
             return {"success": False, "message": str(e), "_no_open_document": True}
+
+    def _ipc_get_component_geometry(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_geometry import component_geometry
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return component_geometry(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to get component geometry",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_component_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_component_pads - reads pads from the live KiCad board (#597)."""
