@@ -657,7 +657,7 @@ class IPCBackend(KiCADBackend):
         logger.warning("Closing projects via IPC is not supported")
 
     # Board Operations
-    def get_board(self) -> BoardAPI:
+    def get_board(self) -> "IPCBoardAPI":
         """Get board API for real-time manipulation."""
         if not self.is_connected():
             raise ConnectionError("Not connected to KiCAD")
@@ -874,7 +874,7 @@ class IPCBoardAPI(BoardAPI):
             "layer": {"name": layer_name, "id": int(board.get_active_layer())},
         }
 
-    def list_components(self) -> List[Dict[str, Any]]:
+    def list_components(self, *, include_pads: bool = False) -> List[Dict[str, Any]]:
         """List all components (footprints) on the board."""
         try:
             from kipy.util.units import to_mm
@@ -970,13 +970,28 @@ class IPCBoardAPI(BoardAPI):
                             "boundingBox": bbox_data,
                         }
                     )
+                    if include_pads:
+                        # kipy stores pad centres in absolute board coordinates.
+                        components[-1]["pads"] = [
+                            {
+                                "number": pad.number,
+                                "net": pad.net.name,
+                                "x": to_mm(pad.position.x),
+                                "y": to_mm(pad.position.y),
+                            }
+                            for pad in fp.definition.pads
+                        ]
                 except Exception as e:
+                    if include_pads:
+                        raise
                     logger.warning(f"Error processing footprint: {e}")
                     continue
 
             return components
 
         except Exception as e:
+            if include_pads:
+                raise
             logger.error(f"Failed to list components: {e}")
             return []
 

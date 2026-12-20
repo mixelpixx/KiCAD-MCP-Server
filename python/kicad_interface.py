@@ -393,6 +393,7 @@ elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
     print(json.dumps(error_response))
     sys.exit(1)
 
+from commands.board.origin import BoardOriginCommands
 from commands.schematic import SchematicLoadError, SchematicManager
 
 # Import command handlers
@@ -402,7 +403,6 @@ try:
     from commands.add_symbol_property import add_symbol_property
     from commands.backannotate_footprints import backannotate_footprints
     from commands.board import BoardCommands
-    from commands.board.origin import BoardOriginCommands
     from commands.board.outline import TEXT_STYLES
     from commands.component import ComponentCommands, requested_position
     from commands.connection_schematic import ConnectionManager
@@ -511,10 +511,15 @@ class KiCADInterface(SchematicHandlersMixin):
         else:
             logger.info("Initializing with SWIG backend")
 
+        self.board_origin_commands = BoardOriginCommands()
         if SchematicHandlersMixin is object:
             self.command_routes = dict(
                 _warmup=self._handle_warmup,
                 get_backend_info=self._handle_get_backend_info,
+                set_board_origin=self.board_origin_commands.set_board_origin,
+                get_board_origin=self.board_origin_commands.get_board_origin,
+                get_component_list=self._ipc_get_component_list,
+                get_component_pads=self._ipc_get_component_pads,
                 route_differential_pair=self._ipc_route_differential_pair,
             )
             return
@@ -527,7 +532,6 @@ class KiCADInterface(SchematicHandlersMixin):
         # Initialize command handlers
         self.project_commands = ProjectCommands(self.board)
         self.board_commands = BoardCommands(self.board)
-        self.board_origin_commands = BoardOriginCommands()
         self.component_commands = ComponentCommands(self.board, self.footprint_library)
         self.net_copper_commands = NetCopperCommands(self.board)
         self.routing_commands = RoutingCommands(self.board)
@@ -912,6 +916,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
         "set_active_layer": "_ipc_set_active_layer",
+        "set_board_origin": "_ipc_set_board_origin",
+        "get_board_origin": "_ipc_get_board_origin",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -957,6 +963,10 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
+        # Not reads, but answered from the file the same way when KiCad does not
+        # hold the board: the file path edits the .kicad_pcb directly.
+        "set_board_origin",
+        "get_board_origin",
         "summarize_vias",
         "summarize_net_copper",
     }
@@ -1224,12 +1234,19 @@ class KiCADInterface(SchematicHandlersMixin):
 
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
+                pinned_ipc = getattr(self, "session_backend", None) == "ipc"
+                disconnected = pinned_ipc and not self._ipc_session_alive()
+                # Never downgrade a pinned origin write on an ambiguous disconnect.
+                if (
+                    command == "set_board_origin"
+                    and pinned_ipc
+                    and self._ipc_owns_live_board(params.get("boardPath"))
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return self._ipc_origin_unavailable()
                 # An IPC-pinned session whose connection died (GUI closed)
                 # falls back to SWIG on the last-saved on-disk state.
-                if (
-                    getattr(self, "session_backend", None) == "ipc"
-                    and not self._ipc_session_alive()
-                ):
+                if disconnected:
                     self._downgrade_session_to_swig()
 
             # Check if we can use IPC for this command (real-time UI sync).
@@ -1563,7 +1580,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "move_footprint_text",
         "place_component_array",
         "replace_board_outline",
-        "set_board_origin",
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
@@ -1615,7 +1631,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "find_component",
         "get_board_2d_view",
         "get_board_extents",
-        "get_board_origin",
         "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
@@ -6795,15 +6810,9 @@ print("ok")
             return {"success": False, "message": str(e)}
 
     def _ipc_get_component_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_component_list.
-
-        Position and layer come from the live footprint list. Pad centres are
-        not on that list, so only those are read from the file-loaded board.
-        Filtering the file board and labelling the reply as live would report
-        stale positions, and with no file loaded the filters used to be ignored.
-        """
+        """Read anchors and optional pad centres from the same live footprints."""
         try:
-            from commands.component import _query_box, row_inside_query
+            from utils.component_query import _pad_number_key, _query_box, row_inside_query
 
             raw_box = params.get("boundingBox")
             box = None
@@ -6820,34 +6829,21 @@ print("ok")
                 }
             include_pads = bool(params.get("includePads"))
             match_pads = bool(params.get("matchPadCenter"))
-            if (include_pads or match_pads) and not self.board:
-                return {
-                    "success": False,
-                    "message": "includePads and matchPadCenter need the loaded board",
-                    "errorDetails": "No board is loaded",
-                }
-
-            components = self.ipc_board_api.list_components()
-            pads_by_ref: Dict[str, Any] = {}
-            if include_pads or match_pads:
-                swig_result = self.component_commands.get_component_list({"includePads": True})
-                if not swig_result.get("success"):
-                    return swig_result
-                pads_by_ref = {
-                    row.get("reference"): row.get("pads") or []
-                    for row in swig_result.get("components", [])
-                }
+            if include_pads or (match_pads and box is not None):
+                components = self.ipc_board_api.list_components(include_pads=True)
+            else:
+                components = self.ipc_board_api.list_components()
 
             kept = []
             for comp in components:
                 shown = self._normalize_ipc_layer_name(comp.get("layer", ""))
                 row = dict(comp)
                 row["layer"] = shown
-                pads = pads_by_ref.get(comp.get("reference")) or []
+                pads = row.pop("pads", [])
                 if not row_inside_query(row, box, layer, match_pads, pads):
                     continue
                 if include_pads:
-                    row["pads"] = pads
+                    row["pads"] = sorted(pads, key=lambda pad: _pad_number_key(pad["number"]))
                 kept.append(row)
 
             return {"success": True, "components": kept, "count": len(kept)}
@@ -7072,6 +7068,50 @@ print("ok")
         if board is None:
             return self._ipc_no_open_board()
         return summarize_net_copper_ipc(board, params)
+
+    @staticmethod
+    def _ipc_origin_unavailable() -> Dict[str, Any]:
+        return {
+            "success": False,
+            "message": "Cannot confirm the target board over IPC. Retry in KiCad; the file was not edited.",
+        }
+
+    def _ipc_set_board_origin(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for set_board_origin: the board open in KiCad."""
+        from commands.board.origin import set_board_origin_ipc
+
+        path = params.get("boardPath")
+        pinned = getattr(self, "session_backend", None) == "ipc" and self._ipc_owns_live_board(path)
+        if pinned:
+            path = path or self.session_board_path
+        if path and not self._ipc_board_path_matches(path):
+            return self._ipc_origin_unavailable() if pinned else self._ipc_no_open_board()
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_origin_unavailable() if path or pinned else self._ipc_no_open_board()
+        if path:
+            doc = board.document
+            actual = os.path.join(doc.project.path, doc.board_filename)
+            if self._normalize_board_path(actual) != self._normalize_board_path(path):
+                return self._ipc_origin_unavailable()
+        return set_board_origin_ipc(board, params)
+
+    def _ipc_get_board_origin(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for get_board_origin: the board open in KiCad."""
+        from commands.board.origin import get_board_origin_ipc
+
+        path = params.get("boardPath")
+        if path and not self._ipc_board_path_matches(path):
+            return self._ipc_no_open_board()
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_no_open_board()
+        if path:
+            doc = board.document
+            actual = os.path.join(doc.project.path, doc.board_filename)
+            if self._normalize_board_path(actual) != self._normalize_board_path(path):
+                return self._ipc_no_open_board()
+        return get_board_origin_ipc(board, params)
 
     def _ipc_get_nets_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_nets_list - gets nets with real-time data.
