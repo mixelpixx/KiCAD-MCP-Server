@@ -6,13 +6,7 @@ from typing import Any, Dict, Optional, Sequence
 from commands.placement_optimizer import Bounds, Footprint, Pad, PlacementOptimizer, Proposals
 from kicad_api.ipc_backend import MM_TO_NM, IPCBoardAPI, _same_angle, _set_orientation_keep_models
 from kipy.board import Board
-from kipy.board_types import (
-    BoardShape,
-    BoardText,
-    Field,
-    Footprint3DModel,
-    FootprintInstance,
-)
+from kipy.board_types import BoardShape, BoardText, Field, Footprint3DModel, FootprintInstance
 from kipy.board_types import Pad as KiPad
 from kipy.board_types import Zone
 from kipy.geometry import Angle, Vector2
