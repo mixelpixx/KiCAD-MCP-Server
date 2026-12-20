@@ -328,7 +328,17 @@ class TestAddSheetPin:
 
         assert result["success"] is False
 
-    def test_orientation_180_uses_right_justify(self, iface, tmp_path):
+    @pytest.mark.parametrize(
+        "orientation, justify",
+        [(0, "right"), (90, "right"), (180, "left"), (270, "left")],
+        ids=["right_edge", "top_edge", "left_edge", "bottom_edge"],
+    )
+    def test_name_justified_into_the_box(self, iface, tmp_path, orientation, justify):
+        """The name runs from the pin into the sheet box, not over its wire.
+
+        Matches eeschema's SCH_SHEET_PIN::SetSide: right (0) and top (90)
+        pins are right-justified, left (180) and bottom (270) left-justified.
+        """
         sch = tmp_path / "parent.kicad_sch"
         sch.write_text(_MINIMAL_PARENT)
 
@@ -339,14 +349,14 @@ class TestAddSheetPin:
                 "pinName": "VBUS",
                 "pinType": "input",
                 "position": [100, 60],
-                "orientation": 180,
+                "orientation": orientation,
             }
         )
 
         assert result["success"] is True
         content = sch.read_text()
-        assert "(at 100 60 180)" in content
-        assert "(justify right)" in content
+        assert f"(at 100 60 {orientation})" in content
+        assert f"(justify {justify})" in content
 
     def test_finds_sheet_that_does_not_start_a_line(self, iface, tmp_path):
         """#298: files written by the pre-fix sheet inserter have (sheet

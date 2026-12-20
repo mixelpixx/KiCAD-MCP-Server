@@ -10,6 +10,7 @@ import logging
 from typing import Any, Dict, List, Optional, Set
 
 from commands.analysis_geom import (
+    NM_PER_MM,
     as_int,
     canonical_layer_name,
     is_via,
@@ -90,6 +91,126 @@ def _shape(tracks: int, vias: int, zones: int) -> Dict[str, str]:
     return {"shape": "mixed", "summary": ", ".join(parts) + "."}
 
 
+def _missing_net() -> Dict[str, Any]:
+    return {"success": False, "message": "Missing net", "errorDetails": "net is required"}
+
+
+def _unknown_net(net: str) -> Dict[str, Any]:
+    return {
+        "success": False,
+        "message": f"Net {net} was not found",
+        "errorDetails": "The board has no net with that name",
+    }
+
+
+def _failed(exc: Exception) -> Dict[str, Any]:
+    logger.error(f"summarize_net_copper failed: {exc}")
+    return {
+        "success": False,
+        "message": "Failed to summarize net copper",
+        "errorDetails": str(exc),
+    }
+
+
+def _result(
+    net: str, tracks: int, vias: int, zones: int, layers: Set[str], extent: "_Extent"
+) -> Dict[str, Any]:
+    result: Dict[str, Any] = {
+        "success": True,
+        "net": net,
+        "trackCount": tracks,
+        "viaCount": vias,
+        "zoneCount": zones,
+        "layers": sorted(layers),
+        "boundingBox": extent.as_dict(),
+    }
+    result.update(_shape(tracks, vias, zones))
+    return result
+
+
+# --------------------------------------------------------------------------
+# IPC source (kipy): the path KiCad 11 keeps
+# --------------------------------------------------------------------------
+
+
+def _ipc_layer_name(board: Any, cache: Dict[int, Optional[str]], layer: Any) -> Optional[str]:
+    """The board's name for an IPC layer, else the canonical one; asked once per layer."""
+    from kicad_api.ipc_backend import ipc_layer_name
+
+    number = int(layer)
+    if number not in cache:
+        try:
+            name = board.get_layer_name(number)
+        except Exception:
+            name = None
+        cache[number] = name if isinstance(name, str) and name else (ipc_layer_name(number) or None)
+    return cache[number]
+
+
+def _ipc_net(item: Any) -> str:
+    net = getattr(item, "net", None)
+    return net.name if net is not None else ""
+
+
+def summarize_net_copper_ipc(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """``summarize_net_copper`` on a ``kipy`` board open in a running KiCad.
+
+    Same parameters and reply as ``NetCopperCommands.summarize_net_copper``.
+    ``get_tracks`` returns straight and arc tracks; both count as tracks.
+    """
+    net = params.get("net")
+    if not isinstance(net, str) or not net:
+        return _missing_net()
+    try:
+        if net not in {n.name for n in board.get_nets()}:
+            return _unknown_net(net)
+
+        tracks = vias = zones = 0
+        layers: Set[str] = set()
+        extent = _Extent()
+        cache: Dict[int, Optional[str]] = {}
+
+        def remember(layer: Any) -> None:
+            name = _ipc_layer_name(board, cache, layer)
+            if name:
+                layers.add(name)
+
+        for track in board.get_tracks():
+            if _ipc_net(track) != net:
+                continue
+            tracks += 1
+            remember(track.layer)
+            for point in (track.start, track.end):
+                extent.add(point.x / NM_PER_MM, point.y / NM_PER_MM)
+
+        for via in board.get_vias():
+            if _ipc_net(via) != net:
+                continue
+            vias += 1
+            remember(via.padstack.drill.start_layer)
+            remember(via.padstack.drill.end_layer)
+            extent.add(via.position.x / NM_PER_MM, via.position.y / NM_PER_MM)
+
+        for zone in board.get_zones():
+            if _ipc_net(zone) != net:
+                continue
+            zones += 1
+            for layer in zone.layers:
+                remember(layer)
+            box = zone.bounding_box()
+            extent.add(box.pos.x / NM_PER_MM, box.pos.y / NM_PER_MM)
+            extent.add((box.pos.x + box.size.x) / NM_PER_MM, (box.pos.y + box.size.y) / NM_PER_MM)
+
+        return _result(net, tracks, vias, zones, layers, extent)
+    except Exception as exc:
+        return _failed(exc)
+
+
+# --------------------------------------------------------------------------
+# SWIG source (pcbnew): KiCad 10 and older, removed with the SWIG backend
+# --------------------------------------------------------------------------
+
+
 class NetCopperCommands:
     """Read-only per-net copper summary. Holds the board the interface last loaded."""
 
@@ -106,26 +227,13 @@ class NetCopperCommands:
             return no_board()
         net = params.get("net")
         if not isinstance(net, str) or not net:
-            return {
-                "success": False,
-                "message": "Missing net",
-                "errorDetails": "net is required",
-            }
+            return _missing_net()
         if not self._net_exists(net):
-            return {
-                "success": False,
-                "message": f"Net {net} was not found",
-                "errorDetails": "FindNet returned no net with that name",
-            }
+            return _unknown_net(net)
         try:
             return self._summarize(net)
         except Exception as exc:
-            logger.error(f"summarize_net_copper failed: {exc}")
-            return {
-                "success": False,
-                "message": "Failed to summarize net copper",
-                "errorDetails": str(exc),
-            }
+            return _failed(exc)
 
     def _summarize(self, net: str) -> Dict[str, Any]:
         tracks = 0
@@ -165,17 +273,7 @@ class NetCopperCommands:
                 except TypeError:
                     pass
 
-        result: Dict[str, Any] = {
-            "success": True,
-            "net": net,
-            "trackCount": tracks,
-            "viaCount": vias,
-            "zoneCount": zones,
-            "layers": sorted(layers),
-            "boundingBox": extent.as_dict(),
-        }
-        result.update(_shape(tracks, vias, zones))
-        return result
+        return _result(net, tracks, vias, zones, layers, extent)
 
     def _zone_layers(self, zone: Any) -> List[str]:
         names: List[str] = []

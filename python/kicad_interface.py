@@ -847,6 +847,7 @@ class KiCADInterface(SchematicHandlersMixin):
             "ipc_save_board": self._handle_ipc_save_board,
             # Footprint commands
             "create_footprint": self._handle_create_footprint,
+            "create_footprint_from_image": self._handle_create_footprint_from_image,
             "edit_footprint_pad": self._handle_edit_footprint_pad,
             "add_footprint_3d_model": self._handle_add_footprint_3d_model,
             "add_component_3d_model": self._handle_add_component_3d_model,
@@ -897,6 +898,9 @@ class KiCADInterface(SchematicHandlersMixin):
         "delete_trace": "_ipc_delete_trace",
         "query_traces": "_ipc_query_traces",
         "get_nets_list": "_ipc_get_nets_list",
+        # Read-only board analysis
+        "summarize_vias": "_ipc_summarize_vias",
+        "summarize_net_copper": "_ipc_summarize_net_copper",
         # Zone commands
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
@@ -910,6 +914,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
         "set_active_layer": "_ipc_set_active_layer",
+        "set_board_origin": "_ipc_set_board_origin",
+        "get_board_origin": "_ipc_get_board_origin",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -957,6 +963,12 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
+        # Not reads, but answered from the file the same way when KiCad does not
+        # hold the board: the file path edits the .kicad_pcb directly.
+        "set_board_origin",
+        "get_board_origin",
+        "summarize_vias",
+        "summarize_net_copper",
     }
 
     def _warn_footprint_update_loss(
@@ -1226,25 +1238,27 @@ class KiCADInterface(SchematicHandlersMixin):
 
             if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
-                if (
-                    command == "suggest_placement"
-                    and (
-                        getattr(self, "session_backend", None) == "ipc"
-                        or self.use_ipc
-                        or KICAD_BACKEND == "ipc"
-                    )
-                    and not (self.use_ipc and self.ipc_board_api and self._ipc_session_alive())
-                ):
+                pinned_ipc = getattr(self, "session_backend", None) == "ipc"
+                placement_ipc = command == "suggest_placement" and (
+                    pinned_ipc or self.use_ipc or KICAD_BACKEND == "ipc"
+                )
+                disconnected = (pinned_ipc or placement_ipc) and not self._ipc_session_alive()
+                if placement_ipc and (disconnected or not self.use_ipc or not self.ipc_board_api):
                     return {
                         "success": False,
                         "message": "IPC unavailable for suggest_placement. No file fallback attempted.",
                     }
+                # Never downgrade a pinned origin write on an ambiguous disconnect.
+                if (
+                    command == "set_board_origin"
+                    and pinned_ipc
+                    and self._ipc_owns_live_board(params.get("boardPath"))
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return self._ipc_origin_unavailable()
                 # An IPC-pinned session whose connection died (GUI closed)
                 # falls back to SWIG on the last-saved on-disk state.
-                if (
-                    getattr(self, "session_backend", None) == "ipc"
-                    and not self._ipc_session_alive()
-                ):
+                if disconnected:
                     self._downgrade_session_to_swig()
 
             # Check if we can use IPC for this command (real-time UI sync).
@@ -1590,7 +1604,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "place_component_array",
         "replace_board_outline",
         "route_differential_pair",
-        "set_board_origin",
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
@@ -1641,7 +1654,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "find_component",
         "get_board_2d_view",
         "get_board_extents",
-        "get_board_origin",
         "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
@@ -1653,8 +1665,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "list_graphics",
         "query_zones",
         "run_drc",
-        "summarize_net_copper",
-        "summarize_vias",
     }
 
     # Parameters naming the board file a command works on, in lookup order.
@@ -2491,6 +2501,15 @@ class KiCADInterface(SchematicHandlersMixin):
         """Refresh all project-local library context after a board identity change."""
         project_path = self._project_path_from_filename(board_path)
         self._refresh_symbol_library_for_project(project_path)
+        self._refresh_footprint_libraries_for_project(project_path)
+
+    def _refresh_footprint_libraries_for_project(self, project_path: Optional[Path]) -> None:
+        """Load the project's fp-lib-table (plus the global one) into every
+        footprint consumer, so project-local .pretty libraries are visible to
+        place_component, get_footprint_info, search_footprints and
+        list_library_footprints. open_project / open_board / create_project
+        call this; before, only save_as did, so a project's own footprint
+        libraries were never found."""
         if project_path is None:
             return
         component_commands = getattr(self, "component_commands", None)
@@ -2516,6 +2535,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 project_info.get("path") or project_info.get("boardPath") or params.get("filename")
             )
             self._refresh_symbol_library_for_project(project_path)
+            self._refresh_footprint_libraries_for_project(project_path)
         return result
 
     def _handle_create_project(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -2530,6 +2550,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 or params.get("filename")
             )
             self._refresh_symbol_library_for_project(project_path)
+            self._refresh_footprint_libraries_for_project(project_path)
         return result
 
     def _handle_open_board(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -2553,6 +2574,7 @@ class KiCADInterface(SchematicHandlersMixin):
         self._last_auto_save_status = None
         project_path = self._project_path_from_filename(board_path)
         self._refresh_symbol_library_for_project(project_path)
+        self._refresh_footprint_libraries_for_project(project_path)
         self._pin_session_backend(self._current_board_path())
         return {
             "success": True,
@@ -2972,7 +2994,8 @@ class KiCADInterface(SchematicHandlersMixin):
                 logger.info("Board reloaded from boardPath")
 
             project_path = Path(board_path).parent
-            if project_path != getattr(self, "_current_project_path", None):
+            current_lib = getattr(self.component_commands, "library_manager", None)
+            if getattr(current_lib, "project_path", None) != project_path:
                 self._current_project_path = project_path
                 local_lib = FootprintLibraryManager(project_path=project_path)
                 self.component_commands = ComponentCommands(self.board, local_lib)
@@ -3259,6 +3282,23 @@ class KiCADInterface(SchematicHandlersMixin):
             )
         except Exception as e:
             logger.error(f"create_footprint error: {e}")
+            return {"success": False, "message": str(e)}
+
+    def _handle_create_footprint_from_image(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            from commands.image_import import create_footprint_from_image
+
+            return create_footprint_from_image(
+                image_path=params.get("imagePath", ""),
+                library_path=params.get("libraryPath", ""),
+                name=params.get("name", ""),
+                width=params.get("width", 0),
+                threshold=params.get("threshold", 128),
+                invert=params.get("invert", False),
+                layer=params.get("layer", "F.SilkS"),
+                overwrite=params.get("overwrite", False),
+            )
+        except Exception as e:
             return {"success": False, "message": str(e)}
 
     def _handle_add_footprint_3d_model(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -3884,7 +3924,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
 
             files = sorted(p.name for p in Path(output_dir).iterdir() if p.is_file())
@@ -3973,7 +4013,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
 
             files = sorted(p.name for p in Path(output_dir).iterdir() if p.is_file())
@@ -4059,7 +4099,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4134,7 +4174,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4196,7 +4236,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4273,7 +4313,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4359,7 +4399,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4407,7 +4447,9 @@ class KiCADInterface(SchematicHandlersMixin):
 
             cmd = [kicad_cli, "pcb", "export", "pdf", "--output", output_path]
 
-            layers = params.get("layers")
+            # kicad-cli plot commands need at least one layer ("At least one
+            # layer must be specified"). Same default as get_board_2d_view.
+            layers = params.get("layers") or ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS", "Edge.Cuts"]
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4471,7 +4513,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4519,7 +4561,9 @@ class KiCADInterface(SchematicHandlersMixin):
 
             cmd = [kicad_cli, "pcb", "export", "svg", "--output", output_path]
 
-            layers = params.get("layers")
+            # kicad-cli plot commands need at least one layer ("At least one
+            # layer must be specified"). Same default as get_board_2d_view.
+            layers = params.get("layers") or ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS", "Edge.Cuts"]
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4582,7 +4626,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4630,7 +4674,9 @@ class KiCADInterface(SchematicHandlersMixin):
 
             cmd = [kicad_cli, "pcb", "export", "dxf", "--output", output_path]
 
-            layers = params.get("layers")
+            # kicad-cli plot commands need at least one layer ("At least one
+            # layer must be specified"). Same default as get_board_2d_view.
+            layers = params.get("layers") or ["F.Cu", "B.Cu", "F.SilkS", "B.SilkS", "Edge.Cuts"]
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4692,7 +4738,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4743,6 +4789,13 @@ class KiCADInterface(SchematicHandlersMixin):
             cmd = [kicad_cli, "pcb", "export", "gerber", "--output", output_path]
 
             layers = params.get("layers")
+            if not layers:
+                return {
+                    "success": False,
+                    "message": "layers is required: export_gerber_single plots the listed "
+                    "layer(s) into one Gerber file, e.g. ['F.Cu'] (use export_gerbers for a "
+                    "full set)",
+                }
             if layers:
                 cmd += ["--layers", ",".join(layers) if isinstance(layers, list) else str(layers)]
             common_layers = params.get("commonLayers")
@@ -4796,11 +4849,18 @@ class KiCADInterface(SchematicHandlersMixin):
                 creationflags=windows_no_console_flags(),
             )
 
+            out_text = (result.stderr or result.stdout or "").strip()
+            if result.returncode != 0 and "did you mean 'gerbers'" in out_text:
+                # KiCad 10 dropped `pcb export gerber` (one file); only
+                # `gerbers` (one file per layer, into a directory) is left.
+                # Plot the first layer with the rest as --common-layers so all
+                # requested layers land in ONE file, then move it into place.
+                return self._export_gerber_single_kicad10(cmd, output_path, board_path)
             if result.returncode != 0:
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{out_text or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -4811,6 +4871,76 @@ class KiCADInterface(SchematicHandlersMixin):
         except Exception as e:
             logger.error(f"Error exporting single Gerber: {e}")
             return {"success": False, "message": str(e)}
+
+    def _export_gerber_single_kicad10(
+        self, cmd: List[str], output_path: str, board_path: str
+    ) -> Dict[str, Any]:
+        """export_gerber_single on KiCad 10+, built from the `gerber` command line."""
+        import shutil
+        import subprocess
+        import tempfile
+
+        args = list(cmd)
+        i = args.index("gerber")
+        args[i] = "gerbers"
+
+        def _take(flag: str) -> List[str]:
+            if flag in args:
+                j = args.index(flag)
+                val = args[j + 1]
+                del args[j : j + 2]
+                return [x for x in val.split(",") if x]
+            return []
+
+        layers = _take("--layers")
+        common = _take("--common-layers")
+        _take("--output")
+        args.remove(board_path)
+        if not layers:
+            return {"success": False, "message": "layers is required"}
+        tmp = tempfile.mkdtemp(prefix="gerber_single_")
+        try:
+            args += ["--output", tmp, "--layers", layers[0]]
+            if layers[1:] or common:
+                args += ["--common-layers", ",".join(layers[1:] + common)]
+            args.append(board_path)
+            logger.info(f"Running (KiCad 10 single-Gerber fallback): {' '.join(args)}")
+            result = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                stdin=subprocess.DEVNULL,
+                creationflags=windows_no_console_flags(),
+            )
+            if result.returncode != 0:
+                return {
+                    "success": False,
+                    "message": f"kicad-cli failed (exit {result.returncode}): "
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
+                }
+            produced = [
+                f
+                for f in os.listdir(tmp)
+                if not f.endswith(".gbrjob") and os.path.isfile(os.path.join(tmp, f))
+            ]
+            if len(produced) != 1:
+                return {
+                    "success": False,
+                    "message": f"expected one Gerber file, kicad-cli wrote {len(produced)}",
+                    "files": produced,
+                }
+            os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
+            shutil.move(os.path.join(tmp, produced[0]), output_path)
+            return {
+                "success": True,
+                "outputPath": output_path,
+                "layers": layers + common,
+                "note": "KiCad 10 has no single-file `pcb export gerber`; plotted with "
+                "`gerbers` (first layer + the rest as common layers)",
+            }
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def _handle_export_3d_cli(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Export a 3D model of the PCB via kicad-cli (`pcb export <fmt>`).
@@ -4933,7 +5063,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -5023,7 +5153,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -5111,7 +5241,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -5193,7 +5323,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
 
             files = sorted(p.name for p in Path(output_dir).iterdir() if p.is_file())
@@ -5276,7 +5406,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
 
             files = sorted(p.name for p in Path(output_dir).iterdir() if p.is_file())
@@ -5355,7 +5485,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
 
             files = sorted(p.name for p in Path(output_dir).iterdir() if p.is_file())
@@ -5439,7 +5569,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
 
             files = sorted(p.name for p in Path(output_dir).iterdir() if p.is_file())
@@ -5501,7 +5631,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 return {
                     "success": False,
                     "message": f"kicad-cli failed (exit {result.returncode}): "
-                    f"{result.stderr.strip()}",
+                    f"{(result.stderr or result.stdout or '').strip() or '(no output)'}",
                 }
             return {"success": True, "outputPath": output_path}
 
@@ -6685,15 +6815,9 @@ print("ok")
             return {"success": False, "message": str(e)}
 
     def _ipc_get_component_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_component_list.
-
-        Position and layer come from the live footprint list. Pad centres are
-        not on that list, so only those are read from the file-loaded board.
-        Filtering the file board and labelling the reply as live would report
-        stale positions, and with no file loaded the filters used to be ignored.
-        """
+        """Read anchors and optional pad centres from the same live footprints."""
         try:
-            from commands.component import _query_box, row_inside_query
+            from utils.component_query import _pad_number_key, _query_box, row_inside_query
 
             raw_box = params.get("boundingBox")
             box = None
@@ -6710,34 +6834,21 @@ print("ok")
                 }
             include_pads = bool(params.get("includePads"))
             match_pads = bool(params.get("matchPadCenter"))
-            if (include_pads or match_pads) and not self.board:
-                return {
-                    "success": False,
-                    "message": "includePads and matchPadCenter need the loaded board",
-                    "errorDetails": "No board is loaded",
-                }
-
-            components = self.ipc_board_api.list_components()
-            pads_by_ref: Dict[str, Any] = {}
-            if include_pads or match_pads:
-                swig_result = self.component_commands.get_component_list({"includePads": True})
-                if not swig_result.get("success"):
-                    return swig_result
-                pads_by_ref = {
-                    row.get("reference"): row.get("pads") or []
-                    for row in swig_result.get("components", [])
-                }
+            if include_pads or (match_pads and box is not None):
+                components = self.ipc_board_api.list_components(include_pads=True)
+            else:
+                components = self.ipc_board_api.list_components()
 
             kept = []
             for comp in components:
                 shown = self._normalize_ipc_layer_name(comp.get("layer", ""))
                 row = dict(comp)
                 row["layer"] = shown
-                pads = pads_by_ref.get(comp.get("reference")) or []
+                pads = row.pop("pads", [])
                 if not row_inside_query(row, box, layer, match_pads, pads):
                     continue
                 if include_pads:
-                    row["pads"] = pads
+                    row["pads"] = sorted(pads, key=lambda pad: _pad_number_key(pad["number"]))
                 kept.append(row)
 
             return {"success": True, "components": kept, "count": len(kept)}
@@ -6924,6 +7035,88 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_board_for_read(self) -> Any:
+        """The live kipy board, or None when KiCad has no board open."""
+        api = self.ipc_board_api
+        getter = getattr(api, "_get_board", None) if api is not None else None
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception as e:
+            logger.info(f"IPC read found no open board: {e}")
+            return None
+
+    @staticmethod
+    def _ipc_no_open_board() -> Dict[str, Any]:
+        return {
+            "success": False,
+            "message": "No board open in the live KiCad",
+            "_no_open_document": True,
+        }
+
+    def _ipc_summarize_vias(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for summarize_vias: via census of the board open in KiCad."""
+        from commands.via_summary import summarize_vias_ipc
+
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_no_open_board()
+        return summarize_vias_ipc(board, params)
+
+    def _ipc_summarize_net_copper(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for summarize_net_copper: one net's copper on the board open in KiCad."""
+        from commands.net_copper import summarize_net_copper_ipc
+
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_no_open_board()
+        return summarize_net_copper_ipc(board, params)
+
+    @staticmethod
+    def _ipc_origin_unavailable() -> Dict[str, Any]:
+        return {
+            "success": False,
+            "message": "Cannot confirm the target board over IPC. Retry in KiCad; the file was not edited.",
+        }
+
+    def _ipc_set_board_origin(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for set_board_origin: the board open in KiCad."""
+        from commands.board.origin import set_board_origin_ipc
+
+        path = params.get("boardPath")
+        pinned = getattr(self, "session_backend", None) == "ipc" and self._ipc_owns_live_board(path)
+        if pinned:
+            path = path or self.session_board_path
+        if path and not self._ipc_board_path_matches(path):
+            return self._ipc_origin_unavailable() if pinned else self._ipc_no_open_board()
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_origin_unavailable() if path or pinned else self._ipc_no_open_board()
+        if path:
+            doc = board.document
+            actual = os.path.join(doc.project.path, doc.board_filename)
+            if self._normalize_board_path(actual) != self._normalize_board_path(path):
+                return self._ipc_origin_unavailable()
+        return set_board_origin_ipc(board, params)
+
+    def _ipc_get_board_origin(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """IPC handler for get_board_origin: the board open in KiCad."""
+        from commands.board.origin import get_board_origin_ipc
+
+        path = params.get("boardPath")
+        if path and not self._ipc_board_path_matches(path):
+            return self._ipc_no_open_board()
+        board = self._ipc_board_for_read()
+        if board is None:
+            return self._ipc_no_open_board()
+        if path:
+            doc = board.document
+            actual = os.path.join(doc.project.path, doc.board_filename)
+            if self._normalize_board_path(actual) != self._normalize_board_path(path):
+                return self._ipc_no_open_board()
+        return get_board_origin_ipc(board, params)
 
     def _ipc_get_nets_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_nets_list - gets nets with real-time data.
