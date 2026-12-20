@@ -303,26 +303,33 @@ if KICAD_BACKEND in ("auto", "ipc"):
         logger.info(f"IPC backend connection failed: {e}")
         ipc_backend = None
 
-# Import the SWIG pcbnew module whenever it isn't explicitly disabled.
-#
-# pcbnew is the *fallback* backend even when IPC is the primary one: an
-# IPC-pinned session that later downgrades to SWIG (GUI busy or closed, or the
-# #223 stale-board safety) still needs pcbnew to load/edit the board. The old
-# `not USE_IPC_BACKEND` guard skipped this import whenever IPC connected at
-# startup, so those later SWIG board ops hit "name 'pcbnew' is not defined" —
-# surfaced to callers as a bogus "dehydrated SWIG proxy that could not be
-# recovered" (schematic/file ops kept working because they never touch pcbnew).
-if KICAD_BACKEND != "ipc":
-    # Import KiCAD's Python API (SWIG)
-    try:
-        logger.info("Importing pcbnew module (SWIG backend / fallback)...")
-        import pcbnew  # type: ignore
+if KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
+    error_response = {
+        "success": False,
+        "message": "IPC backend requested but not available",
+        "errorDetails": "KiCAD must be running with IPC API enabled. Enable at: Preferences > Plugins > Enable IPC API Server",
+    }
+    print(json.dumps(error_response))
+    sys.exit(1)
 
-        logger.info(f"Successfully imported pcbnew module from: {pcbnew.__file__}")
-        # Deferred — GetBuildVersion() triggers 55-65 s wxApp init on macOS.
-        # The _warmup handler pays this cost during startup (not on first tool call).
+IPC_ONLY = False
+# Probe SWIG before importing any legacy handlers. On Windows pcbnew.py
+# may exist while its native _pcbnew DLL cannot load. In auto mode a
+# working fallback is also needed for sessions pinned to a file (#223).
+try:
+    logger.info("Importing pcbnew module (SWIG backend / fallback)...")
+    import pcbnew  # type: ignore
+
+    logger.info(f"Successfully imported pcbnew module from: {pcbnew.__file__}")
+    # Deferred — GetBuildVersion() triggers 55-65 s wxApp init on macOS.
+    # The _warmup handler pays this cost during startup (not on first tool call).
+    if not USE_IPC_BACKEND:
         logger.warning("Using SWIG backend - changes require manual reload in KiCAD UI")
-    except ImportError as e:
+except ImportError as e:
+    if USE_IPC_BACKEND:
+        IPC_ONLY = True
+        logger.info(f"SWIG unavailable ({e}), continuing with IPC only")
+    else:
         logger.error(f"Failed to import pcbnew module: {e}")
         logger.error(f"Current sys.path: {sys.path}")
 
@@ -356,39 +363,20 @@ Linux Troubleshooting:
 
         logger.error(help_message)
 
-        # A missing pcbnew is fatal only when there is no working IPC backend.
-        # If IPC connected, keep running IPC-only rather than killing the whole
-        # server — board SWIG fallback just won't be available.
-        if USE_IPC_BACKEND:
-            logger.warning(
-                "pcbnew (SWIG) could not be imported, but the IPC backend is "
-                "active — continuing IPC-only; SWIG board fallback is unavailable"
-            )
-        else:
-            error_response = {
-                "success": False,
-                "message": "Failed to import pcbnew module - KiCAD Python API not found",
-                "errorDetails": f"Error: {str(e)}\n\n{help_message}\n\nPython sys.path:\n{chr(10).join(sys.path)}",
-            }
-            print(json.dumps(error_response))
-            sys.exit(1)
-    except Exception as e:
-        logger.error(f"Unexpected error importing pcbnew: {e}")
-        logger.error(traceback.format_exc())
         error_response = {
             "success": False,
-            "message": "Error importing pcbnew module",
-            "errorDetails": str(e),
+            "message": "Failed to import pcbnew module - KiCAD Python API not found",
+            "errorDetails": f"Error: {str(e)}\n\n{help_message}\n\nPython sys.path:\n{chr(10).join(sys.path)}",
         }
         print(json.dumps(error_response))
         sys.exit(1)
-
-# If IPC-only mode requested but not available, exit with error
-elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
+except Exception as e:
+    logger.error(f"Unexpected error importing pcbnew: {e}")
+    logger.error(traceback.format_exc())
     error_response = {
         "success": False,
-        "message": "IPC backend requested but not available",
-        "errorDetails": "KiCAD must be running with IPC API enabled. Enable at: Preferences > Plugins > Enable IPC API Server",
+        "message": "Error importing pcbnew module",
+        "errorDetails": str(e),
     }
     print(json.dumps(error_response))
     sys.exit(1)
@@ -397,74 +385,76 @@ elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
 # IPC dispatch must be able to start without that bundle on KiCad 11.
 from commands.schematic import SchematicLoadError, SchematicManager
 
-try:
-    logger.info("Importing command handlers...")
-    from commands.add_library_symbol_property import add_library_symbol_property
-    from commands.add_symbol_property import add_symbol_property
-    from commands.backannotate_footprints import backannotate_footprints
-    from commands.board import BoardCommands
-    from commands.board.origin import BoardOriginCommands
-    from commands.board.outline import TEXT_STYLES
-    from commands.component import ComponentCommands, requested_position
-    from commands.connection_schematic import ConnectionManager
-    from commands.datasheet_manager import DatasheetManager
-    from commands.design_rules import DesignRuleCommands
-    from commands.digikey import (
-        digikey_check_library_availability,
-        digikey_search_parts,
-        digikey_test_connection,
-    )
-    from commands.eagle import EagleCommands
-    from commands.export import ExportCommands
-    from commands.find_duplicate_symbols import find_duplicate_symbols
-    from commands.footprint import FootprintCreator
-    from commands.freerouting import FreeroutingCommands
-    from commands.gui_driver import GuiDriverCommands
-    from commands.hierarchical_place import HierarchicalPlaceCommands
-    from commands.jlcpcb import JLCPCBClient, test_jlcpcb_connection
-    from commands.jlcpcb_parts import JLCPCBPartsManager
-    from commands.library import (
-        LibraryCommands,
-    )
-    from commands.library import LibraryManager as FootprintLibraryManager
-    from commands.library_management import LibraryManagementCommands
-    from commands.library_schematic import LibraryManager as SchematicLibraryManager
-    from commands.library_symbol import SymbolLibraryCommands, SymbolLibraryManager
-    from commands.library_tables import (
-        list_library_table,
-        remove_library_table_entry,
-        set_library_table_uri,
-    )
-    from commands.net_copper import NetCopperCommands
-    from commands.pcb_import import PcbImportCommands
-    from commands.project import ProjectCommands
-    from commands.routing import RoutingCommands
-    from commands.schematic_batch import SchematicBatchCommands
-    from commands.schematic_declutter import SchematicDeclutterCommands
-    from commands.schematic_field_layout import SchematicFieldLayoutCommands
-    from commands.schematic_handlers import SchematicHandlersMixin
-    from commands.schematic_hierarchy import SchematicHierarchyCommands
-    from commands.schematic_lint import SchematicLintCommands
-    from commands.schematic_rectangles import (
-        list_schematic_rectangles,
-        set_schematic_rectangle,
-    )
-    from commands.set_symbol_pin_type import set_symbol_pin_type
-    from commands.stackup import StackupCommands
-    from commands.symbol_creator import SymbolCreator
-    from commands.symbol_pins import SymbolPinCommands
-    from commands.symbol_repair import SymbolRepairCommands
-    from commands.symbol_schematic import SymbolSchematicCommands
-    from commands.update_symbol_from_library import update_symbol_from_library
-    from commands.validate_kicad_files import validate_schematic, validate_symbol_library
-    from commands.variant_bom import export_variant_bom
-    from commands.variant_components import get_component_variant, set_component_variant
-    from commands.variant_registry import create_variant, list_variants
-    from commands.via_summary import ViaSummaryCommands
+if IPC_ONLY:
+    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
+else:
+    try:
+        logger.info("Importing command handlers...")
+        from commands.add_library_symbol_property import add_library_symbol_property
+        from commands.add_symbol_property import add_symbol_property
+        from commands.backannotate_footprints import backannotate_footprints
+        from commands.board import BoardCommands
+        from commands.board.origin import BoardOriginCommands
+        from commands.board.outline import TEXT_STYLES
+        from commands.component import ComponentCommands, requested_position
+        from commands.connection_schematic import ConnectionManager
+        from commands.datasheet_manager import DatasheetManager
+        from commands.design_rules import DesignRuleCommands
+        from commands.digikey import (
+            digikey_check_library_availability,
+            digikey_search_parts,
+            digikey_test_connection,
+        )
+        from commands.eagle import EagleCommands
+        from commands.export import ExportCommands
+        from commands.find_duplicate_symbols import find_duplicate_symbols
+        from commands.footprint import FootprintCreator
+        from commands.freerouting import FreeroutingCommands
+        from commands.gui_driver import GuiDriverCommands
+        from commands.hierarchical_place import HierarchicalPlaceCommands
+        from commands.jlcpcb import JLCPCBClient, test_jlcpcb_connection
+        from commands.jlcpcb_parts import JLCPCBPartsManager
+        from commands.library import (
+            LibraryCommands,
+        )
+        from commands.library import LibraryManager as FootprintLibraryManager
+        from commands.library_management import LibraryManagementCommands
+        from commands.library_schematic import LibraryManager as SchematicLibraryManager
+        from commands.library_symbol import SymbolLibraryCommands, SymbolLibraryManager
+        from commands.library_tables import (
+            list_library_table,
+            remove_library_table_entry,
+            set_library_table_uri,
+        )
+        from commands.net_copper import NetCopperCommands
+        from commands.pcb_import import PcbImportCommands
+        from commands.project import ProjectCommands
+        from commands.routing import RoutingCommands
+        from commands.schematic_batch import SchematicBatchCommands
+        from commands.schematic_declutter import SchematicDeclutterCommands
+        from commands.schematic_field_layout import SchematicFieldLayoutCommands
+        from commands.schematic_handlers import SchematicHandlersMixin
+        from commands.schematic_hierarchy import SchematicHierarchyCommands
+        from commands.schematic_lint import SchematicLintCommands
+        from commands.schematic_rectangles import (
+            list_schematic_rectangles,
+            set_schematic_rectangle,
+        )
+        from commands.set_symbol_pin_type import set_symbol_pin_type
+        from commands.stackup import StackupCommands
+        from commands.symbol_creator import SymbolCreator
+        from commands.symbol_pins import SymbolPinCommands
+        from commands.symbol_repair import SymbolRepairCommands
+        from commands.symbol_schematic import SymbolSchematicCommands
+        from commands.update_symbol_from_library import update_symbol_from_library
+        from commands.validate_kicad_files import validate_schematic, validate_symbol_library
+        from commands.variant_bom import export_variant_bom
+        from commands.variant_components import get_component_variant, set_component_variant
+        from commands.variant_registry import create_variant, list_variants
+        from commands.via_summary import ViaSummaryCommands
 
-    logger.info("Successfully imported all command handlers")
-except ImportError as e:
-    if not USE_IPC_BACKEND or e.name != "pcbnew":
+        logger.info("Successfully imported all command handlers")
+    except ImportError as e:
         logger.error(f"Failed to import command handlers: {e}")
         print(
             json.dumps(
@@ -476,8 +466,6 @@ except ImportError as e:
             )
         )
         sys.exit(1)
-    logger.info("Starting IPC-only without legacy command handlers")
-    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
 
 
 class KiCADInterface(SchematicHandlersMixin):
@@ -514,7 +502,7 @@ class KiCADInterface(SchematicHandlersMixin):
         else:
             logger.info("Initializing with SWIG backend")
 
-        if SchematicHandlersMixin is object:
+        if IPC_ONLY:
             self.command_routes = dict(
                 _warmup=self._handle_warmup,
                 get_backend_info=self._handle_get_backend_info,
@@ -1228,6 +1216,18 @@ class KiCADInterface(SchematicHandlersMixin):
         logger.debug(f"Command parameters: {params}")
 
         try:
+            if (
+                IPC_ONLY
+                and command in TOOL_SCHEMAS
+                and command not in self.command_routes
+                and command not in self.IPC_CAPABLE_COMMANDS
+            ):
+                return {
+                    "success": False,
+                    "message": f"{command} needs the SWIG backend, which is unavailable in IPC-only mode.",
+                    "errorDetails": "See #681 for KiCad 11 IPC migration progress.",
+                }
+
             refusal = self._refuse_if_schematic_open(command, params)
             if refusal:
                 return refusal
@@ -7513,6 +7513,18 @@ print("ok")
     # =========================================================================
     # Legacy IPC command handlers (explicit ipc_* commands)
 
+    def _backend_version(self) -> str:
+        backend = getattr(self, "ipc_backend", None)
+        if not backend:
+            return "N/A"
+        if IPC_ONLY:
+            # get_version() reports the client API version, which can be
+            # unknown on newer KiCad builds. Ask the running editor instead.
+            version = backend.running_kicad_version()
+            if version:
+                return ".".join(map(str, version))
+        return backend.get_version()
+
     def _handle_warmup(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Force full pcbnew/wxApp initialisation.
 
@@ -7527,8 +7539,13 @@ print("ok")
         """
         import time
 
-        if SchematicHandlersMixin is object:
-            return {"success": True, "version": self.ipc_backend.get_version(), "elapsed_s": 0}
+        if IPC_ONLY:
+            return {
+                "success": True,
+                "version": self._backend_version(),
+                "elapsed_s": 0,
+                "_backend": "ipc",
+            }
         start = time.monotonic()
         try:
             # pcbnew.BOARD() triggers wxApp creation on macOS.
@@ -7552,11 +7569,10 @@ print("ok")
         if KiCADProcessManager.is_running():
             self._try_enable_ipc_backend()
         status = self._backend_status()
-        ipc_backend = getattr(self, "ipc_backend", None)
         return {
             "success": True,
             **status,
-            "version": ipc_backend.get_version() if ipc_backend else "N/A",
+            "version": self._backend_version(),
             "message": (
                 "Using IPC backend with real-time UI sync"
                 if status["backend"] == "ipc"

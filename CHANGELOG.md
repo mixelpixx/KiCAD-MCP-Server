@@ -6,6 +6,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`suggest_placement` over IPC** previews placements on the board open in
+  KiCad. Set `apply: true` to move and rotate components in one undoable
+  commit. Save in KiCad to persist the changes.
+- **IPC-only startup** lets the server run with `KICAD_BACKEND=ipc` when
+  `pcbnew` is missing or its native module cannot load. A live IPC connection
+  is required. Only IPC tools are available in this mode (#681).
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
