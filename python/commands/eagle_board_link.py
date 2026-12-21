@@ -7,7 +7,10 @@ No pcbnew (KiCad 11 has no SWIG bindings): the .kicad_pcb, .kicad_sch and
 .kicad_pro are edited as text/JSON, and everything that needs KiCad's own
 code is done by kicad-cli:
 
-1. footprint library: each Eagle library in the .brd is written to a small
+1. footprint library: kicad-cli 11 writes one itself on `pcb import`
+   (<project>-import-fps), and board footprints that already point at a
+   library in the project's fp-lib-table are used as they are.  Otherwise
+   (kicad-cli 10) each Eagle library in the .brd is written to a small
    .lbr and converted with `kicad-cli fp upgrade`, which builds the
    footprints the same way `kicad-cli pcb import` built the board's copies,
    in library orientation.  The footprints the board uses go into
@@ -223,6 +226,35 @@ def convert_eagle_libraries(brd_path: str, cli: str, work: str, wanted: Set[int]
     return out
 
 
+def existing_library_ids(d: str, board_names: Dict[str, str]) -> Dict[str, str]:
+    """reference -> lib_id, for board footprints that already point at a
+    footprint in a library of the project's fp-lib-table.
+
+    kicad-cli 11 writes the board's footprints into a project library itself
+    on `pcb import` (<project>-import-fps.pretty, with an fp-lib-table entry,
+    and distinct names for a package name two Eagle libraries share).  Those
+    footprints are used as they are, so no second library is built."""
+    path = os.path.join(d, "fp-lib-table")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            table = fh.read()
+    except OSError:
+        return {}
+    uris: Dict[str, str] = {}
+    for blk in _blocks(table, "(lib "):
+        n = re.search(r"\(name\s+" + _STR + r"\)", blk)
+        u = re.search(r"\(uri\s+" + _STR + r"\)", blk)
+        if n and u:
+            uri = _unq(u.group(1)).replace("${KIPRJMOD}", d).replace("$(KIPRJMOD)", d)
+            uris[_unq(n.group(1))] = uri if os.path.isabs(uri) else os.path.join(d, uri)
+    out: Dict[str, str] = {}
+    for ref, lib_id in board_names.items():
+        nick, sep, name = lib_id.partition(":")
+        if sep and nick in uris and os.path.isfile(os.path.join(uris[nick], name + ".kicad_mod")):
+            out[ref] = lib_id
+    return out
+
+
 def footprint_names(
     elements: Dict[str, Tuple[int, str]],
     board_names: Dict[str, str],
@@ -254,6 +286,45 @@ def footprint_names(
             used[(li, name)] = new
         out[ref] = (li, name, used[(li, name)])
     return out
+
+
+def _build_footprint_library(
+    brd_path: str,
+    cli: str,
+    d: str,
+    lib_name: str,
+    board_names: Dict[str, str],
+    fps: List[str],
+    lib_ids: Dict[str, str],
+) -> None:
+    """<d>/<lib_name>.pretty from the Eagle libraries in the .brd (kicad-cli
+    10, whose pcb import writes no library), for the given footprints; adds
+    their lib ids to lib_ids."""
+    elements = {r: e for r, e in eagle_elements(brd_path).items() if r in board_names}
+    names = footprint_names(elements, board_names, eagle_library_names(brd_path))
+    pretty = os.path.join(d, lib_name + ".pretty")
+    os.makedirs(pretty, exist_ok=True)
+    fp_by_ref = {_fp_ref(b): b for b in fps}
+    work = tempfile.mkdtemp(prefix="eagle_lbr_")
+    try:
+        converted = convert_eagle_libraries(
+            brd_path, cli, work, {li for li, _, _ in names.values()}
+        )
+        for ref, (li, name, new) in names.items():
+            src = os.path.join(converted.get(li, ""), name + ".kicad_mod")
+            if not os.path.isfile(src):
+                continue
+            dst = os.path.join(pretty, new + ".kicad_mod")
+            with open(src, encoding="utf-8") as fh:
+                mod = fh.read()
+            mod = re.sub(r"^\(footprint\s+" + _STR, f"(footprint {_q(new)}", mod, count=1)
+            mod, _n = match_board_pads(mod, fp_by_ref[ref])
+            with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(mod)
+            lib_ids[ref] = f"{lib_name}:{new}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    write_fp_lib_table(d, lib_name)
 
 
 # ── Board text edits ───────────────────────────────────────────────────────────
@@ -634,40 +705,22 @@ def link_board(
     syms = schematic_symbols(sch_path)
     pad_nets = schematic_pad_nets(cli, sch_path)
 
-    # 1. footprint library
+    # 1. footprint library: the one kicad-cli made (KiCad 11), else build it
     fps = _footprint_blocks(text)
     board_names = {_fp_ref(b): _fp_name(b) for b in fps}
-    elements = eagle_elements(brd_path)
-    names = footprint_names(elements, board_names, eagle_library_names(brd_path))
-    pretty = os.path.join(d, lib_name + ".pretty")
-    os.makedirs(pretty, exist_ok=True)
-    lib_ids: Dict[str, str] = {}
-    fp_by_ref = {_fp_ref(b): b for b in fps}
-    work = tempfile.mkdtemp(prefix="eagle_lbr_")
-    try:
-        converted = convert_eagle_libraries(
-            brd_path, cli, work, {li for li, _, _ in names.values()}
-        )
-        for ref, (li, name, new) in names.items():
-            src = os.path.join(converted.get(li, ""), name + ".kicad_mod")
-            if not os.path.isfile(src):
-                continue
-            dst = os.path.join(pretty, new + ".kicad_mod")
-            with open(src, encoding="utf-8") as fh:
-                mod = fh.read()
-            mod = re.sub(r"^\(footprint\s+" + _STR, f"(footprint {_q(new)}", mod, count=1)
-            mod, _n = match_board_pads(mod, fp_by_ref[ref])
-            with open(dst, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(mod)
-            lib_ids[ref] = f"{lib_name}:{new}"
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    write_fp_lib_table(d, lib_name)
-    res["footprint_library"] = pretty
+    lib_ids: Dict[str, str] = existing_library_ids(d, board_names)
+    todo = {r: n for r, n in board_names.items() if r not in lib_ids}
+    if todo:
+        _build_footprint_library(brd_path, cli, d, lib_name, todo, fps, lib_ids)
+        res["footprint_library"] = os.path.join(d, lib_name + ".pretty")
+    else:
+        res["footprint_library"] = sorted({i.split(":", 1)[0] for i in lib_ids.values()})
+        res["footprint_library_from"] = "kicad-cli pcb import"
     res["library_footprints"] = len(set(lib_ids.values()))
     res["footprints_without_library"] = sorted(set(board_names) - set(lib_ids))
 
     # 2.-3. footprints and nets
+
     renames, assign, conflicts = plan_nets(fps, pad_nets)
     sheetfile = os.path.basename(sch_path)
     linked, missing = 0, []

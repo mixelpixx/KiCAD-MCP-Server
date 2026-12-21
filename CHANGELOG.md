@@ -90,9 +90,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `unconnected-(...)` net; the Eagle design rules (clearance, minimum track
   and drill, copper to edge) go into the project; and zones are refilled. The
   result reports a DRC summary with schematic parity. No SWIG: the files are
-  edited as text, and the footprint library is built by
-  `kicad-cli fp upgrade` from the Eagle libraries in the `.brd`, so its
-  footprints match the board's copies (rotated and bottom-side parts
+  edited as text. On KiCad 11 the footprint library is the one
+  `kicad-cli pcb import` writes (`<project>-import-fps`); on KiCad 10 it is
+  built by `kicad-cli fp upgrade` from the Eagle libraries in the `.brd`, so
+  its footprints match the board's copies (rotated and bottom-side parts
   included). A package
   name that two Eagle libraries share gets the library name as a suffix
   (`0603_rcl`, `0603_alt`), so each footprint points at its own pads. On a

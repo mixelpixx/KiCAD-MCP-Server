@@ -17,6 +17,7 @@ from commands.eagle_board_link import (  # noqa: E402
     _link_footprint,
     _rename_nets,
     eagle_rules,
+    existing_library_ids,
     footprint_names,
     plan_nets,
     set_schematic_footprints,
@@ -66,6 +67,33 @@ def test_suffix_never_takes_an_existing_name() -> None:
     assert names["X1"][2] == "0603_rcl"
     assert names["R1"][2] == "0603_rcl_2"
     assert names["C1"][2] == "0603_alt"
+
+
+def test_library_kicad_cli_already_wrote_is_used(tmp_path: Path) -> None:
+    """kicad-cli 11 writes <project>-import-fps.pretty and its fp-lib-table
+    entry on pcb import: footprints pointing at it are kept; a bare name or a
+    footprint missing from the library is not."""
+    lib = tmp_path / "p-import-fps.pretty"
+    lib.mkdir()
+    for n in ("0603", "0603_1"):
+        (lib / f"{n}.kicad_mod").write_text("(footprint)", encoding="utf-8")
+    (tmp_path / "fp-lib-table").write_text(
+        '(fp_lib_table\n  (version 7)\n  (lib (name "p-import-fps")(type "KiCad")'
+        '(uri "${KIPRJMOD}/p-import-fps.pretty")(options "")(descr ""))\n)\n',
+        encoding="utf-8",
+    )
+    board = {
+        "R1": "p-import-fps:0603",
+        "C1": "p-import-fps:0603_1",
+        "U1": "p-import-fps:QFN3",  # not in the library
+        "X1": "SOT3",  # bare name (kicad-cli 10)
+        "Y1": "other:0603",  # library not in the table
+    }
+    assert existing_library_ids(str(tmp_path), board) == {
+        "R1": "p-import-fps:0603",
+        "C1": "p-import-fps:0603_1",
+    }
+    assert existing_library_ids(str(tmp_path / "missing"), board) == {}
 
 
 # ── Nets ────────────────────────────────────────────────────────────────────
@@ -200,3 +228,66 @@ def test_import_mixfix_links_board_to_schematic(tmp_path: Path) -> None:
     assert zone and '(net "/GND")' in zone.group(0) and "(filled_polygon" in zone.group(0)
     sch = (tmp_path / "mixfix.kicad_sch").read_text(encoding="utf-8")
     assert '"mixfix:0603_alt"' in sch and '"mixfix:0603_rcl"' in sch
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(_kicad_cli_major() < 10, reason="needs kicad-cli 10 (pcb import, file format)")
+def test_board_with_a_kicad_cli_library_keeps_it(tmp_path: Path) -> None:
+    """What kicad-cli 11 writes, imitated on kicad-cli 10: the board's
+    footprints already point at <project>-import-fps (0603 and 0603_1 for the
+    two Eagle 0603 packages).  Linking keeps that library, builds no second
+    one, and still gets parity, the library check and ERC clean."""
+    import shutil
+
+    from commands.eagle import EagleCommands
+    from commands.eagle_board_link import _blocks, _fp_ref, link_board, write_fp_lib_table
+
+    params = {
+        "board_file": str(MIXFIX.with_suffix(".brd")),
+        "schematic_file": str(MIXFIX.with_suffix(".sch")),
+    }
+    # footprints that match the board: the library linking builds on kicad-cli 10
+    ref_dir = tmp_path / "ref"
+    EagleCommands().import_eagle_project({**params, "output_dir": str(ref_dir)})
+    # a fresh import, made to look like kicad-cli 11's
+    out = tmp_path / "k11"
+    res = EagleCommands().import_eagle_project(
+        {**params, "output_dir": str(out), "link_board": False}
+    )
+    k11_names = {"0603_rcl": "0603", "0603_alt": "0603_1", "QFN3": "QFN3", "SOT3": "SOT3"}
+    lib = out / "mixfix-import-fps.pretty"
+    lib.mkdir()
+    for src, dst in k11_names.items():
+        mod = (ref_dir / "mixfix.pretty" / f"{src}.kicad_mod").read_text(encoding="utf-8")
+        mod = mod.replace(f'(footprint "{src}"', f'(footprint "{dst}"', 1)
+        (lib / f"{dst}.kicad_mod").write_text(mod, encoding="utf-8")
+    write_fp_lib_table(str(out), "mixfix-import-fps")
+    by_ref = {"R1": "0603", "C1": "0603_1", "U1": "QFN3", "IC1": "SOT3"}
+    pcb = Path(res["pcb_path"])
+    board = pcb.read_text(encoding="utf-8")
+    for blk in list(_blocks(board, '(footprint "')):
+        new = re.sub(
+            r'^\(footprint "[^"]*"', f'(footprint "mixfix-import-fps:{by_ref[_fp_ref(blk)]}"', blk
+        )
+        board = board.replace(blk, new, 1)
+    pcb.write_text(board, encoding="utf-8")
+    shutil.rmtree(ref_dir)
+
+    link = link_board(str(pcb), res["sch_path"], params["board_file"], "mixfix", str(_KICAD_CLI))
+    assert link["footprint_library"] == ["mixfix-import-fps"]
+    assert link["footprints_without_library"] == []
+    assert not (out / "mixfix.pretty").exists()
+    assert "mixfix.pretty" not in (out / "fp-lib-table").read_text(encoding="utf-8")
+    assert link["drc"]["schematic_parity_total"] == 0, link["drc"]
+    assert link["drc"]["violations"] == {}, link["drc"]
+    sch = Path(res["sch_path"]).read_text(encoding="utf-8")
+    assert '"mixfix-import-fps:0603_1"' in sch and '"mixfix-import-fps:QFN3"' in sch
+    erc = subprocess.run(
+        [str(_KICAD_CLI), "sch", "erc", "--severity-all", "--format", "json"]
+        + ["-o", str(out / "erc.json"), res["sch_path"]],
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert erc.returncode == 0
+    sheets = json.loads((out / "erc.json").read_text(encoding="utf-8"))["sheets"]
+    assert [v for s in sheets for v in s["violations"]] == []
