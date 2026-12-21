@@ -1,0 +1,210 @@
+"""Routing pattern selection, translation and failure behavior."""
+
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock
+
+import pytest
+
+from commands.ipc_routing_pattern import copy_live
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def board(monkeypatch):
+    monkeypatch.setattr(
+        "commands.ipc_routing_pattern.preflight",
+        lambda *_: {"newErrors": {}, "routingVerified": True},
+    )
+    types = pytest.importorskip("kipy.board_types")
+    if not hasattr(types.Track, "clone"):
+        pytest.skip("Cloning requires kicad-python 0.8+")
+    from kipy.geometry import Vector2
+
+    def fp(ref, x):
+        pad_net = types.Net()
+        pad_net.name = "N" if ref == "R1" else "OUT"
+        pad = NS(number="1", position=Vector2.from_xy(x, 0), net=pad_net, padstack=NS(layers=[3]))
+        return NS(
+            reference_field=NS(text=NS(value=ref)),
+            position=Vector2.from_xy(x, 0),
+            layer=3,
+            definition=NS(pads=[pad]),
+        )
+
+    api = MagicMock()
+    api.get_footprints.return_value = [fp("R1", 0), fp("R2", 10000000)]
+    track = types.ArcTrack()
+    track.proto.id.value = "old"
+    net = types.Net()
+    net.name = "N"
+    track.net = net
+    track.start = Vector2.from_xy(0, 0)
+    track.mid = Vector2.from_xy(1000000, 1000000)
+    track.end = Vector2.from_xy(2000000, 0)
+    track.width = 100000
+    api.get_tracks.return_value = [track]
+    api.get_vias.return_value = []
+
+    def create(items):
+        items[0].proto.id.value = "new"
+        api.get_tracks.return_value.extend(items)
+        return items
+
+    api.create_items.side_effect = create
+    return api
+
+
+PARAMS = {"sourceRefs": ["R1"], "targetRefs": ["R2"]}
+
+
+def test_arc_preserves_midpoint_and_maps_target_net(board):
+    result = copy_live(board, dict(PARAMS, traceWidth=0.25, includeVias=False))
+    assert result["success"], result
+    assert result["resultingNetCounts"] == {"OUT": 1}
+    assert result["netMapping"] == {"N": "OUT"}
+    old, new = board.get_tracks.return_value
+    assert old.net.name == "N" and old.width == 100000
+    assert (new.start.x, new.mid.x, new.end.x) == (10000000, 11000000, 12000000)
+    assert new.mid.y == 1000000 and new.width == 250000
+    board.get_vias.assert_not_called()
+    board.push_commit.assert_called_once()
+    board.save.assert_not_called()
+
+
+def test_unmapped_copper_not_copied(board):
+    board.get_footprints.return_value[0].definition.pads[0].net.name = ""
+    result = copy_live(board, PARAMS)
+    assert not result["success"] and "No source pad nets" in result["errorDetails"]
+    board.begin_commit.assert_not_called()
+
+
+def test_shared_source_requires_explicit_opt_in(board):
+    src = board.get_footprints.return_value[0]
+    extra = NS(reference_field=NS(text=NS(value="R3")), definition=src.definition)
+    board.get_footprints.return_value.append(extra)
+    assert not copy_live(board, PARAMS)["success"]
+    board.begin_commit.assert_not_called()
+    assert copy_live(board, dict(PARAMS, allowSharedNets=True))["success"]
+
+
+@pytest.mark.parametrize("bad", ["layer", "number", "position", "duplicate", "net"])
+def test_nonmatching_target_refused(board, bad):
+    fp = board.get_footprints.return_value[1]
+    pad = fp.definition.pads[0]
+    if bad == "layer":
+        fp.layer = 34
+    elif bad == "number":
+        pad.number = "2"
+    elif bad == "position":
+        pad.position = NS(x=0, y=0)
+    elif bad == "duplicate":
+        fp.definition.pads.append(pad)
+    else:
+        pad.net.name = ""
+    assert not copy_live(board, PARAMS)["success"]
+    board.begin_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_trial_refusal_never_writes_live_board(board, monkeypatch, verified):
+    result = {"routingVerified": verified, "newErrors": {"clearance": 1} if verified else {}}
+    monkeypatch.setattr("commands.ipc_routing_pattern.preflight", lambda *_: result)
+    reply = copy_live(board, PARAMS)
+    assert not reply["success"] and reply["drc"] == result
+    board.begin_commit.assert_not_called()
+
+
+def test_reassigned_after_push_is_not_reported_as_success(board):
+    def reassign(*args):
+        board.get_tracks.return_value[-1].net = board.get_tracks.return_value[0].net
+
+    board.push_commit.side_effect = reassign
+    result = copy_live(board, PARAMS)
+    assert not result["success"] and result["committed"]
+    board.drop_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [{"traceWidth": -1}, {"targetRefs": ["R1"]}, {"targetRefs": []}])
+def test_invalid_request_never_begins(board, extra):
+    assert not copy_live(board, {**PARAMS, **extra})["success"]
+    board.begin_commit.assert_not_called()
+
+
+def test_missing_items_drop_commit(board):
+    board.create_items.side_effect = lambda items: []
+    assert not copy_live(board, PARAMS)["success"]
+    board.drop_commit.assert_called_once_with(board.begin_commit.return_value)
+    board.push_commit.assert_not_called()
+
+
+def test_failed_post_commit_read_is_not_a_failed_copy(board):
+    board.get_tracks.side_effect = [board.get_tracks.return_value, TimeoutError()]
+    result = copy_live(board, PARAMS)
+    assert result["success"] and result["resultingNetCounts"] is None
+    assert "committed" in result["warnings"][-1]
+    board.drop_commit.assert_not_called()
+
+
+def test_drc_does_not_hide_new_error_when_total_is_unchanged(monkeypatch, tmp_path):
+    from collections import Counter
+
+    from commands import routing_preflight as check
+
+    api = MagicMock()
+    api.document.board_filename = "test.kicad_pcb"
+    monkeypatch.setattr(check, "resolve_kicad_cli", lambda: "kicad-cli")
+    monkeypatch.setattr(check, "_snapshot", lambda *_: tmp_path / "before.kicad_pcb")
+    monkeypatch.setattr(check, "_candidate", lambda *_: (tmp_path / "after.kicad_pcb", True))
+    reports = [Counter({("clearance", "old"): 1}), Counter({("clearance", "new"): 1})]
+    monkeypatch.setattr(check, "_check", MagicMock(side_effect=reports))
+    result = check.preflight(api, [], None)
+    assert result["newErrors"] == {"clearance": 1}
+
+
+def test_trial_checks_reread_net_instead_of_creation_reply(board, monkeypatch, tmp_path):
+    from commands import routing_preflight as check
+    from commands.ipc_routing_pattern import _geometry
+
+    board.document.project.path = str(tmp_path)
+    board.document.board_filename = "test.kicad_pcb"
+    client = MagicMock()
+    client.get_board.return_value = board
+    monkeypatch.setattr("kipy.KiCad", lambda **kwargs: client)
+    proc = MagicMock()
+    proc.poll.return_value = None
+    monkeypatch.setattr(check.subprocess, "Popen", lambda *a, **kw: proc)
+    monkeypatch.setattr(check, "_snapshot", lambda *_: tmp_path / "after.kicad_pcb")
+    copy = board.get_tracks.return_value[0].clone()
+    create = board.create_items.side_effect
+
+    def reassign(items):
+        result = create(items)
+        result[0].net = board.get_footprints.return_value[1].definition.pads[0].net
+        return result
+
+    board.create_items.side_effect = reassign
+    _, verified = check._candidate("cli", tmp_path, tmp_path / "test.kicad_pcb", [copy], _geometry)
+    assert not verified
+    proc.terminate.assert_called_once()
+
+
+def test_file_geometric_fallback_cannot_copy_other_nets_without_opt_in():
+    from commands.routing import RoutingCommands
+
+    api = MagicMock()
+    src, dst = MagicMock(), MagicMock()
+    src.GetReference.return_value = "R1"
+    dst.GetReference.return_value = "R2"
+    src.GetPosition.return_value = NS(x=0, y=0)
+    dst.GetPosition.return_value = NS(x=10000000, y=0)
+    src.Pads.return_value = []
+    api.GetFootprints.return_value = [src, dst]
+    trace = MagicMock()
+    trace.GetNetname.return_value = "GND"
+    trace.GetStart.return_value = NS(x=0, y=0)
+    trace.GetEnd.return_value = NS(x=1000000, y=0)
+    api.Tracks.return_value = [trace]
+    result = RoutingCommands(api).copy_routing_pattern(PARAMS)
+    assert not result["success"] and "allowSharedNets" in result["errorDetails"]
+    api.Add.assert_not_called()

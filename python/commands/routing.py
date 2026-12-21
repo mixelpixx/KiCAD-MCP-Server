@@ -1876,6 +1876,21 @@ class RoutingCommands:
                     pos = pad.GetPosition()
                     source_pad_positions.append((pos.x, pos.y))
 
+            if source_nets and params.get("allowSharedNets") is not True:
+                shared = {
+                    pad.GetNetname()
+                    for fp in self.board.GetFootprints()
+                    if fp.GetReference() not in source_refs
+                    for pad in fp.Pads()
+                    if pad.GetNetname() in source_nets
+                }
+                if shared:
+                    raise ValueError(
+                        "Nets extend outside sourceRefs: "
+                        + ", ".join(sorted(shared))
+                        + ". Include the whole group or set allowSharedNets=true to copy entire nets."
+                    )
+
             # Build bounding box around source pads (with 5mm tolerance in nm)
             TOLERANCE_NM = int(5 * scale)
             if source_pad_positions:
@@ -1926,6 +1941,12 @@ class RoutingCommands:
                 else:
                     traces_to_copy.append(track)
 
+            if not use_net_filter and params.get("allowSharedNets") is not True:
+                if any(item.GetNetname() for item in traces_to_copy + vias_to_copy):
+                    raise ValueError(
+                        "Geometric selection contains copper with unrelated nets; "
+                        "set allowSharedNets=true to explicitly opt in"
+                    )
             filter_method = "net-based" if use_net_filter else "geometric (pads have no nets)"
             logger.info(
                 f"copy_routing_pattern: {len(traces_to_copy)} traces, "
