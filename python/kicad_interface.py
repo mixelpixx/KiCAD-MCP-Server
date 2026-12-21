@@ -6537,7 +6537,10 @@ print("ok")
             x = position["x"] * to_mm
             y = position["y"] * to_mm
             layer = params.get("layer", "F.SilkS")
-            size = params.get("size", 1.0)
+            # Same units and defaults as the SWIG path (commands/board/outline.py):
+            # size and thickness are in the position's unit.
+            size = params.get("size", 1.0) * to_mm
+            thickness = params.get("thickness", 0.15) * to_mm
             rotation = params.get("rotation", 0)
             style = params.get("style") or "normal"
             if style not in TEXT_STYLES:
@@ -6555,6 +6558,7 @@ print("ok")
                 rotation=rotation,
                 bold=style == "bold",
                 italic=style == "italic",
+                thickness=thickness,
             )
 
             return {
@@ -7603,6 +7607,7 @@ print("ok")
                 layer=params.get("layer", "F.SilkS"),
                 size=params.get("size", 1.0),
                 rotation=params.get("rotation", 0),
+                thickness=params.get("thickness", 0.15),
             )
             return {
                 "success": success,
