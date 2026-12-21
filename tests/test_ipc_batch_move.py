@@ -6,9 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 
 kbt = pytest.importorskip("kipy.board_types")
-from kipy.proto.board.board_types_pb2 import BoardLayer  # noqa: E402
-
 from commands.ipc_batch_move import batch_move  # noqa: E402
+from kipy.proto.board.board_types_pb2 import BoardLayer  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
