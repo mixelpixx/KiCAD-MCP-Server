@@ -9,7 +9,6 @@ import shutil
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-import pcbnew
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.subprocess_flags import windows_no_console_flags
 
@@ -36,7 +35,7 @@ def _plot_file_name(plotter: Any, board: Any, output_path: str, base_name: str, 
 class ExportCommands:
     """Handles export-related KiCAD operations"""
 
-    def __init__(self, board: Optional[pcbnew.BOARD] = None):
+    def __init__(self, board: Optional[Any] = None):
         """Initialize with optional board instance"""
         self.board = board
 
@@ -73,6 +72,8 @@ class ExportCommands:
             os.makedirs(output_dir, exist_ok=True)
 
             # Create plot controller
+            import pcbnew
+
             plotter = pcbnew.PLOT_CONTROLLER(self.board)
 
             # Set up plot options
@@ -219,6 +220,8 @@ class ExportCommands:
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
             # Create plot controller
+            import pcbnew
+
             plotter = pcbnew.PLOT_CONTROLLER(self.board)
 
             # Set up plot options
@@ -337,6 +340,8 @@ class ExportCommands:
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
             # Create plot controller
+            import pcbnew
+
             plotter = pcbnew.PLOT_CONTROLLER(self.board)
 
             # Set up plot options
@@ -407,14 +412,17 @@ class ExportCommands:
                 "errorDetails": str(e),
             }
 
-    def export_3d(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Export 3D model files using kicad-cli (KiCAD 9.0 compatible)"""
-        import platform
-        import shutil
+    def export_3d(self, params: Dict[str, Any], *, ipc_board: Any = None) -> Dict[str, Any]:
+        """Export a saved board or a disposable copy of the live PCB."""
         import subprocess
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from utils.ipc_export_3d import check_output, snapshot_for_export
 
         try:
-            if not self.board:
+            if ipc_board is None and not self.board:
                 return {
                     "success": False,
                     "message": "No board is loaded",
@@ -435,9 +443,8 @@ class ExportCommands:
                     "errorDetails": "outputPath parameter is required",
                 }
 
-            # Get board file path
-            board_file = self.board.GetFileName()
-            if not board_file or not os.path.exists(board_file):
+            board_file = self.board.GetFileName() if ipc_board is None else None
+            if ipc_board is None and (not board_file or not os.path.isfile(board_file)):
                 return {
                     "success": False,
                     "message": "Board file not found",
@@ -459,12 +466,12 @@ class ExportCommands:
             # Build command based on format
             format_upper = format.upper()
 
-            if format_upper == "STEP":
+            if format_upper in ("STEP", "STL"):
                 cmd = [
                     kicad_cli,
                     "pcb",
                     "export",
-                    "step",
+                    format_upper.lower(),
                     "--output",
                     output_path,
                     "--force",  # Overwrite existing file
@@ -480,8 +487,6 @@ class ExportCommands:
                 if include_solder_mask:
                     cmd.append("--include-soldermask")
 
-                cmd.append(board_file)
-
             elif format_upper == "VRML":
                 cmd = [
                     kicad_cli,
@@ -495,38 +500,36 @@ class ExportCommands:
                     "--force",
                 ]
 
-                if not include_components:
-                    # Note: VRML export doesn't have a direct --no-components flag
-                    # The models will be included by default, but can be controlled via 3D settings
-                    pass
-
-                cmd.append(board_file)
-
             else:
                 return {
                     "success": False,
                     "message": "Unsupported format",
-                    "errorDetails": f"Format {format} is not supported. Use 'STEP' or 'VRML'.",
+                    "errorDetails": f"Format {format} is not supported. Use STEP, STL or VRML.",
                 }
 
-            # Execute kicad-cli command
-            logger.info(f"Running 3D export command: {' '.join(cmd)}")
-
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=300,  # 5 minute timeout for 3D export
-                stdin=subprocess.DEVNULL,
-                creationflags=windows_no_console_flags(),
-            )
+            with TemporaryDirectory() if ipc_board is not None else nullcontext() as directory:
+                if ipc_board is not None:
+                    board_file = snapshot_for_export(ipc_board, directory, output_path)
+                else:
+                    source = Path(board_file)
+                    check_output(output_path, source, source.with_suffix(".kicad_pro"))
+                cmd.append(board_file)
+                logger.info(f"Running 3D export command: {' '.join(cmd)}")
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=windows_no_console_flags(),
+                )
 
             if result.returncode != 0:
                 logger.error(f"3D export command failed: {result.stderr}")
                 return {
                     "success": False,
                     "message": "3D export command failed",
-                    "errorDetails": result.stderr,
+                    "errorDetails": result.stderr or result.stdout,
                 }
 
             return {

@@ -229,7 +229,12 @@ Export the component position file.
 Export a 3D STEP model of the board.
 ```
 
-**Tool:** `export_3d` (supports STEP, STL, VRML, OBJ)
+**Tool:** `export_3d` (STEP, STL and VRML; STL requires a CLI with `pcb export stl`)
+
+In a live IPC session, `export_3d` exports a temporary copy with unsaved edits.
+Relative and `${KIPRJMOD}` model paths resolve against the original project.
+File sessions use the saved board. STEP and STL support `includeComponents: false`;
+VRML uses the CLI's default model inclusion. KiCad CLI does not export OBJ.
 
 ### Documentation
 

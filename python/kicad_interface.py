@@ -900,6 +900,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_active_layer": "_ipc_set_active_layer",
         "set_board_origin": "_ipc_set_board_origin",
         "get_board_origin": "_ipc_get_board_origin",
+        "export_3d": "_ipc_export_3d",
         # Component commands
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
@@ -951,6 +952,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_origin",
         "summarize_vias",
         "summarize_net_copper",
+        "export_3d",
     }
 
     def _warn_footprint_update_loss(
@@ -1228,6 +1230,16 @@ class KiCADInterface(SchematicHandlersMixin):
                     return self._ipc_origin_unavailable()
                 # An IPC-pinned session whose connection died (GUI closed)
                 # falls back to SWIG on the last-saved on-disk state.
+                if (
+                    command == "export_3d"
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    # A failed ping cannot distinguish a closed editor from a busy one.
+                    return {
+                        "success": False,
+                        "message": "Live PCB unavailable for export_3d. No file fallback attempted.",
+                    }
                 if disconnected:
                     self._downgrade_session_to_swig()
 
@@ -1593,7 +1605,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "check_courtyard_overlaps",
         "check_placement_clearance",
         "estimate_airwire_lengths",
-        "export_3d",
         "export_3d_cli",
         "export_bom",
         "export_drill",
@@ -6980,6 +6991,26 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_export_3d(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.export import ExportCommands
+
+        try:
+            board = self.ipc_board_api._get_board()
+            if board is None:
+                raise ConnectionError("KiCad returned no board")
+        except Exception as exc:
+            # A transport failure is not evidence that the file copy is current.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {"success": False, "message": "Cannot read live PCB", "errorDetails": str(exc)}
+        return ExportCommands().export_3d(params, ipc_board=board)
 
     def _ipc_board_for_read(self) -> Any:
         """The live kipy board, or None when KiCad has no board open."""
