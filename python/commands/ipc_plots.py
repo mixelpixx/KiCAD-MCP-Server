@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 from typing import Any, Dict
 
 import sexpdata
-
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.paren_match import match_paren
 from utils.subprocess_flags import windows_no_console_flags
@@ -174,12 +173,12 @@ def plot_live(board: Any, kind: str, params: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 if not count:
                     raise ValueError("PCB snapshot has no paper setting")
-                source.write_text(text, encoding="utf-8")
+                source.write_bytes(text.encode("utf-8"))
                 info["pageSize"] = page
             else:
                 options.append("--exclude-drawing-sheet")
                 if not params.get("includeComponents", True):
-                    source.write_text(_hide_labels(text), encoding="utf-8")
+                    source.write_bytes(_hide_labels(text).encode("utf-8"))
             if params.get(
                 "blackAndWhite", kind == "pdf" and params.get("colorMode") == "black_white"
             ):
