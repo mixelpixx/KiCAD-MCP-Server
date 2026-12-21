@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
+from commands.ipc_component_copies import normalize_copy_params
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
 from utils.board_items import delete_board_item
@@ -1652,6 +1653,7 @@ class ComponentCommands(PlacementOptimizerCommands):
 
     def place_component_array(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Place an array of components in a grid or circular pattern"""
+        before = None
         try:
             if not self.board:
                 return {
@@ -1660,18 +1662,10 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
+            params = normalize_copy_params(params, array=True)
             component_id = params.get("componentId")
             pattern = params.get("pattern", "grid")  # grid or circular
-            # The tool schema publishes rows/columns/rowSpacing/columnSpacing/
-            # startReference; the original names (count, spacingX/Y,
-            # referencePrefix) are still accepted.
-            if params.get("spacingX") is None and params.get("columnSpacing") is not None:
-                params["spacingX"] = params["columnSpacing"]
-            if params.get("spacingY") is None and params.get("rowSpacing") is not None:
-                params["spacingY"] = params["rowSpacing"]
-            count = params.get("count")
-            if not count and pattern == "grid" and params.get("rows") and params.get("columns"):
-                count = int(params["rows"]) * int(params["columns"])
+            count = params["count"]
             start_index = 1
             start_ref = params.get("startReference")
             if start_ref:
@@ -1682,12 +1676,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                 reference_prefix = params.get("referencePrefix", "U")
             value = params.get("value")
 
-            if not component_id or not count:
-                return {
-                    "success": False,
-                    "message": "Missing parameters",
-                    "errorDetails": "componentId and count are required",
-                }
+            for index in range(start_index, start_index + count):
+                ref = f"{reference_prefix}{index}"
+                if self.board.FindFootprintByReference(ref):
+                    raise ValueError(f"Reference already exists: {ref}")
+            before = {fp.m_Uuid.AsString() for fp in self.board.GetFootprints()}
 
             if pattern == "grid":
                 start_position = params.get("startPosition")
@@ -1752,6 +1745,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     value,
                     rotation_offset,
                     layer,
+                    start_index,
                 )
 
             else:
@@ -1769,11 +1763,25 @@ class ComponentCommands(PlacementOptimizerCommands):
 
         except Exception as e:
             logger.error(f"Error placing component array: {str(e)}")
+            rollback = self._rollback_copies(before)
             return {
                 "success": False,
                 "message": "Failed to place component array",
-                "errorDetails": str(e),
+                "errorDetails": str(e) + rollback,
             }
+
+    def _rollback_copies(self, before):
+        if before is None:
+            return ""
+        failures = []
+        for fp in list(self.board.GetFootprints()):
+            uid = fp.m_Uuid.AsString()
+            if uid not in before:
+                try:
+                    delete_board_item(self.board, fp)
+                except Exception:
+                    failures.append(uid)
+        return f"; rollback unconfirmed for {failures}" if failures else ""
 
     def align_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Align multiple components along a line or distribute them evenly"""
@@ -1867,6 +1875,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         later copies (and unnamed ones) take the next free number with the
         source's prefix. Copies get fresh UUIDs and no schematic link.
         """
+        before = None
         try:
             if not self.board:
                 return {
@@ -1875,6 +1884,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
+            params = normalize_copy_params(params, array=False)
             reference = params.get("reference")
             new_reference = params.get("newReference")
             position = params.get("position")
@@ -1930,6 +1940,7 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             created = []
             src_pos = source.GetPosition()
+            before = {fp.m_Uuid.AsString() for fp in self.board.GetFootprints()}
             for i in range(count):
                 ref = new_reference if (i == 0 and new_reference) else _next_ref()
                 used.add(ref)
@@ -1973,7 +1984,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             return {
                 "success": False,
                 "message": "Failed to duplicate component",
-                "errorDetails": str(e),
+                "errorDetails": str(e) + self._rollback_copies(before),
             }
 
     def _place_grid_array(
@@ -2026,8 +2037,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 )
 
-                if result["success"]:
-                    placed.append(result["component"])
+                if not result["success"]:
+                    raise RuntimeError(result.get("errorDetails") or result["message"])
+                placed.append(result["component"])
 
         return placed
 
@@ -2043,6 +2055,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         value: str,
         rotation_offset: float,
         layer: str,
+        start_index: int = 1,
     ) -> List[Dict[str, Any]]:
         """Place components in a circular pattern and return the list of placed components"""
         placed = []
@@ -2060,7 +2073,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             y = center["y"] + (radius * math.sin(angle_rad))
 
             # Generate reference
-            component_reference = f"{reference_prefix}{i+1}"
+            component_reference = f"{reference_prefix}{i + start_index}"
 
             # Calculate rotation (pointing outward from center)
             component_rotation = angle + rotation_offset
@@ -2077,8 +2090,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
             )
 
-            if result["success"]:
-                placed.append(result["component"])
+            if not result["success"]:
+                raise RuntimeError(result.get("errorDetails") or result["message"])
+            placed.append(result["component"])
 
         return placed
 

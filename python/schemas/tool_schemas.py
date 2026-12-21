@@ -778,6 +778,16 @@ BOARD_TOOLS = [
 # COMPONENT TOOLS
 # =============================================================================
 
+_COPY_POINT = {
+    "type": "object",
+    "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "unit": {"type": "string", "enum": ["mm", "inch", "mil"]},
+    },
+    "required": ["x", "y"],
+}
+
 COMPONENT_TOOLS = [
     {
         "name": "place_component",
@@ -1113,22 +1123,35 @@ COMPONENT_TOOLS = [
     {
         "name": "place_component_array",
         "title": "Place Component Array",
-        "description": "Places multiple copies of a component in a grid or circular pattern.",
+        "description": "Place a grid or circular array. IPC requires a local Library:Footprint and KiCad 11 api-server.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "componentId": {"type": "string", "minLength": 1},
+                "startPosition": _COPY_POINT,
+                "center": _COPY_POINT,
+                "startReference": {"type": "string"},
+                "rowSpacing": {"type": "number"},
+                "columnSpacing": {"type": "number"},
+                "value": {"type": "string"},
+                "rotation": {"type": "number"},
+                "layer": {"type": "string"},
+                "angleStart": {"type": "number"},
+                "angleStep": {"type": "number"},
+                "rotationOffset": {"type": "number"},
                 "referencePrefix": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "Reference prefix (e.g., 'R' for R1, R2, R3...)",
                 },
                 "startNumber": {
                     "type": "integer",
                     "description": "Starting number for references",
                     "minimum": 1,
-                    "default": 1,
                 },
                 "footprint": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "Footprint library:name",
                 },
                 "pattern": {
@@ -1140,6 +1163,7 @@ COMPONENT_TOOLS = [
                     "type": "integer",
                     "description": "Total number of components to place",
                     "minimum": 1,
+                    "maximum": 1000,
                 },
                 "startX": {
                     "type": "number",
@@ -1151,35 +1175,31 @@ COMPONENT_TOOLS = [
                 },
                 "spacingX": {
                     "type": "number",
-                    "description": "Horizontal spacing in mm (for grid pattern)",
+                    "description": "Horizontal spacing in the origin unit",
                 },
                 "spacingY": {
                     "type": "number",
-                    "description": "Vertical spacing in mm (for grid pattern)",
+                    "description": "Vertical spacing in the origin unit",
                 },
                 "radius": {
                     "type": "number",
-                    "description": "Circle radius in mm (for circular pattern)",
+                    "description": "Circle radius in the center unit",
+                    "exclusiveMinimum": 0,
                 },
                 "rows": {
                     "type": "integer",
                     "description": "Number of rows (for grid pattern)",
                     "minimum": 1,
+                    "maximum": 1000,
                 },
                 "columns": {
                     "type": "integer",
                     "description": "Number of columns (for grid pattern)",
                     "minimum": 1,
+                    "maximum": 1000,
                 },
             },
-            "required": [
-                "referencePrefix",
-                "footprint",
-                "pattern",
-                "count",
-                "startX",
-                "startY",
-            ],
+            "anyOf": [{"required": ["componentId"]}, {"required": ["footprint"]}],
         },
     },
     {
@@ -1467,12 +1487,18 @@ COMPONENT_TOOLS = [
     {
         "name": "duplicate_component",
         "title": "Duplicate Component",
-        "description": "Creates a copy of an existing component with new reference designator.",
+        "description": "Duplicate a footprint without schematic linkage. Default offset is 5 mm along X. Live changes are not saved.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "reference": {"type": "string", "minLength": 1},
+                "offset": _COPY_POINT,
+                "position": _COPY_POINT,
+                "rotation": {"type": "number"},
+                "count": {"type": "integer", "minimum": 1, "maximum": 1000},
                 "sourceReference": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "Reference of component to duplicate",
                 },
                 "newReference": {
@@ -1482,15 +1508,13 @@ COMPONENT_TOOLS = [
                 "offsetX": {
                     "type": "number",
                     "description": "X offset from original position in mm",
-                    "default": 0,
                 },
                 "offsetY": {
                     "type": "number",
                     "description": "Y offset from original position in mm",
-                    "default": 0,
                 },
             },
-            "required": ["sourceReference", "newReference"],
+            "anyOf": [{"required": ["reference"]}, {"required": ["sourceReference"]}],
         },
     },
 ]
