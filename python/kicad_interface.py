@@ -904,6 +904,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "place_component": "_ipc_place_component",
         "move_component": "_ipc_move_component",
         "rotate_component": "_ipc_rotate_component",
+        "align_components": "_ipc_align_components",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
         "get_component_properties": "_ipc_get_component_properties",
@@ -919,6 +920,7 @@ class KiCADInterface(SchematicHandlersMixin):
     IPC_FOOTPRINT_UPDATE_COMMANDS = {
         "move_component",
         "rotate_component",
+        "align_components",
         "set_footprint_type",
         "add_component_3d_model",
     }
@@ -970,6 +972,10 @@ class KiCADInterface(SchematicHandlersMixin):
         else:
             reference = params.get("reference", params.get("componentId", ""))
             references = [str(reference)] if reference else []
+        if command == "align_components":
+            references = result.get("updatedReferences", [])
+            if not references:
+                return
         backend = getattr(self, "ipc_backend", None)
         version = None
         if backend is not None and hasattr(backend, "running_kicad_version"):
@@ -1226,6 +1232,15 @@ class KiCADInterface(SchematicHandlersMixin):
                     and (disconnected or not self.use_ipc or not self.ipc_board_api)
                 ):
                     return self._ipc_origin_unavailable()
+                if (
+                    command == "align_components"
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {
+                        "success": False,
+                        "message": "Live PCB unavailable; no alignment applied",
+                    }
                 # An IPC-pinned session whose connection died (GUI closed)
                 # falls back to SWIG on the last-saved on-disk state.
                 if disconnected:
@@ -1508,6 +1523,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # it reported success and wrote nothing to disk, identical to #222.
         "modify_trace",
         "place_component",
+        "align_components",
         "move_component",
         "rotate_component",
         "delete_component",
@@ -1544,7 +1560,6 @@ class KiCADInterface(SchematicHandlersMixin):
     _BOARD_EDITS_WITHOUT_IPC = {
         "add_gnd_stitching_vias",
         "add_layer",
-        "align_components",
         "assign_net_to_class",
         "autoroute",
         "batch_move_components",
@@ -6688,6 +6703,17 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC place_component error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_align_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.alignment import align_live
+
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and not self._ipc_board_path_matches(pinned):
+            return {"success": False, "message": "The live PCB does not match the pinned board"}
+        board = self._ipc_board_for_read()
+        if board is None:
+            return {"success": False, "message": "No live PCB; no alignment applied"}
+        return align_live(board, params)
 
     def _ipc_move_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for move_component - moves component with real-time UI update"""
