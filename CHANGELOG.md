@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`set_board_origin` and `get_board_origin`** now use IPC on the board open
+  in KiCad. Save the board to persist changes. For offline boards, both tools
+  use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
+
 - **`add_gnd_stitching_vias`: `verifyWithDrc`.** The placement check knows the
   net-class clearance only, so custom `.kicad_dru` rules (a 0.6 mm
   field-I/O separation, say) were broken by two vias on a real 4-layer board.
@@ -29,6 +33,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   a rule at every via at once, so the call fails before placing anything and
   names the minimums. The 0.6/0.3 mm default is refused the same way on a
   board that asks for more.
+
+- **`summarize_vias` and `summarize_net_copper` work over IPC.** With KiCad
+  running and the board open, both read the board from KiCad through the IPC
+  API and return the same results as the `pcbnew` path. `analysis_geom.py`
+  no longer imports `pcbnew` when it loads, one step towards KiCad 11, which
+  has no SWIG bindings (#681).
+
+- **`audit_via_nets` no longer needs `pcbnew`.** It compares two saved board
+  snapshots, the file on disk and another file or a Git revision, by reading
+  the board files directly instead of loading them with `pcbnew.LoadBoard`.
+  Boards in KiCad 9's net-code format and KiCad 10's net-by-name format are
+  both read; KiCad 5 boards are refused with an error (#681).
 
 ### New Tools
 
@@ -385,6 +401,46 @@ All notable changes to the KiCAD MCP Server project are documented here.
   file, so that in-memory project was built from defaults. The project file is
   now written first and the board is created from it. The files
   `create_project` writes are unchanged (#655).
+
+- **`import_svg_logo` reads compact arc flags and draws smooth curves right.**
+  SVG lets an arc's two flags run into the next number (`a6 6 0 0112 0`), as
+  minified files often write them, and the import refused such paths. `S`
+  after `C` and `T` after `Q` started from the current point instead of the
+  reflection of the previous control point, so the curve had a different
+  shape while the import reported success. Both now follow the SVG path
+  grammar.
+
+- **Project footprint libraries are found after `open_project`,
+  `create_project` and `open_board`.** Only symbol libraries were refreshed,
+  so `place_component`, `get_footprint_info`, `search_footprints` and
+  `list_library_footprints` answered "Footprint not found" for parts in the
+  project's own `.pretty` libraries.
+
+- **`add_layer` keeps the copper layer count even.** Enabling `In3.Cu` on a
+  4-layer board left 5 copper layers, and KiCad and kicad-cli then refused the
+  saved file ("5 is not a valid layer count"). The paired inner layer is now
+  enabled too, and the reply says so.
+
+- **`place_component_array` accepts the parameters its schema sends.** The
+  schema sends `rows`, `columns`, `rowSpacing`, `columnSpacing` and
+  `startReference`, but the handler required other names, so every call
+  failed. Both sets of names now work.
+
+- **`duplicate_component` works on KiCad 10.** It failed with "'PAD' object
+  has no attribute 'Copy'" and ignored `offset` and `count`. Copies now get
+  fresh UUIDs and no schematic link, are moved by `offset`, and are named
+  after `newReference` or the next free reference.
+
+- **PCB plot exports work without `layers`.** `export_pcb_pdf`,
+  `export_pcb_svg` and `export_pcb_dxf` failed with "At least one layer must
+  be specified"; they now plot copper, silkscreen and `Edge.Cuts` by default.
+  kicad-cli failures report kicad-cli's own message, which it writes to
+  stdout, instead of an empty one.
+
+- **`export_gerber_single` works on KiCad 10.** kicad-cli 10 has no
+  `pcb export gerber`, so the tool now runs `pcb export gerbers` with the
+  first layer as the plotted layer and the others as common layers, which
+  puts all requested layers in the one file it writes to `outputPath`.
 
 ## [2.10.0] - 2026-12-02
 
