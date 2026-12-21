@@ -910,6 +910,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_component_pads": "_ipc_get_component_pads",
         "set_footprint_type": "_ipc_set_footprint_type",
         "add_component_3d_model": "_ipc_add_component_3d_model",
+        "export_bom": "_ipc_export_bom",
         # Save command
         "save_project": "_ipc_save_project",
     }
@@ -942,6 +943,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "export_bom",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -1595,7 +1597,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "estimate_airwire_lengths",
         "export_3d",
         "export_3d_cli",
-        "export_bom",
         "export_drill",
         "export_dsn",
         "export_gencad",
@@ -7000,6 +7001,31 @@ print("ok")
             "message": "No board open in the live KiCad",
             "_no_open_document": True,
         }
+
+    def _ipc_export_bom(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.export import ExportCommands
+
+        try:
+            board = self.ipc_board_api._get_board()
+        except Exception as exc:
+            # _get_board wraps both missing documents and transport errors.
+            # Only a confirmed empty document list permits a file export.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {
+                "success": False,
+                "message": "Failed to read live BOM",
+                "errorDetails": str(exc),
+            }
+        if board is None:
+            return self._ipc_no_open_board()
+        return ExportCommands().export_bom(params, ipc_board=board)
 
     def _ipc_summarize_vias(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for summarize_vias: via census of the board open in KiCad."""
