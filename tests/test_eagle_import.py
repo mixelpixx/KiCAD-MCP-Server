@@ -357,13 +357,10 @@ def test_import_mixfix_schematic_matches_board(tmp_path: Path) -> None:
     values = {c.get("ref"): c.findtext("value") for c in root.iter("comp")}
     assert values["IC1"] == "74LS00N"
     fields = {c.get("ref"): c.findtext("footprint") for c in root.iter("comp")}
-    assert (
-        fields
-        == board_footprints(res["pcb_path"])
-        == {
-            "U1": "QFN3",
-            "R1": "0603",
-            "C1": "0603",
-            "IC1": "SOT3",
-        }
-    )
+    assert fields == board_footprints(res["pcb_path"])
+    # kicad-cli 10 names board footprints by bare package name; kicad-cli 11
+    # writes a project library itself (<project>-import-fps:0603, ...:0603_1
+    # for a package name two Eagle libraries share), so compare the name part.
+    names = {ref: fp.split(":")[-1] for ref, fp in fields.items()}
+    assert names["U1"] == "QFN3" and names["IC1"] == "SOT3"
+    assert {names["R1"], names["C1"]} <= {"0603", "0603_1"}
