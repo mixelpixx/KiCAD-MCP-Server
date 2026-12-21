@@ -3,8 +3,8 @@
 from unittest.mock import MagicMock
 
 import pytest
-
-from commands.alignment import align_live, plan_alignment as _plan
+from commands.alignment import align_live
+from commands.alignment import plan_alignment as _plan
 
 pytestmark = pytest.mark.unit
 
