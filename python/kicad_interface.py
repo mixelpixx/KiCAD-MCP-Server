@@ -885,6 +885,9 @@ class KiCADInterface(SchematicHandlersMixin):
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
         "summarize_net_copper": "_ipc_summarize_net_copper",
+        "export_gerber": "_ipc_export_gerber",
+        "export_pdf": "_ipc_export_pdf",
+        "export_svg": "_ipc_export_svg",
         # Zone commands
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
@@ -945,6 +948,9 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
+        "export_gerber",
+        "export_pdf",
+        "export_svg",
         # Not reads, but answered from the file the same way when KiCad does not
         # hold the board: the file path edits the .kicad_pcb directly.
         "set_board_origin",
@@ -1219,6 +1225,12 @@ class KiCADInterface(SchematicHandlersMixin):
                 pinned_ipc = getattr(self, "session_backend", None) == "ipc"
                 disconnected = pinned_ipc and not self._ipc_session_alive()
                 # Never downgrade a pinned origin write on an ambiguous disconnect.
+                if (
+                    command in {"export_gerber", "export_pdf", "export_svg"}
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {"success": False, "message": "Live PCB unavailable; no plot generated"}
                 if (
                     command == "set_board_origin"
                     and pinned_ipc
@@ -1599,7 +1611,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_drill",
         "export_dsn",
         "export_gencad",
-        "export_gerber",
         "export_gerber_single",
         "export_gerbers",
         "export_ipc2581",
@@ -1608,9 +1619,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pcb_dxf",
         "export_pcb_pdf",
         "export_pcb_svg",
-        "export_pdf",
         "export_pos",
-        "export_svg",
         "find_component",
         "get_board_2d_view",
         "get_board_extents",
@@ -7009,6 +7018,35 @@ print("ok")
         if board is None:
             return self._ipc_no_open_board()
         return summarize_vias_ipc(board, params)
+
+    def _ipc_plot(self, kind: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_plots import plot_live
+
+        try:
+            board = self.ipc_board_api._get_board()
+            if board is None:
+                raise ConnectionError("KiCad returned no board")
+        except Exception as exc:
+            # A failed connection is not proof that there is no open document.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {"success": False, "message": "Cannot read live PCB", "errorDetails": str(exc)}
+        return plot_live(board, kind, params)
+
+    def _ipc_export_gerber(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_plot("gerber", params)
+
+    def _ipc_export_pdf(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_plot("pdf", params)
+
+    def _ipc_export_svg(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_plot("svg", params)
 
     def _ipc_summarize_net_copper(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for summarize_net_copper: one net's copper on the board open in KiCad."""
