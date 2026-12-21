@@ -194,13 +194,13 @@ Copy routing pattern (traces and vias) from a group of source components to a ma
 
 **Parameters:**
 
-| Parameter   | Type          | Required | Description                                                                               |
-| ----------- | ------------- | -------- | ----------------------------------------------------------------------------------------- |
-| sourceRefs  | array[string] | Yes      | References of the source components (e.g. ['U1', 'R1', 'C1'])                             |
-| targetRefs  | array[string] | Yes      | References of the target components in same order as sourceRefs (e.g. ['U2', 'R2', 'C2']) |
-| includeVias | boolean       | No       | Also copy vias (default: true)                                                            |
-| allowSharedNets | boolean   | No       | Opt in to copying whole nets with pads outside the source group (default: false)         |
-| traceWidth  | number        | No       | Override trace width in mm (default: keep original width)                                 |
+| Parameter       | Type          | Required | Description                                                                               |
+| --------------- | ------------- | -------- | ----------------------------------------------------------------------------------------- |
+| sourceRefs      | array[string] | Yes      | References of the source components (e.g. ['U1', 'R1', 'C1'])                             |
+| targetRefs      | array[string] | Yes      | References of the target components in same order as sourceRefs (e.g. ['U2', 'R2', 'C2']) |
+| includeVias     | boolean       | No       | Also copy vias (default: true)                                                            |
+| allowSharedNets | boolean       | No       | Opt in to copying whole nets with pads outside the source group (default: false)          |
+| traceWidth      | number        | No       | Override trace width in mm (default: keep original width)                                 |
 
 **Usage Notes:**
 

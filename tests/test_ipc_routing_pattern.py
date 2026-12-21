@@ -4,7 +4,6 @@ from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
 import pytest
-
 from commands.ipc_routing_pattern import copy_live
 
 pytestmark = pytest.mark.unit
