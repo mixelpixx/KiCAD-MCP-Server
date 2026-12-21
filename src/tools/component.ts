@@ -126,7 +126,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
 
   server.tool(
     "batch_move_components",
-    "Move multiple PCB components transactionally. If one reference/spec is invalid, no components are moved. Saves by default unless save=false.",
+    "Move multiple PCB components transactionally. Invalid requests move nothing. Live IPC edits stay unsaved unless save=true; file mode saves by default.",
     {
       moves: z
         .record(
@@ -156,7 +156,9 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       save: z
         .boolean()
         .optional()
-        .describe("Save the board after all moves succeed (default true)"),
+        .describe(
+          "Save after moving. IPC may lose footprint attributes (#569); true saves all editor changes.",
+        ),
       dryRun: z.boolean().optional().describe("Validate the batch without changing the board"),
     },
     async (args) => {

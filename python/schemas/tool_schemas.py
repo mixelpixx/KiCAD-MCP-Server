@@ -839,12 +839,15 @@ COMPONENT_TOOLS = [
     {
         "name": "batch_move_components",
         "title": "Batch Move Components",
-        "description": "Moves multiple PCB components transactionally and saves by default.",
+        "description": "Moves components transactionally. IPC saves only on explicit request; file mode saves by default.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "moves": {"type": "object"},
-                "save": {"type": "boolean", "default": True},
+                "save": {
+                    "type": "boolean",
+                    "description": "IPC may lose footprint attributes (#569). Saving includes all live edits.",
+                },
                 "dryRun": {"type": "boolean", "default": False},
             },
             "required": ["moves"],

@@ -131,10 +131,10 @@ def test_edit_without_ipc_route_is_refused(tmp_path, session):
 
 def test_refusal_names_the_ipc_alternative(tmp_path):
     iface = _iface(tmp_path, session="ipc")
-    result = iface.handle_command("batch_move_components", {"moves": []})
+    result = iface.handle_command("place_component_array", {})
 
-    _refused(result, "batch_move_components")
-    assert "move_component" in result["errorDetails"]
+    _refused(result, "place_component_array")
+    assert "place_component" in result["errorDetails"]
     assert iface.calls == []
 
 
@@ -160,7 +160,6 @@ def test_preview_runs_as_a_read(tmp_path, command, params):
     [
         ("suggest_placement", {"apply": True}),
         ("sync_schematic_to_board", {}),
-        ("batch_move_components", {"dryRun": True}),
     ],
 )
 def test_applying_a_preview_command_is_refused(tmp_path, command, params):
