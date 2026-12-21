@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-
 from commands.export import ExportCommands
 
 pytestmark = pytest.mark.unit

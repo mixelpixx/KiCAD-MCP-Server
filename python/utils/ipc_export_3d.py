@@ -53,5 +53,5 @@ def snapshot_for_export(board: Any, directory: str, output: str) -> str:
     text = copy.read_text(encoding="utf-8")
     rebased = _MODEL.sub(rebase, text)
     if rebased != text:
-        copy.write_text(rebased, encoding="utf-8")
+        copy.write_bytes(rebased.encode("utf-8"))
     return str(copy)
