@@ -51,9 +51,8 @@ def _read_template(directory, module, back):
     # GetItemsFromLibrary omits mandatory fields in 11 rc1. Load the original
     # module in KiCad itself instead, preserving field styles and attributes.
     pcb = directory / "template.kicad_pcb"
-    pcb.write_text(
-        f"(kicad_pcb (version {version[1]}) (generator pcbnew) {text})", encoding="utf-8"
-    )
+    board_text = f"(kicad_pcb (version {version[1]}) (generator pcbnew) {text})"
+    pcb.write_bytes(board_text.encode("utf-8"))
     socket = directory / "api.sock"
     proc = subprocess.Popen(
         [cli, "api-server", "--socket", str(socket), str(pcb)],

@@ -3,7 +3,6 @@
 from unittest.mock import MagicMock
 
 import pytest
-
 from commands.ipc_component_copies import _array, create_copies, normalize_copy_params
 
 pytestmark = pytest.mark.unit
