@@ -28,6 +28,35 @@ runpy.run_path(sys.argv[1] + '/commands/board/view.py')
     )
 
 
+def test_view_package_import_without_swig():
+    # The preview handler imports commands.board.view, which runs the package
+    # __init__ first; it must not pull in the SWIG-only submodules.
+    path = Path(__file__).resolve().parents[1] / "python"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+sys.path.insert(0, sys.argv[1])
+sys.modules['pcbnew'] = None
+from commands.board.view import BoardViewCommands
+import commands.board as board
+assert 'commands.board.outline' not in sys.modules
+assert board.BoardViewCommands is BoardViewCommands
+try:
+    board.BoardOutlineCommands
+except ImportError:
+    pass
+else:
+    raise AssertionError('outline must still need pcbnew')
+""",
+            str(path),
+        ],
+        check=True,
+    )
+
+
 def interface(board):
     from kicad_interface import KiCADInterface
 
@@ -47,6 +76,7 @@ def test_info_and_extents_ignore_non_edges():
     edge = SimpleNamespace(layer=bt.BoardLayer.BL_Edge_Cuts)
     silk = SimpleNamespace(layer=bt.BoardLayer.BL_F_SilkS)
     board.get_shapes.return_value = [edge, silk]
+    board.get_footprints.return_value = []
     board.get_item_bounding_box.side_effect = lambda shape: (
         Box2.from_xywh(-25400000, 0, 50800000, 25400000)
         if shape is edge
@@ -84,6 +114,35 @@ def test_board_closed_after_open_path_probe(handler):
     assert result.get("_no_open_document") is True
 
 
+def test_extents_include_footprint_edge_cuts():
+    bt = pytest.importorskip("kipy.board_types")
+    from kipy.geometry import Box2
+
+    board = MagicMock()
+    edge = SimpleNamespace(layer=bt.BoardLayer.BL_Edge_Cuts)
+    fp_edge = SimpleNamespace(layer=bt.BoardLayer.BL_Edge_Cuts)
+    fp_silk = SimpleNamespace(layer=bt.BoardLayer.BL_F_SilkS)
+    footprint = SimpleNamespace(definition=SimpleNamespace(shapes=[fp_edge, fp_silk]))
+    boxes = {
+        id(edge): Box2.from_xywh(100000000, 100000000, 50000000, 30000000),
+        id(fp_edge): Box2.from_xywh(154950000, 100000000, 100000, 30000000),
+        id(fp_silk): Box2.from_xywh(0, 0, 300000000, 300000000),
+    }
+    board.get_item_bounding_box.side_effect = lambda shape: boxes[id(shape)]
+    board.get_footprints.return_value = [footprint]
+    iface = interface(board)
+
+    board.get_shapes.return_value = [edge]
+    extents = iface._ipc_get_board_extents({})["extents"]
+    assert (extents["left"], extents["right"]) == (100, 155.05)
+
+    # Whole outline drawn by a footprint, nothing at board level.
+    board.get_shapes.return_value = []
+    extents = iface._ipc_get_board_extents({})["extents"]
+    assert (extents["left"], extents["right"], extents["width"]) == (154.95, 155.05, 0.1)
+    assert iface.ipc_board_api.get_size()["height"] == 30
+
+
 def test_extents_does_not_hide_ipc_failure():
     board = MagicMock()
     board.get_shapes.side_effect = RuntimeError("read failed")
@@ -107,7 +166,8 @@ def test_preview_snapshot_and_destination(tmp_path, monkeypatch, explicit):
     snapshots = []
 
     def save(path, include_project):
-        assert not include_project
+        # The project beside the snapshot keeps text variables expanded.
+        assert include_project
         snapshots.append(Path(path))
         Path(path).write_bytes(b"live")
 
@@ -128,6 +188,7 @@ def test_preview_snapshot_and_destination(tmp_path, monkeypatch, explicit):
     assert Path(result["filePath"]).read_bytes() == b"<svg/>"
     assert original.read_bytes() == b"saved"
     assert not snapshots[0].exists()
+    assert snapshots[0].name == original.name
     board.save_as.side_effect = RuntimeError("snapshot failed")
     result = iface._ipc_get_board_2d_view({})
     assert not result["success"] and not result.get("_no_open_document")

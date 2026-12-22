@@ -3,16 +3,26 @@ Board-related command implementations for KiCAD interface
 """
 
 import logging
+from importlib import import_module
 from typing import Any, Dict, Optional
 
-from .layers import BoardLayerCommands
-from .outline import BoardOutlineCommands
-
-# Import specialized modules
-from .size import BoardSizeCommands
-from .view import BoardViewCommands
-
 logger = logging.getLogger("kicad_interface")
+
+# Loaded on first use so that pcbnew-free submodules (view.py) import without
+# SWIG: outline.py still imports pcbnew at module level.
+_MODULES = {
+    "BoardLayerCommands": "layers",
+    "BoardOutlineCommands": "outline",
+    "BoardSizeCommands": "size",
+    "BoardViewCommands": "view",
+}
+__all__ = ["BoardCommands", *_MODULES]
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _MODULES:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return getattr(import_module(f".{_MODULES[name]}", __name__), name)
 
 
 class BoardCommands:
@@ -21,6 +31,11 @@ class BoardCommands:
     def __init__(self, board: Optional[Any] = None):
         """Initialize with optional board instance (the board the backend loaded)"""
         self.board = board
+
+        from .layers import BoardLayerCommands
+        from .outline import BoardOutlineCommands
+        from .size import BoardSizeCommands
+        from .view import BoardViewCommands
 
         # Initialize specialized command classes
         self.size_commands = BoardSizeCommands(board)

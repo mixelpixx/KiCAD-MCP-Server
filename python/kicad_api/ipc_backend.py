@@ -769,14 +769,21 @@ class IPCBoardAPI(BoardAPI):
             return False
 
     def get_extents(self, unit: str = "mm") -> Dict[str, Any]:
-        """Use KiCad's stroke-inclusive boxes for board Edge.Cuts drawings."""
+        """Use KiCad's stroke-inclusive boxes for Edge.Cuts drawings.
+
+        Like ``BOARD::GetBoardEdgesBoundingBox``, this includes Edge.Cuts shapes
+        drawn inside footprints (edge connectors, board-shape footprints).
+        """
         scale = {"mm": 1000000, "mil": 25400, "inch": 25400000}.get(unit)
         if not scale:
             raise ValueError(f"Unsupported unit: {unit}")
         board = self._get_board()
+        shapes = list(board.get_shapes())
+        for footprint in board.get_footprints():
+            shapes.extend(footprint.definition.shapes)
         boxes = [
             self._get_box2_extents(board.get_item_bounding_box(shape))
-            for shape in board.get_shapes()
+            for shape in shapes
             if ipc_layer_name(shape.layer) == "Edge.Cuts"
         ]
         left = min((b[0] for b in boxes), default=0)

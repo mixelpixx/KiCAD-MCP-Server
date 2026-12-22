@@ -6643,8 +6643,11 @@ print("ok")
                     "_no_open_document": True,
                 }
             with tempfile.TemporaryDirectory() as folder:
-                snapshot = os.path.join(folder, "preview.kicad_pcb")
-                board.save_as(snapshot, include_project=False)
+                # Keep the board's file name and save its project beside it, so
+                # user text variables and ${PROJECTNAME}/${FILENAME} expand as in
+                # the file render.
+                snapshot = os.path.join(folder, os.path.basename(document_path))
+                board.save_as(snapshot, include_project=True)
                 return BoardViewCommands().get_board_2d_view(
                     {**params, "pcbPath": destination}, snapshot=snapshot
                 )

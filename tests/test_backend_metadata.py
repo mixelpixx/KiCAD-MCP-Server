@@ -167,6 +167,9 @@ class _BoundingBoxBoard:
     def get_shapes(self):
         return [types.SimpleNamespace(layer=47, box=box) for box in self._boxes]
 
+    def get_footprints(self):
+        return []
+
     def get_item_bounding_box(self, shape):
         return shape.box
 

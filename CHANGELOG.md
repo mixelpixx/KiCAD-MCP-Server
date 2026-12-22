@@ -6,6 +6,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`get_board_extents` and `get_board_2d_view` follow the board open in
+  KiCad.** With KiCad running and the board open, extents are read over IPC
+  and the preview renders a temporary copy of the board and its project, so
+  unsaved edits and project text variables appear. The board file on disk is
+  not touched; a `pcbPath` other than the open board still renders that file
+  (#692).
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
@@ -53,6 +60,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
   holes and excludes the logo from the BOM and position files (#230).
 
 ### Bug Fixes
+
+- **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
+  The board size used to include every drawing; it now uses Edge.Cuts shapes
+  at board level and inside footprints, as KiCad does (#692).
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
