@@ -193,6 +193,10 @@ def _parse_path_tokens(tokens: List[str]) -> List[Polygon]:
 
         rel = cmd.islower()
 
+        if last_cmd == "Z" and cmd not in ("M", "m", "Z", "z"):
+            # Without an M, the next subpath starts where the closed one did.
+            current = [(cx, cy)]
+
         if cmd in ("M", "m"):
             x, y = consume(2)
             if rel:
