@@ -948,6 +948,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_net_pads",
         "get_pad_position",
         "get_pads",
+        "get_layer_list",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -7217,11 +7218,17 @@ print("ok")
             return {"success": False, "message": str(e)}
 
     def _ipc_get_layer_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_layer_list - gets enabled layers"""
+        """Read enabled layer names without consulting a saved copy of a live board."""
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        if self.ipc_board_api is None or not self._ipc_has_open_board():
+            return {"success": False, "message": "No IPC board", "_no_open_document": True}
         try:
             layers = self.ipc_board_api.get_enabled_layers()
 
             return {"success": True, "layers": layers, "count": len(layers)}
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
@@ -7291,20 +7298,11 @@ print("ok")
         try:
             reference = params.get("reference", params.get("componentId", ""))
 
-            components = self.ipc_board_api.list_components()
-            target = None
-            for comp in components:
-                if comp.get("reference") == reference:
-                    target = comp
-                    break
-
-            if not target:
-                # Distinguish "no board open in the live KiCad" from "this component
-                # is genuinely absent". An empty component list with no open document
-                # means IPC simply had nothing loaded — signal _no_open_document so the
-                # dispatcher falls back to the SWIG/file backend instead of reporting a
-                # misleading "not found".
-                if not components and not self._ipc_has_open_board():
+            if self.ipc_board_api is None:
+                return {"success": False, "message": "No IPC board", "_no_open_document": True}
+            target = self.ipc_board_api.get_component_properties(reference)
+            if target is None:
+                if not self._ipc_has_open_board():
                     return {
                         "success": False,
                         "message": "No board open in the live KiCad",
@@ -7312,21 +7310,14 @@ print("ok")
                     }
                 return {"success": False, "message": f"Component {reference} not found"}
 
-            # If IPC didn't provide bounding box, try SWIG backend as fallback
-            if not target.get("boundingBox") and self.board:
-                try:
-                    swig_result = self.component_commands.get_component_properties(params)
-                    if swig_result.get("success"):
-                        swig_comp = swig_result.get("component", {})
-                        target["boundingBox"] = swig_comp.get("boundingBox")
-                        target["courtyard"] = swig_comp.get("courtyard")
-                except Exception:
-                    pass
-
             return {"success": True, "component": target}
         except Exception as e:
             logger.error(f"IPC get_component_properties error: {e}")
-            return {"success": False, "message": str(e), "_no_open_document": True}
+            return {
+                "success": False,
+                "message": str(e),
+                "_no_open_document": not self._ipc_has_open_board(),
+            }
 
     def _ipc_pad_query(self, command: str, params: Dict[str, Any]) -> Dict[str, Any]:
         from kicad_api.base import ConnectionError as IPCConnectionError
