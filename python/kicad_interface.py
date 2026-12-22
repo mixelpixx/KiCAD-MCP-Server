@@ -942,6 +942,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "get_layer_list",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -7214,11 +7215,17 @@ print("ok")
             return {"success": False, "message": str(e)}
 
     def _ipc_get_layer_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_layer_list - gets enabled layers"""
+        """Read enabled layer names without consulting a saved copy of a live board."""
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        if self.ipc_board_api is None or not self._ipc_has_open_board():
+            return {"success": False, "message": "No IPC board", "_no_open_document": True}
         try:
             layers = self.ipc_board_api.get_enabled_layers()
 
             return {"success": True, "layers": layers, "count": len(layers)}
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
