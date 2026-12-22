@@ -100,6 +100,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   enabled on the board, user layers such as `User.1` included, with an error
   that says so.
 
+- **`add_board_text` over IPC uses the layer it is given.** Any layer other than
+  F.SilkS, B.SilkS, F.Cu and B.Cu put the text on F.SilkS and reported success.
+  The text now goes on the named layer, in KiCad's short or long spelling
+  (`F.SilkS`, `F.Silkscreen`), and an unknown or disabled layer is refused.
+
 - **`add_mounting_hole` keeps holes out of the BOM and position files.** Its
   holes were listed as parts in pick-and-place files and BOMs. They now carry
   the same "exclude from BOM" and "exclude from position files" attributes

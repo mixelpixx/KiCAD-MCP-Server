@@ -87,6 +87,46 @@ def test_text_goes_on_the_named_layer(monkeypatch: Any, layer: str, expected: in
     assert text.layer == expected
 
 
+@pytest.mark.parametrize(
+    "layer, expected",
+    [
+        ("F.SilkS", BoardLayer.BL_F_SilkS),
+        ("F.Silkscreen", BoardLayer.BL_F_SilkS),
+        ("B.Silkscreen", BoardLayer.BL_B_SilkS),
+        ("F.Courtyard", BoardLayer.BL_F_CrtYd),
+        ("B.Courtyard", BoardLayer.BL_B_CrtYd),
+        ("F.Adhesive", BoardLayer.BL_F_Adhes),
+        ("B.Adhesive", BoardLayer.BL_B_Adhes),
+        ("User.Drawings", BoardLayer.BL_Dwgs_User),
+        ("User.Comments", BoardLayer.BL_Cmts_User),
+        ("User.Eco1", BoardLayer.BL_Eco1_User),
+        ("User.Eco2", BoardLayer.BL_Eco2_User),
+        ("In2.Cu", BoardLayer.BL_In2_Cu),
+    ],
+)
+def test_layer_names_resolve_without_get_layer_by_name(
+    monkeypatch: Any, layer: str, expected: int
+) -> None:
+    """KiCad before 10.0.6 has no get_layer_by_name request, so it raises."""
+    api, board = _api(monkeypatch)
+    board.get_layer_by_name.side_effect = RuntimeError("no handler available for request")
+    board.get_enabled_layers.return_value = [*ENABLED, expected]
+
+    assert api.add_text(text="REV A", x=1, y=2, layer=layer) is True
+
+    (text,) = board.create_items.call_args.args
+    assert text.layer == expected
+
+
+def test_a_typo_is_refused_without_get_layer_by_name(monkeypatch: Any) -> None:
+    api, board = _api(monkeypatch)
+    board.get_layer_by_name.side_effect = RuntimeError("no handler available for request")
+
+    with pytest.raises(InvalidLayerError):
+        api.add_text(text="REV A", x=1, y=2, layer="F.SilkScreen")
+    board.create_items.assert_not_called()
+
+
 @pytest.mark.parametrize("layer", ["F.SilkS.typo", "B.Fab", "In3.Cu"])
 def test_an_unknown_or_disabled_layer_is_refused(monkeypatch: Any, layer: str) -> None:
     api, board = _api(monkeypatch)

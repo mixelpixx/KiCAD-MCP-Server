@@ -76,13 +76,30 @@ class InvalidLayerError(IPCRequestError):
     """A layer name that does not fit the request (not copper, not a side, unknown)."""
 
 
+# KiCad's default display names that differ from the canonical name kipy's enum
+# is built from. KiCad 10.0.6+ resolves them itself through get_layer_by_name.
+_KICAD_DEFAULT_LAYER_NAMES = {
+    "F.Silkscreen": "F.SilkS",
+    "B.Silkscreen": "B.SilkS",
+    "F.Courtyard": "F.CrtYd",
+    "B.Courtyard": "B.CrtYd",
+    "F.Adhesive": "F.Adhes",
+    "B.Adhesive": "B.Adhes",
+    "User.Drawings": "Dwgs.User",
+    "User.Comments": "Cmts.User",
+    "User.Eco1": "Eco1.User",
+    "User.Eco2": "Eco2.User",
+}
+
+
 def _lookup_board_layer(board: Any, layer_name: str) -> int:
     """Resolve a layer name to kipy's BoardLayer value, or BL_UNDEFINED.
 
     ``board.get_layer_by_name`` also resolves the board's own names for its
     layers (e.g. "top_layer" on KiCad's pic_programmer demo), but only on
-    KiCad 10.0.6+. Older versions fall back to KiCad's canonical names, whose
-    kipy enum names follow them (In3.Cu -> BL_In3_Cu).
+    KiCad 10.0.6+. Older versions fall back to KiCad's default display names
+    (F.Silkscreen) and canonical names (F.SilkS), whose kipy enum names follow
+    the latter (In3.Cu -> BL_In3_Cu).
     """
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
@@ -93,6 +110,7 @@ def _lookup_board_layer(board: Any, layer_name: str) -> int:
             return int(layer)
     except Exception:
         pass
+    name = _KICAD_DEFAULT_LAYER_NAMES.get(name, name)
     enum_name = "BL_" + name.replace(".", "_")
     if enum_name in BoardLayer.keys():
         return int(BoardLayer.Value(enum_name))
