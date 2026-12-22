@@ -72,7 +72,9 @@ Convert a PNG or JPEG logo into a reusable silkscreen footprint. For example, as
 ```
 
 The tool creates `Art.pretty/Logo_15mm.kicad_mod` and returns its path, width and
-height in mm, layer and polygon count. It crops blank margins before scaling,
+height in mm, layer and polygon count, plus `pixelSizeMm`, the size one image
+pixel becomes. When that is under 0.1 mm, finer than most fabricators' minimum
+silkscreen line, the result also carries a `warning`. It crops blank margins before scaling,
 preserves aspect ratio and centres the artwork at the footprint origin. Filled
 `fp_poly` shapes leave holes open. The logo has no pads, is excluded from the BOM
 and position files, and can be placed later without changing the current board.
@@ -81,8 +83,16 @@ and position files, and can be placed later without changing the current board.
 | ------------------ | --------- | -------------------------------------------------------------------- |
 | `threshold`        | `128`     | Grayscale values below this integer (0–255) become ink.              |
 | `invert`           | `false`   | Use light pixels as ink. Fully transparent pixels always stay blank. |
-| `layer`            | `F.SilkS` | Choose `B.SilkS` for a logo readable from the back.                  |
+| `layer`            | `F.SilkS` | `B.SilkS` mirrors the logo onto the back silkscreen. See below.      |
 | `overwrite`        | `false`   | Allow replacing an existing footprint of the same name.              |
+
+`B.SilkS` is for a footprint placed on the front side of the board, unflipped:
+the logo lands on the back silkscreen, mirrored so it reads correctly from the
+back. The usual KiCad way to put a logo on the back is the other one: create it
+on `F.SilkS` and flip the footprint (for example `place_component` with
+`layer: "B.Cu"`), which mirrors it and moves it to the back silkscreen by
+itself. Do not do both: flipping a `B.SilkS` footprint puts it on the front
+silkscreen, reading backwards.
 
 Use high-contrast artwork up to 16 megapixels. If tracing exceeds 100,000
 horizontal foreground runs, reduce noise or resize the image. Check fine lines

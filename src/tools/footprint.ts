@@ -150,7 +150,11 @@ export function registerFootprintTools(server: McpServer, callKicadScript: Funct
       layer: z
         .enum(["F.SilkS", "B.SilkS"])
         .optional()
-        .describe("F.SilkS (default) or B.SilkS, mirrored for reading from the back"),
+        .describe(
+          "F.SilkS (default) or B.SilkS. B.SilkS is mirrored for a footprint placed " +
+            "unflipped on the front side. To put an F.SilkS logo on the back, flip it " +
+            "instead (place on B.Cu). Do not do both: a flipped B.SilkS logo reads backwards.",
+        ),
       overwrite: z.boolean().optional().describe("Replace an existing footprint (default false)"),
     },
     async (args) => {
