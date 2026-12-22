@@ -432,6 +432,7 @@ _NOT_SCHEMATIC_WRITERS = {
             "add_component_3d_model",
             "add_footprint_3d_model",
             "create_footprint",
+            "create_footprint_from_image",
             "edit_footprint_pad",
             "import_3d_model",
             "register_footprint_library",

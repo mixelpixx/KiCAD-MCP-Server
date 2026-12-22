@@ -4,7 +4,71 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### New Features
+
+- **`set_board_origin` and `get_board_origin`** now use IPC on the board open
+  in KiCad. Save the board to persist changes. For offline boards, both tools
+  use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
+
+- **`add_gnd_stitching_vias`: `verifyWithDrc`.** The placement check knows the
+  net-class clearance only, so custom `.kicad_dru` rules (a 0.6 mm
+  field-I/O separation, say) were broken by two vias on a real 4-layer board.
+  With `verifyWithDrc: true` the tool writes a copy of the board with its
+  `.kicad_pro` and `.kicad_dru` to a temporary folder, runs
+  `kicad-cli pcb drc --refill-zones` on it and takes back every placed via
+  that a clearance-type violation names; `summary.drc_rejected` lists them with the rule. kicad-cli
+  lists at most 199 violations of one type, so while a via-related type comes
+  back at that limit DRC runs again without the vias already taken back
+  (`summary.drc_runs`); a limit filled by older violations is named in
+  `summary.drc_note`. On a kicad-cli without `--refill-zones` (before KiCad
+  10, probed as `run_drc` does) violations against zone fills are skipped and
+  the note says so. A run that writes no report puts kicad-cli's own message
+  in the note. The DRC runs get 480 s together; past that the vias still on
+  the board stay and the note says to run `run_drc`. The rules come from the
+  `.kicad_pro` and `.kicad_dru` on disk, so save the project first if they
+  changed in this session. The tool now has the long command timeout on the
+  Node side. Default off.
+- **`add_gnd_stitching_vias` refuses a via below the board's minimums.** A
+  `viaSize`, `viaDrill` or annular ring under Board Setup > Constraints breaks
+  a rule at every via at once, so the call fails before placing anything and
+  names the minimums. The 0.6/0.3 mm default is refused the same way on a
+  board that asks for more.
+
+- **`summarize_vias` and `summarize_net_copper` work over IPC.** With KiCad
+  running and the board open, both read the board from KiCad through the IPC
+  API and return the same results as the `pcbnew` path. `analysis_geom.py`
+  no longer imports `pcbnew` when it loads, one step towards KiCad 11, which
+  has no SWIG bindings (#681).
+
+- **`audit_via_nets` no longer needs `pcbnew`.** It compares two saved board
+  snapshots, the file on disk and another file or a Git revision, by reading
+  the board files directly instead of loading them with `pcbnew.LoadBoard`.
+  Boards in KiCad 9's net-code format and KiCad 10's net-by-name format are
+  both read; KiCad 5 boards are refused with an error (#681).
+
+### New Tools
+
+- **`create_footprint_from_image`** converts a PNG or JPEG logo into a reusable
+  silkscreen footprint with a specified width in millimetres. It preserves
+  holes and excludes the logo from the BOM and position files (#230).
+
 ### Bug Fixes
+
+- **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
+  text justification the wrong way round for pins on the right, left and
+  bottom edges. KiCad then drew those names outside the box, on top of the
+  wire that connects to the pin. KiCad itself writes right-edge (angle 0)
+  and top-edge (angle 90) pins with `justify right`, and left-edge (angle
+  of 180) and bottom-edge (angle 270) pins with `justify left`, so the text
+  runs from the pin into the box. The tool now does the same. Connectivity
+  is unchanged. Pins written before this fix keep the old justification
+  until they are edited in KiCad or added again.
+
+- **`add_gnd_stitching_vias`: no via on top of an existing drill.** A GND via
+  is no copper obstacle for a GND stitching via, but its drill is: a new via
+  could land on an existing GND fan-out via, two drills 0 mm apart. New vias
+  now keep the board's hole-to-hole minimum from every existing hole, same-net
+  vias and through-hole pads included.
 
 - **`export_bom` leaves out footprints marked "Exclude from bill of
   materials".** Mounting holes, logos, test points and other footprints with
@@ -231,6 +295,44 @@ All notable changes to the KiCAD MCP Server project are documented here.
   board has is drawn where asked, by KiCad's name or the board's own (KiCad
   10.0.6+). A non-copper layer or one the board doesn't have is refused.
 
+- **The IPC `route_arc_trace` checks the layer against the board, like
+  `route_trace`.** With KiCad running, it only accepted KiCad's own copper
+  layer names, so it refused the board's own name for a layer (for example
+  `top_layer`), and it drew on an inner layer the board doesn't have. The
+  board's own names now work (KiCad 10.0.6+), and a layer the board doesn't
+  have is refused before anything is drawn.
+
+- **`connect_to_net` uses a power symbol for a power net.** When the project
+  names a net only with power symbols (`+3V3`, `GND`), a pin on a sub-sheet
+  still got a local label and ended up alone on a sheet-local net. That power
+  symbol is now placed, with its definition copied from a sheet that has it when
+  the library isn't available, and the reply's `label_type` is `power_symbol`.
+  If it still can't be placed, the call falls back to a local label with a
+  warning and leaves no stray wire. Local power symbols (`(power local)`) are
+  not reused on other sheets (#634).
+
+- **`route_pad_to_pad` adds the via between a front and a back pad on boards
+  with renamed copper layers.** It compared the pads' layer names with `F.Cu`
+  and `B.Cu`, so on a board that calls them, say, `top_layer` and
+  `bottom_layer`, it drew one front-side trace with no via, the pads stayed
+  unconnected, and it still reported success. The sides are now compared by
+  layer ID.
+
+- **`get_component_geometry` returns `silk_bbox`, so `check_placement_clearance`
+  reports silkscreen overlaps.** The silkscreen drawings were looked up by the
+  names `F.SilkS` and `B.SilkS`, but KiCad names those layers `F.Silkscreen`
+  and `B.Silkscreen`, so `silk_bbox` was always empty and `silk_overlap` was
+  never reported. Silkscreen and fab drawings are now found by layer ID, which
+  also covers boards that rename those layers; there, `fab_bbox` and so
+  `body_bbox` now come from the fab outline.
+
+- **The IPC `add_copper_pour` pours on the requested layer.** With KiCad
+  running, any layer other than F.Cu, B.Cu and In1.Cu to In4.Cu was poured on
+  F.Cu while the reply still named the requested layer. Any copper layer the
+  board has is now used, by KiCad's name or the board's own (KiCad 10.0.6+). A
+  non-copper layer or one the board doesn't have is refused before anything is
+  added. `add_zone` runs `add_copper_pour`, so it is fixed too.
+
 - **The IPC `move_component` flips the part when `layer` names the other
   side.** It ignored `layer` and still reported success. It now flips with
   KiCad's flip command, as the SWIG handler does. That command needs KiCad
@@ -244,6 +346,56 @@ All notable changes to the KiCAD MCP Server project are documented here.
   A layer other than the front or back copper is now refused. The placeholder
   footprint used when the library footprint can't be loaded also failed every
   time; it now builds the kind of footprint a board holds.
+
+- **After `create_project` with a `template`, the template's design rules stay
+  in effect for the rest of the session.** Once the project was opened again,
+  `get_design_rules` returned KiCad's defaults (minimum clearance 0, minimum
+  via 0.5 mm) and the template's net classes were missing, although the
+  `.kicad_pro` on disk was correct. pcbnew keeps one project per path for the
+  whole process. `create_project` saved the board before writing the project
+  file, so that in-memory project was built from defaults. The project file is
+  now written first and the board is created from it. The files
+  `create_project` writes are unchanged (#655).
+
+- **`import_svg_logo` reads compact arc flags and draws smooth curves right.**
+  SVG lets an arc's two flags run into the next number (`a6 6 0 0112 0`), as
+  minified files often write them, and the import refused such paths. `S`
+  after `C` and `T` after `Q` started from the current point instead of the
+  reflection of the previous control point, so the curve had a different
+  shape while the import reported success. Both now follow the SVG path
+  grammar.
+
+- **Project footprint libraries are found after `open_project`,
+  `create_project` and `open_board`.** Only symbol libraries were refreshed,
+  so `place_component`, `get_footprint_info`, `search_footprints` and
+  `list_library_footprints` answered "Footprint not found" for parts in the
+  project's own `.pretty` libraries.
+
+- **`add_layer` keeps the copper layer count even.** Enabling `In3.Cu` on a
+  4-layer board left 5 copper layers, and KiCad and kicad-cli then refused the
+  saved file ("5 is not a valid layer count"). The paired inner layer is now
+  enabled too, and the reply says so.
+
+- **`place_component_array` accepts the parameters its schema sends.** The
+  schema sends `rows`, `columns`, `rowSpacing`, `columnSpacing` and
+  `startReference`, but the handler required other names, so every call
+  failed. Both sets of names now work.
+
+- **`duplicate_component` works on KiCad 10.** It failed with "'PAD' object
+  has no attribute 'Copy'" and ignored `offset` and `count`. Copies now get
+  fresh UUIDs and no schematic link, are moved by `offset`, and are named
+  after `newReference` or the next free reference.
+
+- **PCB plot exports work without `layers`.** `export_pcb_pdf`,
+  `export_pcb_svg` and `export_pcb_dxf` failed with "At least one layer must
+  be specified"; they now plot copper, silkscreen and `Edge.Cuts` by default.
+  kicad-cli failures report kicad-cli's own message, which it writes to
+  stdout, instead of an empty one.
+
+- **`export_gerber_single` works on KiCad 10.** kicad-cli 10 has no
+  `pcb export gerber`, so the tool now runs `pcb export gerbers` with the
+  first layer as the plotted layer and the others as common layers, which
+  puts all requested layers in the one file it writes to `outputPath`.
 
 ## [2.10.0] - 2026-12-02
 

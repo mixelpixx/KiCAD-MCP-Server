@@ -102,45 +102,6 @@ class ProjectCommands:
             # Create project directory if it doesn't exist
             os.makedirs(os.path.dirname(project_path), exist_ok=True)
 
-            # Create a new board
-            board = pcbnew.BOARD()
-
-            # Set project properties
-            board.GetTitleBlock().SetTitle(project_name)
-
-            # Set current date with proper parameter
-            from datetime import datetime
-
-            current_date = datetime.now().strftime("%Y-%m-%d")
-            board.GetTitleBlock().SetDate(current_date)
-
-            # If template is specified, try to load it
-            template_board = None
-            if template:
-                template_path = os.path.expanduser(template)
-                if os.path.exists(template_path):
-                    template_board = pcbnew.LoadBoard(template_path)
-                    # Copy settings from template. The design settings carry the
-                    # copper layer count, enabled layers and stackup; the user
-                    # names and types of the layers live on the board itself
-                    # (pcbnew's BOARD has no SetLayerStack). BOARD.SetDesignSettings
-                    # is new in KiCad 10, so on KiCad 8 and 9 copy the layer count
-                    # and enabled layers directly; the design rules come from the
-                    # template's .kicad_pro below on every version.
-                    if hasattr(board, "SetDesignSettings"):
-                        board.SetDesignSettings(template_board.GetDesignSettings())
-                    else:
-                        board.SetCopperLayerCount(template_board.GetCopperLayerCount())
-                        board.SetEnabledLayers(template_board.GetEnabledLayers())
-                    for layer_id in template_board.GetEnabledLayers().Seq():
-                        board.SetLayerName(layer_id, template_board.GetLayerName(layer_id))
-                        board.SetLayerType(layer_id, template_board.GetLayerType(layer_id))
-
-            # Save the board
-            board_path = project_path.replace(".kicad_pro", ".kicad_pcb")
-            board.SetFileName(board_path)
-            pcbnew.SaveBoard(board_path, board)
-
             # Create schematic from a blank KiCad 10 template (empty lib_symbols,
             # no placed symbols). The old template_with_symbols_expanded.kicad_sch
             # pre-seeded _TEMPLATE_* symbols that leaked into every new project;
@@ -206,9 +167,69 @@ class ProjectCommands:
             # discarded any intended configuration. write_kicad_pro emits the
             # full structure KiCad 10 itself writes for a new project, with the
             # sheets entry pointing at the real schematic root-sheet UUID.
-            write_kicad_pro(project_path, sheet_uuid=schematic_root_uuid)
+            #
+            # The project file, with the template's rules, is written before the
+            # board exists (#655). pcbnew keeps one in-memory project per path
+            # for the whole process, and LoadBoard reuses it without re-reading
+            # the file. Saving a board first created that project from KiCad's
+            # defaults, so after open_project the rules read as defaults for the
+            # rest of the session even though the file was right.
+            template_path = os.path.expanduser(template) if template else None
+            template_board = None
+            if template_path and os.path.exists(template_path):
+                template_board = pcbnew.LoadBoard(template_path)
+
+            def write_project_file() -> None:
+                write_kicad_pro(project_path, sheet_uuid=schematic_root_uuid)
+                if template_board is not None:
+                    _copy_template_project_rules(template_path, project_path)
+
+            write_project_file()
+
+            # Create the board. NewBoard loads the .kicad_pro written above into
+            # pcbnew's project for this path, so that project starts out with
+            # the template's rules and net classes. A plain BOARD() would take
+            # KiCad's default project instead. NewBoard also saves that project
+            # back in KiCad's own format (with a placeholder top-level sheet
+            # UUID), so the server's file is written again afterwards.
+            board_path = project_path.replace(".kicad_pro", ".kicad_pcb")
+            if hasattr(pcbnew, "NewBoard"):
+                board = pcbnew.NewBoard(board_path)
+                write_project_file()
+            else:
+                board = pcbnew.BOARD()
+
+            # Set project properties
+            board.GetTitleBlock().SetTitle(project_name)
+
+            # Set current date with proper parameter
+            from datetime import datetime
+
+            current_date = datetime.now().strftime("%Y-%m-%d")
+            board.GetTitleBlock().SetDate(current_date)
+
+            # Copy the layer setup from the template.
             if template_board is not None:
-                _copy_template_project_rules(template_path, project_path)
+                # Copy settings from template. The design settings carry the
+                # copper layer count, enabled layers and stackup; the user
+                # names and types of the layers live on the board itself
+                # (pcbnew's BOARD has no SetLayerStack). BOARD.SetDesignSettings
+                # is new in KiCad 10, so on KiCad 8 and 9 copy the layer count
+                # and enabled layers directly; the design rules come from the
+                # template's .kicad_pro, written above, on every version.
+                if hasattr(board, "SetDesignSettings"):
+                    board.SetDesignSettings(template_board.GetDesignSettings())
+                else:
+                    board.SetCopperLayerCount(template_board.GetCopperLayerCount())
+                    board.SetEnabledLayers(template_board.GetEnabledLayers())
+                for layer_id in template_board.GetEnabledLayers().Seq():
+                    board.SetLayerName(layer_id, template_board.GetLayerName(layer_id))
+                    board.SetLayerType(layer_id, template_board.GetLayerType(layer_id))
+
+            # Save the board, but not the project: aSkipSettings keeps KiCad from
+            # rewriting the .kicad_pro written above with its own serialization.
+            board.SetFileName(board_path)
+            pcbnew.SaveBoard(board_path, board, True)
 
             self.board = board
 

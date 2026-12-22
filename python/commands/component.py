@@ -13,33 +13,10 @@ import pcbnew
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
 from utils.board_items import delete_board_item
+from utils.component_query import _pad_number_key, _point_inside, _query_box
+from utils.component_query import row_inside_query as row_inside_query
 
 logger = logging.getLogger("kicad_interface")
-
-_BOX_UNIT_TO_MM = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}
-
-
-def _query_box(bbox: Any) -> Tuple[Optional[Tuple[float, float, float, float]], Optional[str]]:
-    """Inclusive millimetre rectangle from a ``boundingBox`` argument."""
-    if not isinstance(bbox, dict):
-        return None, "boundingBox must be an object with x1, y1, x2, y2"
-    unit = bbox.get("unit") or "mm"
-    scale = _BOX_UNIT_TO_MM.get(unit)
-    if scale is None:
-        return None, f"Unsupported boundingBox unit '{unit}'"
-    try:
-        x1 = float(bbox["x1"]) * scale
-        y1 = float(bbox["y1"]) * scale
-        x2 = float(bbox["x2"]) * scale
-        y2 = float(bbox["y2"]) * scale
-    except (KeyError, TypeError, ValueError):
-        return None, "boundingBox requires numeric x1, y1, x2, y2"
-    return (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)), None
-
-
-def _point_inside(x: float, y: float, box: Tuple[float, float, float, float]) -> bool:
-    x1, y1, x2, y2 = box
-    return x1 <= x <= x2 and y1 <= y <= y2
 
 
 def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -56,51 +33,6 @@ def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if x is None or y is None:
         return None
     return {"x": x, "y": y, "unit": position.get("unit", "mm")}
-
-
-def _pad_number_key(number: str) -> Tuple:
-    """Sort pad 2 before pad 10. A plain string sort does the opposite."""
-    pieces = re.split(r"(\d+)", number or "")
-    key: List = []
-    for piece in pieces:
-        if piece.isdigit():
-            key.append((0, int(piece)))
-        elif piece:
-            key.append((1, piece))
-    return tuple(key)
-
-
-def row_inside_query(
-    row: Dict[str, Any],
-    box: Optional[Tuple[float, float, float, float]],
-    layer: Optional[str],
-    match_pads: bool,
-    pads: Optional[List[Dict[str, Any]]],
-) -> bool:
-    """Keep a live footprint row whose anchor, or a pad centre, is in the query.
-
-    ``layer`` is compared with the layer string on the row. Pad centres are
-    supplied by the caller; the live list does not carry them.
-    """
-    if isinstance(layer, str) and layer and row.get("layer") != layer:
-        return False
-    if box is None:
-        return True
-    position = row.get("position") or {}
-    try:
-        anchor = _point_inside(float(position["x"]), float(position["y"]), box)
-    except (KeyError, TypeError, ValueError):
-        anchor = False
-    if anchor:
-        return True
-    if not match_pads or not pads:
-        return False
-    return any(
-        pad.get("x") is not None
-        and pad.get("y") is not None
-        and _point_inside(float(pad["x"]), float(pad["y"]), box)
-        for pad in pads
-    )
 
 
 def _payload_in_unit(payload: Any, unit: str) -> Any:
@@ -1730,8 +1662,24 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             component_id = params.get("componentId")
             pattern = params.get("pattern", "grid")  # grid or circular
+            # The tool schema publishes rows/columns/rowSpacing/columnSpacing/
+            # startReference; the original names (count, spacingX/Y,
+            # referencePrefix) are still accepted.
+            if params.get("spacingX") is None and params.get("columnSpacing") is not None:
+                params["spacingX"] = params["columnSpacing"]
+            if params.get("spacingY") is None and params.get("rowSpacing") is not None:
+                params["spacingY"] = params["rowSpacing"]
             count = params.get("count")
-            reference_prefix = params.get("referencePrefix", "U")
+            if not count and pattern == "grid" and params.get("rows") and params.get("columns"):
+                count = int(params["rows"]) * int(params["columns"])
+            start_index = 1
+            start_ref = params.get("startReference")
+            if start_ref:
+                m = re.match(r"^(.*?)(\d*)$", str(start_ref))
+                reference_prefix = m.group(1) or "U"
+                start_index = int(m.group(2)) if m.group(2) else 1
+            else:
+                reference_prefix = params.get("referencePrefix", "U")
             value = params.get("value")
 
             if not component_id or not count:
@@ -1775,6 +1723,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     value,
                     rotation,
                     layer,
+                    start_index,
                 )
 
             elif pattern == "circular":
@@ -1910,7 +1859,14 @@ class ComponentCommands(PlacementOptimizerCommands):
             }
 
     def duplicate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Duplicate an existing component"""
+        """Duplicate an existing component.
+
+        ``offset`` (x/y/unit) moves each copy relative to the previous one
+        (default 5 mm in X); ``position`` places a single copy absolutely.
+        ``count`` makes several copies; ``newReference`` names the first copy,
+        later copies (and unnamed ones) take the next free number with the
+        source's prefix. Copies get fresh UUIDs and no schematic link.
+        """
         try:
             if not self.board:
                 return {
@@ -1922,16 +1878,23 @@ class ComponentCommands(PlacementOptimizerCommands):
             reference = params.get("reference")
             new_reference = params.get("newReference")
             position = params.get("position")
+            offset = params.get("offset")
             rotation = params.get("rotation")
+            count = int(params.get("count") or 1)
 
-            if not reference or not new_reference:
+            if not reference:
                 return {
                     "success": False,
                     "message": "Missing parameters",
-                    "errorDetails": "reference and newReference are required",
+                    "errorDetails": "reference is required",
+                }
+            if count < 1:
+                return {
+                    "success": False,
+                    "message": "Invalid count",
+                    "errorDetails": "count must be 1 or more",
                 }
 
-            # Find the source component
             source = self.board.FindFootprintByReference(reference)
             if not source:
                 return {
@@ -1940,67 +1903,69 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": f"Could not find component: {reference}",
                 }
 
-            # Check if new reference already exists
-            if self.board.FindFootprintByReference(new_reference):
+            if new_reference and self.board.FindFootprintByReference(new_reference):
                 return {
                     "success": False,
                     "message": "Reference already exists",
                     "errorDetails": f"A component with reference {new_reference} already exists",
                 }
 
-            # Create new footprint with the same properties
-            new_module = pcbnew.FOOTPRINT(self.board)
-            # For KiCAD 9.x compatibility, use SetFPID instead of SetFootprintName
-            new_module.SetFPID(source.GetFPID())
-            new_module.SetValue(source.GetValue())
-            new_module.SetReference(new_reference)
-            new_module.SetLayer(source.GetLayer())
+            def _nm(v: Dict[str, Any], key: str) -> int:
+                unit = v.get("unit", "mm")
+                scale = 1000000 if unit == "mm" else (25400 if unit == "mil" else 25400000)
+                return int(float(v.get(key, 0)) * scale)
 
-            # Copy pads and other items
-            for pad in source.Pads():
-                new_pad = pcbnew.PAD(new_module)
-                new_pad.Copy(pad)
-                new_module.Add(new_pad)
+            step_x, step_y = 5000000, 0
+            if offset:
+                step_x, step_y = _nm(offset, "x"), _nm(offset, "y")
 
-            # Set position if provided, otherwise use offset from original
-            if position:
-                scale = (
-                    1000000
-                    if position.get("unit", "mm") == "mm"
-                    else (25400 if position.get("unit", "mm") == "mil" else 25400000)
-                )  # mm, mil, or inch to nm
-                x_nm = int(position["x"] * scale)
-                y_nm = int(position["y"] * scale)
-                new_module.SetPosition(pcbnew.VECTOR2I(x_nm, y_nm))
-            else:
-                # Offset by 5mm
-                source_pos = source.GetPosition()
-                new_module.SetPosition(pcbnew.VECTOR2I(source_pos.x + 5000000, source_pos.y))
+            prefix = re.match(r"[^\d]*", reference).group(0) or "U"
+            used = {fp.GetReference() for fp in self.board.GetFootprints()}
 
-            # Set rotation if provided, otherwise use same as original
-            if rotation is not None:
-                rotation_angle = pcbnew.EDA_ANGLE(rotation, pcbnew.DEGREES_T)
-                new_module.SetOrientation(rotation_angle)
-            else:
-                new_module.SetOrientation(source.GetOrientation())
+            def _next_ref() -> str:
+                n = 1
+                while f"{prefix}{n}" in used:
+                    n += 1
+                return f"{prefix}{n}"
 
-            # Add to board
-            self.board.Add(new_module)
-
-            # Get final position in mm
-            pos = new_module.GetPosition()
+            created = []
+            src_pos = source.GetPosition()
+            for i in range(count):
+                ref = new_reference if (i == 0 and new_reference) else _next_ref()
+                used.add(ref)
+                # Duplicate() gives the footprint and its pads fresh UUIDs; the
+                # copy constructor would keep the source's UUID. KiCad 10's PAD
+                # has no Copy(), which is what the old code called.
+                new_fp = pcbnew.Cast_to_FOOTPRINT(source.Duplicate(False))
+                new_fp.SetReference(ref)
+                new_fp.SetPath(pcbnew.KIID_PATH())  # not linked to the source's symbol
+                if position and count == 1:
+                    new_fp.SetPosition(pcbnew.VECTOR2I(_nm(position, "x"), _nm(position, "y")))
+                else:
+                    new_fp.SetPosition(
+                        pcbnew.VECTOR2I(src_pos.x + step_x * (i + 1), src_pos.y + step_y * (i + 1))
+                    )
+                if rotation is not None:
+                    new_fp.SetOrientation(pcbnew.EDA_ANGLE(float(rotation), pcbnew.DEGREES_T))
+                self.board.Add(new_fp)
+                pos = new_fp.GetPosition()
+                created.append(
+                    {
+                        "reference": ref,
+                        "value": new_fp.GetValue(),
+                        "footprint": new_fp.GetFPIDAsString(),
+                        "position": {"x": pos.x / 1000000, "y": pos.y / 1000000, "unit": "mm"},
+                        "rotation": new_fp.GetOrientation().AsDegrees(),
+                        "layer": self.board.GetLayerName(new_fp.GetLayer()),
+                    }
+                )
 
             return {
                 "success": True,
-                "message": f"Duplicated component {reference} to {new_reference}",
-                "component": {
-                    "reference": new_reference,
-                    "value": new_module.GetValue(),
-                    "footprint": new_module.GetFPIDAsString(),
-                    "position": {"x": pos.x / 1000000, "y": pos.y / 1000000, "unit": "mm"},
-                    "rotation": new_module.GetOrientation().AsDegrees(),
-                    "layer": self.board.GetLayerName(new_module.GetLayer()),
-                },
+                "message": f"Duplicated component {reference} to "
+                + ", ".join(c["reference"] for c in created),
+                "component": created[0],
+                "components": created,
             }
 
         except Exception as e:
@@ -2023,6 +1988,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         value: str,
         rotation: float,
         layer: str,
+        start_index: int = 1,
     ) -> List[Dict[str, Any]]:
         """Place components in a grid pattern and return the list of placed components"""
         placed = []
@@ -2045,7 +2011,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 y = start_position["y"] + (row * spacing_y)
 
                 # Generate reference
-                index = row * columns + col + 1
+                index = row * columns + col + start_index
                 component_reference = f"{reference_prefix}{index}"
 
                 # Place component
@@ -2589,8 +2555,8 @@ class ComponentCommands(PlacementOptimizerCommands):
                 continue
 
         drawings = self._footprint_drawings(fp)
-        fab_bbox = self._items_bbox_on_layers(drawings, {"F.Fab", "B.Fab"})
-        silk_bbox = self._items_bbox_on_layers(drawings, {"F.SilkS", "B.SilkS"})
+        fab_bbox = self._items_bbox_on_layers(drawings, ("F_Fab", "B_Fab"))
+        silk_bbox = self._items_bbox_on_layers(drawings, ("F_SilkS", "B_SilkS"))
         text_bbox = self._text_bbox(fp)
         keepout_bbox = self._keepout_bbox(fp, drawings)
 
@@ -2621,15 +2587,18 @@ class ComponentCommands(PlacementOptimizerCommands):
         return []
 
     def _items_bbox_on_layers(
-        self, items: List[Any], layer_names: set[str]
+        self, items: List[Any], layer_constants: Tuple[str, ...]
     ) -> Optional[Dict[str, Any]]:
+        # Match by layer ID. KiCad names F_SilkS "F.Silkscreen", not
+        # "F.SilkS", and a board may rename its layers, so names don't work.
+        layer_ids = {getattr(pcbnew, name) for name in layer_constants if hasattr(pcbnew, name)}
         boxes = []
         for item in items:
             try:
-                layer_name = self.board.GetLayerName(item.GetLayer())
+                layer_id = item.GetLayer()
             except Exception:
                 continue
-            if layer_name in layer_names and hasattr(item, "GetBoundingBox"):
+            if layer_id in layer_ids and hasattr(item, "GetBoundingBox"):
                 boxes.append(self._bbox_payload(item.GetBoundingBox()))
         return self._merge_bboxes(boxes)
 

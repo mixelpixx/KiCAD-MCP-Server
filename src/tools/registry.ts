@@ -323,6 +323,7 @@ export const toolCategories: ToolCategory[] = [
       "Footprint creation and 3D models: create a footprint, edit its pads, copy a 3D model into the project, attach 3D models to footprint files or to placed footprints",
     tools: [
       "create_footprint",
+      "create_footprint_from_image",
       "edit_footprint_pad",
       "import_3d_model",
       "add_footprint_3d_model",

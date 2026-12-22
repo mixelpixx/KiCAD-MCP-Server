@@ -675,7 +675,7 @@ class IPCBackend(KiCADBackend):
         logger.warning("Closing projects via IPC is not supported")
 
     # Board Operations
-    def get_board(self) -> BoardAPI:
+    def get_board(self) -> "IPCBoardAPI":
         """Get board API for real-time manipulation."""
         if not self.is_connected():
             raise ConnectionError("Not connected to KiCAD")
@@ -845,14 +845,15 @@ class IPCBoardAPI(BoardAPI):
         return False
 
     def get_enabled_layers(self) -> List[str]:
-        """Get list of enabled layers."""
-        try:
-            board = self._get_board()
-            layers = board.get_enabled_layers()
-            return [str(layer) for layer in layers]
-        except Exception as e:
-            logger.error(f"Failed to get enabled layers: {e}")
-            return []
+        """Return user-visible names in board order. Propagate incomplete reads."""
+        board = self._get_board()
+        layers = board.get_enabled_layers()
+        if not hasattr(board, "get_layer_name"):
+            # kicad-python 0.5 only exposes canonical layer tokens.
+            from kipy.proto.board.board_types_pb2 import BoardLayer
+
+            return [ipc_layer_name(BoardLayer.Name(layer)) for layer in layers]
+        return [board.get_layer_name(layer) for layer in layers]
 
     def set_active_layer(self, layer_name: str) -> Dict[str, Any]:
         """Make a layer the PCB editor's active layer.
@@ -892,7 +893,7 @@ class IPCBoardAPI(BoardAPI):
             "layer": {"name": layer_name, "id": int(board.get_active_layer())},
         }
 
-    def list_components(self) -> List[Dict[str, Any]]:
+    def list_components(self, *, include_pads: bool = False) -> List[Dict[str, Any]]:
         """List all components (footprints) on the board."""
         try:
             from kipy.util.units import to_mm
@@ -988,15 +989,109 @@ class IPCBoardAPI(BoardAPI):
                             "boundingBox": bbox_data,
                         }
                     )
+                    if include_pads:
+                        # kipy stores pad centres in absolute board coordinates.
+                        components[-1]["pads"] = [
+                            {
+                                "number": pad.number,
+                                "net": pad.net.name,
+                                "x": to_mm(pad.position.x),
+                                "y": to_mm(pad.position.y),
+                            }
+                            for pad in fp.definition.pads
+                        ]
                 except Exception as e:
+                    if include_pads:
+                        raise
                     logger.warning(f"Error processing footprint: {e}")
                     continue
 
             return components
 
         except Exception as e:
+            if include_pads:
+                raise
             logger.error(f"Failed to list components: {e}")
             return []
+
+    @staticmethod
+    def _box_mm(box: Any) -> Optional[Dict[str, Any]]:
+        from kipy.util.units import to_mm
+
+        if box is None:
+            return None
+        pos, size = box.pos, box.size
+        return {
+            "min_x": to_mm(pos.x),
+            "min_y": to_mm(pos.y),
+            "max_x": to_mm(pos.x + size.x),
+            "max_y": to_mm(pos.y + size.y),
+            "width": to_mm(size.x),
+            "height": to_mm(size.y),
+            "unit": "mm",
+        }
+
+    @staticmethod
+    def _courtyard_box(fp: Any) -> Any:
+        """Approximate KiCad's cached courtyard bounds from live drawings."""
+        from collections import Counter
+
+        try:
+            from kipy.board_types import BoardLayer, BoardShape, to_concrete_board_shape
+            from kipy.util.units import from_mm
+
+            items = fp.definition.items
+            for layer in (BoardLayer.BL_F_CrtYd, BoardLayer.BL_B_CrtYd):
+                result = None
+                widths: Counter = Counter()
+                for item in items:
+                    if not isinstance(item, BoardShape) or item.layer != layer:
+                        continue
+                    widths[item.attributes.stroke.width] += 1
+                    shape: Any = to_concrete_board_shape(item)
+                    if shape is None:
+                        return None
+                    box = shape.bounding_box()
+                    if result is None:
+                        result = box
+                    else:
+                        result.merge(box)
+                if result is not None:
+                    # FOOTPRINT::BuildCourtyardCaches shrinks the polygon by 5 um
+                    # and sets the dominant line width. Box2.inflate grows the
+                    # total size, not each side. IPC does not expose the polygon.
+                    width = widths.most_common(1)[0][0] or from_mm(0.05)
+                    result.inflate(2 * (width - from_mm(0.005)))
+                    return result
+        except (ImportError, AttributeError, NotImplementedError, ValueError) as exc:
+            logger.debug("Courtyard geometry unavailable: %s", exc)
+        return None
+
+    def get_component_properties(self, reference: str) -> Optional[Dict[str, Any]]:
+        """Read geometry only for the requested live footprint."""
+        from kipy.util.units import to_mm
+
+        board = self._get_board()
+        for fp in board.get_footprints():
+            if not fp.reference_field or fp.reference_field.text.value != reference:
+                continue
+            definition = fp.definition
+            link = getattr(definition, "library_link", None) or getattr(definition, "id", "")
+            bbox = board.get_item_bounding_box(fp, include_text=True)
+            courtyard = self._courtyard_box(fp)
+            return {
+                "reference": reference,
+                "value": fp.value_field.text.value if fp.value_field else "",
+                "footprint": str(link),
+                "position": {"x": to_mm(fp.position.x), "y": to_mm(fp.position.y), "unit": "mm"},
+                "rotation": fp.orientation.degrees if fp.orientation else 0,
+                "layer": ipc_layer_name(fp.layer),
+                "id": fp.id.value,
+                "boundingBox": self._box_mm(bbox),
+                "courtyard": self._box_mm(courtyard),
+                "courtyardApproximate": courtyard is not None,
+            }
+        return None
 
     def get_component_pads(self, reference: str) -> Optional[Dict[str, Any]]:
         """Pads of one footprint on the live board, with its position and layer (#597).
@@ -1640,11 +1735,16 @@ class IPCBoardAPI(BoardAPI):
         layer: str = "F.Cu",
         net_name: Optional[str] = None,
     ) -> bool:
-        """Add a copper arc track to the board."""
+        """Add a copper arc track to the board.
+
+        As with add_track, the layer may be KiCad's name or the board's own name
+        for an enabled copper layer. Raises InvalidLayerError, before anything
+        is added, for any other layer.
+        """
+        arc_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import ArcTrack
             from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -1655,12 +1755,7 @@ class IPCBoardAPI(BoardAPI):
             arc.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
             arc.width = from_mm(width)
 
-            # kipy enum names follow KiCad's layer names (In3.Cu -> BL_In3_Cu).
-            enum_name = "BL_" + layer.replace(".", "_")
-            if not layer.endswith(".Cu") or enum_name not in BoardLayer.keys():
-                logger.error(f"Failed to add arc track: '{layer}' is not a copper layer")
-                return False
-            arc.layer = BoardLayer.Value(enum_name)
+            arc.layer = arc_layer  # type: ignore[assignment]  # a BoardLayer value
 
             if net_name:
                 nets = board.get_nets()
@@ -2230,11 +2325,15 @@ class IPCBoardAPI(BoardAPI):
             fill_mode: "solid" or "hatched"
             name: Optional zone name
             pad_connection: "thermal", "solid" or "none"; None keeps KiCad's default
+
+        Raises InvalidLayerError, before anything is added, for a layer that is
+        not enabled copper.
         """
+        zone_layer = _copper_layer(self._get_board(), layer)
         try:
             from kipy.board_types import Zone, ZoneFillMode, ZoneType
             from kipy.geometry import PolyLine, PolyLineNode, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneConnectionStyle
+            from kipy.proto.board.board_types_pb2 import ZoneConnectionStyle
             from kipy.util.units import from_mm
 
             board = self._get_board()
@@ -2247,16 +2346,7 @@ class IPCBoardAPI(BoardAPI):
             zone = Zone()
             zone.type = ZoneType.ZT_COPPER
 
-            # Set layer
-            layer_map = {
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-                "In1.Cu": BoardLayer.BL_In1_Cu,
-                "In2.Cu": BoardLayer.BL_In2_Cu,
-                "In3.Cu": BoardLayer.BL_In3_Cu,
-                "In4.Cu": BoardLayer.BL_In4_Cu,
-            }
-            zone.layers = [layer_map.get(layer, BoardLayer.BL_F_Cu)]
+            zone.layers = [zone_layer]  # type: ignore[list-item]  # a BoardLayer value
 
             # Set net if specified
             if net_name:
