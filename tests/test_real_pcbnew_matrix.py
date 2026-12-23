@@ -122,7 +122,7 @@ def test_suggest_placement_predicts_pads_and_courtyard_as_kicad_turns_them() -> 
     fp.SetOrientationDegrees(90)
     fp.BuildCourtyardCaches()
     commands = ComponentCommands(board=board)
-    node = commands._opt_make_node(fp, False)
+    node = commands._opt_make_node(commands._placement_footprint(fp), False)
     ((_, lx, ly),) = node["pads"]
 
     for angle in (0, 90, 180, 270):

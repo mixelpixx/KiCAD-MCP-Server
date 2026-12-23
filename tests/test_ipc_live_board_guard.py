@@ -141,8 +141,6 @@ def test_refusal_names_the_ipc_alternative(tmp_path):
 @pytest.mark.parametrize(
     "command, params",
     [
-        ("suggest_placement", {}),
-        ("suggest_placement", {"apply": False}),
         ("sync_schematic_to_board", {"dryRun": True}),
     ],
 )
@@ -158,7 +156,6 @@ def test_preview_runs_as_a_read(tmp_path, command, params):
 @pytest.mark.parametrize(
     "command, params",
     [
-        ("suggest_placement", {"apply": True}),
         ("sync_schematic_to_board", {}),
         ("batch_move_components", {"dryRun": True}),
     ],
@@ -167,6 +164,44 @@ def test_applying_a_preview_command_is_refused(tmp_path, command, params):
     iface = _iface(tmp_path, session="ipc")
     _refused(iface.handle_command(command, params), command)
     assert iface.calls == []
+
+
+@pytest.mark.parametrize("params", [{}, {"apply": False}, {"apply": True}])
+def test_placement_uses_live_board_for_preview_and_apply(tmp_path, params):
+    iface = _iface(tmp_path, session="ipc")
+    iface._ipc_suggest_placement = MagicMock(return_value={"success": True})
+    result = iface.handle_command("suggest_placement", params)
+    assert result["success"] and result["_backend"] == "ipc"
+    iface._ipc_suggest_placement.assert_called_once_with(params)
+    assert iface.calls == []
+    iface._auto_save_board.assert_not_called()
+
+
+def test_placement_never_downgrades_on_connection_loss(tmp_path):
+    iface = _iface(tmp_path, session="ipc", connected=False)
+    result = iface.handle_command("suggest_placement", {"apply": True})
+    assert not result["success"] and "IPC unavailable" in result["message"]
+    assert iface.session_backend == "ipc"
+    assert iface.calls == []
+    iface._auto_save_board.assert_not_called()
+
+
+def test_placement_without_board_returns_error(tmp_path):
+    iface = _iface(tmp_path, session=None, loaded=False, use_ipc=False, connected=False)
+    iface.command_routes["suggest_placement"] = kicad_interface.ComponentCommands(
+        board=None, library_manager=MagicMock()
+    ).suggest_placement
+    result = iface.handle_command("suggest_placement", {})
+    assert not result["success"] and "No board" in result["message"]
+    iface._auto_save_board.assert_not_called()
+
+
+def test_placement_respects_file_session(tmp_path):
+    iface = _iface(tmp_path, session="swig")
+    result = iface.handle_command("suggest_placement", {"apply": True})
+    assert result["success"] and result["_backend"] == "swig"
+    assert iface.calls == ["suggest_placement"]
+    iface._auto_save_board.assert_not_called()
 
 
 def test_file_based_edit_of_the_open_board_is_refused(tmp_path):
