@@ -54,6 +54,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Windows: two KiCad versions side by side no longer stop the server from
+  starting.** Every install's `site-packages` was put in front of `sys.path`,
+  so with KiCad 10 and 11 installed one Python loaded the other's compiled
+  packages and failed with `cannot import name '_imaging' from 'PIL'`. An
+  install is now added only when its bundled Python has the same major.minor
+  as the running one; if that cannot be told, it is added as before.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the
