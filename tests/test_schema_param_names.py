@@ -71,7 +71,6 @@ KNOWN_JSONRPC_UNREAD: Dict[str, Set[str]] = {
     "align_components": {"direction"},
     "duplicate_component": {"offsetX", "offsetY", "sourceReference"},
     "place_component_array": {"footprint", "startNumber", "startX", "startY"},
-    "route_trace": {"netName", "points"},
 }
 
 # TypeScript tools that call a Python command with no entry in command_routes:

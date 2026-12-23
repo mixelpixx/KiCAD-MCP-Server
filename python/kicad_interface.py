@@ -6075,44 +6075,47 @@ print("ok")
     def _ipc_route_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_trace - adds track with real-time UI update"""
         try:
-            from commands.routing import LENGTH_UNITS_MM, length_unit_error
             from kicad_api.ipc_backend import InvalidLayerError
+            from utils.trace import LENGTH_UNITS_MM, length_unit_error, trace_waypoints
 
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
-            net = params.get("net")
+            net = params.get("net") or params.get("netName")
 
-            # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
-            # older flat form (startX, startY, endX, endY) uses the top-level unit.
-            # A missing coordinate used to become 0 and the trace was still drawn.
-            points_mm = {}
-            for name in ("start", "end"):
-                point = params.get(name)
-                if not isinstance(point, dict):
-                    point = {
-                        "x": params.get(f"{name}X"),
-                        "y": params.get(f"{name}Y"),
-                        "unit": params.get("unit", "mm"),
-                    }
-                if point.get("x") is None or point.get("y") is None:
-                    return {
-                        "success": False,
-                        "message": "Missing parameters",
-                        "errorDetails": "start and end points (x, y) are required",
-                    }
-                unit = point.get("unit") or "mm"
-                unit_error = length_unit_error(unit)
-                if unit_error:
-                    unit_error["errorDetails"] += f" (in {name})"
-                    return unit_error
-                points_mm[name] = (
-                    point["x"] * LENGTH_UNITS_MM[unit],
-                    point["y"] * LENGTH_UNITS_MM[unit],
-                )
-            start_x, start_y = points_mm["start"]
-            end_x, end_y = points_mm["end"]
-
-            try:
+            if "points" in params:
+                points = trace_waypoints(params)
+                (start_x, start_y), (end_x, end_y) = points[0], points[-1]
+                success = self.ipc_board_api.add_track_path(points, width, layer, net)
+            else:
+                # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
+                # older flat form (startX, startY, endX, endY) uses the top-level unit.
+                # A missing coordinate used to become 0 and the trace was still drawn.
+                points_mm = {}
+                for name in ("start", "end"):
+                    point = params.get(name)
+                    if not isinstance(point, dict):
+                        point = {
+                            "x": params.get(f"{name}X"),
+                            "y": params.get(f"{name}Y"),
+                            "unit": params.get("unit", "mm"),
+                        }
+                    if point.get("x") is None or point.get("y") is None:
+                        return {
+                            "success": False,
+                            "message": "Missing parameters",
+                            "errorDetails": "start and end points (x, y) are required",
+                        }
+                    unit = point.get("unit") or "mm"
+                    unit_error = length_unit_error(unit)
+                    if unit_error:
+                        unit_error["errorDetails"] += f" (in {name})"
+                        return unit_error
+                    points_mm[name] = (
+                        point["x"] * LENGTH_UNITS_MM[unit],
+                        point["y"] * LENGTH_UNITS_MM[unit],
+                    )
+                start_x, start_y = points_mm["start"]
+                end_x, end_y = points_mm["end"]
                 success = self.ipc_board_api.add_track(
                     start_x=start_x,
                     start_y=start_y,
@@ -6122,8 +6125,6 @@ print("ok")
                     layer=layer,
                     net_name=net,
                 )
-            except InvalidLayerError as e:
-                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6138,6 +6139,8 @@ print("ok")
                     "net": net,
                 },
             }
+        except InvalidLayerError as e:
+            return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
         except Exception as e:
             logger.error(f"IPC route_trace error: {e}")
             return {"success": False, "message": str(e)}
