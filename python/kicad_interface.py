@@ -251,7 +251,7 @@ from utils.platform_helper import PlatformHelper
 from utils.project_settings_guard import preserve_project_settings
 from utils.subprocess_flags import windows_no_console_flags
 
-from utils import interactive_schematic
+from utils import interactive_schematic, schematic_focus
 
 logger.info(f"Detecting KiCAD Python paths for {PlatformHelper.get_platform_name()}...")
 paths_added = PlatformHelper.add_kicad_to_python_path()
@@ -1213,9 +1213,15 @@ class KiCADInterface(SchematicHandlersMixin):
         logger.debug(f"Command parameters: {params}")
 
         try:
-            refusal = self._refuse_if_schematic_open(command, params)
-            if refusal:
-                return refusal
+            if not getattr(self, "_schematic_reload_active", False):
+                open_roots, refusal = self._reloadable_open_schematics(command, params)
+                if refusal:
+                    return refusal
+                if open_roots:
+                    return self._edit_and_reload_schematic(command, params, open_roots)
+                refusal = self._refuse_if_schematic_open(command, params)
+                if refusal:
+                    return refusal
 
             live_board_access = self._live_board_access(command, params)
             if live_board_access == "edit":
@@ -1867,6 +1873,100 @@ class KiCADInterface(SchematicHandlersMixin):
             elif doc["name"] in root_names:
                 return True
         return False
+
+    def _reloadable_open_schematics(
+        self, command: str, params: Dict[str, Any]
+    ) -> Tuple[List[Path], Optional[Dict[str, Any]]]:
+        """Open root schematics that can be reloaded after this edit (Linux).
+
+        Returns (roots, refusal). An editor with unsaved changes gives a refusal:
+        reloading would drop them, and saving them would overwrite the edit.
+        """
+        if (
+            not interactive_schematic.LINUX_RELOAD
+            or ALLOW_OPEN_SCHEMATIC_EDITS
+            or command not in self._SCHEMATIC_MUTATING_COMMANDS
+        ):
+            return [], None
+        roots: List[Path] = []
+        for target in self._schematic_write_targets(command, params):
+            for root in self._project_root_schematics(target):
+                if root in roots:
+                    continue
+                probe = interactive_schematic.probe_open_schematic(root)
+                if probe["state"] == "clean":
+                    roots.append(root)
+                elif probe["state"] in ("dirty", "failed"):
+                    reason = (
+                        "it has unsaved changes in KiCad"
+                        if probe["state"] == "dirty"
+                        else f"KiCad is busy ({probe.get('detail', 'unknown')})"
+                    )
+                    return [], {
+                        "success": False,
+                        "message": f"Refusing {command}: the schematic is open and {reason}",
+                        "errorDetails": (
+                            "Nothing was written. Save or discard the changes and close "
+                            "any dialog in the Schematic Editor, then retry; the window "
+                            "can stay open."
+                        ),
+                        "schematicPath": str(root),
+                        "schematicOpenInKicad": True,
+                    }
+        return roots, None
+
+    def _edit_and_reload_schematic(
+        self, command: str, params: Dict[str, Any], roots: List[Path]
+    ) -> Dict[str, Any]:
+        """Run a schematic edit, then make the open editor show the new file."""
+
+        def read(root: Path) -> str:
+            try:
+                return root.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                return ""
+
+        def snapshot(root: Path) -> Dict[str, Tuple[int, int]]:
+            files = {}
+            for sheet in root.parent.rglob("*.kicad_sch"):
+                try:
+                    stat = sheet.stat()
+                except OSError:
+                    continue
+                files[str(sheet)] = (stat.st_mtime_ns, stat.st_size)
+            return files
+
+        before = {root: snapshot(root) for root in roots}
+        drawn = {root: read(root) for root in roots}
+        # Go to the part first, so the change happens in view.
+        reference = params.get("reference")
+        if isinstance(reference, str):
+            schematic_focus.show_part(reference, roots[0].stem)
+        self._schematic_reload_active = True
+        try:
+            result = self.handle_command(command, params)
+        finally:
+            self._schematic_reload_active = False
+        # A failed command may still have written part of its edit.
+        for root in roots:
+            if snapshot(root) == before[root]:
+                continue
+            outcome = interactive_schematic.reload_open_schematic(root)
+            logger.info(f"Reload of open schematic {root.name}: {outcome}")
+            if not isinstance(result, dict):
+                continue
+            result["schematicReloaded"] = outcome["state"] == "reloaded"
+            if result["schematicReloaded"]:
+                part = schematic_focus.changed_part(drawn[root], read(root))
+                if part and schematic_focus.show_part(part, root.stem):
+                    result["schematicShows"] = part
+            if not result["schematicReloaded"]:
+                result.setdefault("warnings", []).append(
+                    f"{root.name} was changed on disk, but the Schematic Editor still "
+                    f"shows the old version ({outcome.get('detail', outcome['state'])}). "
+                    "Do not save there; use File > Revert."
+                )
+        return result
 
     def _refuse_if_schematic_open(
         self, command: str, params: Dict[str, Any]

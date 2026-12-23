@@ -6,6 +6,19 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **An open schematic is reloaded in place on Linux.** Schematic tools no longer
+  need the Schematic Editor to be closed: the server checks that the open
+  schematic has no unsaved changes, writes the edit, then activates File >
+  Revert over the accessibility bus (AT-SPI) and answers its question. With
+  unsaved changes the edit is refused and nothing is written. The result says
+  so in `schematicReloaded`. Set `KICAD_INTERACTIVE_SCHEMATIC=false` to turn
+  it off.
+- **The open schematic zooms to the edited place.** After such a reload the
+  Schematic Editor selects the changed part, or the part nearest to a changed
+  wire or label (`schematicShows` in the result). Uses KiCad's cross-probing
+  port, or, for editors opened from the project manager, the PCB editor's
+  selection, which the schematic follows.
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
@@ -53,6 +66,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   holes and excludes the logo from the BOM and position files (#230).
 
 ### Bug Fixes
+
+- **Schematic edits no longer delete junctions that hold a connection.** Adding
+  or deleting a wire, or moving a symbol, removed every junction on a pin in the
+  middle of a wire and on a crossing of two wires, anywhere on the sheet, and so
+  cut those nets. Such junctions are now kept.
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and

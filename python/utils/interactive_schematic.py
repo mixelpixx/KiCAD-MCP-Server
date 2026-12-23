@@ -1,4 +1,8 @@
-"""Opt-in Windows interactive schematic reload after MCP file edits.
+"""Interactive schematic reload after MCP file edits.
+
+Linux: File > Revert through the accessibility bus, see
+schematic_reload_atspi.py. On unless KICAD_INTERACTIVE_SCHEMATIC=false; it only
+runs for a schematic without unsaved changes. Windows: opt-in, as follows.
 
 Sends KiCad Schematic Editor Revert (reload from disk) and auto-confirms only
 the specific reload/revert dialog. Every window handle is PID-scoped to KiCad;
@@ -7,13 +11,18 @@ destructive discard/unsaved dialogs are never auto-confirmed.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import time
-from typing import Optional
+from pathlib import Path
+from typing import Any, Dict, Optional
 
 from utils.kicad_process import KiCADProcessManager
+from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
 
@@ -21,6 +30,42 @@ INTERACTIVE_SCHEMATIC = os.environ.get("KICAD_INTERACTIVE_SCHEMATIC", "false").l
 
 if INTERACTIVE_SCHEMATIC:
     logger.info("KiCAD interactive schematic reload enabled (KICAD_INTERACTIVE_SCHEMATIC=true)")
+
+LINUX_RELOAD = (
+    sys.platform.startswith("linux")
+    and os.environ.get("KICAD_INTERACTIVE_SCHEMATIC", "true").lower() != "false"
+)
+
+
+def _linux_schematic_editor(action: str, root: Path, timeout: float) -> Dict[str, Any]:
+    script = Path(__file__).with_name("schematic_reload_atspi.py")
+    try:
+        done = subprocess.run(
+            [sys.executable, str(script), action, str(root)],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            creationflags=windows_no_console_flags(),
+        )
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        return {"state": "failed", "detail": f"{action} timed out"}
+    except (OSError, ValueError, IndexError) as e:
+        return {"state": "unavailable", "detail": str(e)}
+
+
+def probe_open_schematic(root: Path) -> Dict[str, Any]:
+    """State of the Schematic Editor window showing this root schematic (Linux)."""
+    if not root.with_name(f"~{root.name}.lck").exists():
+        return {"state": "absent"}
+    return _linux_schematic_editor("probe", root, 15)
+
+
+def reload_open_schematic(root: Path) -> Dict[str, Any]:
+    """Make the open Schematic Editor show the file on disk (Linux)."""
+    return _linux_schematic_editor("reload", root, 60)
+
 
 REVERT_CMD_ID = 20236
 
