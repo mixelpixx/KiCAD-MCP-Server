@@ -54,6 +54,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Schematic edits no longer delete junctions that hold a connection.** Adding
+  or deleting a wire, or moving a symbol, removed every junction on a pin in the
+  middle of a wire and on a crossing of two wires, anywhere on the sheet, and so
+  cut those nets. Such junctions are now kept.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the

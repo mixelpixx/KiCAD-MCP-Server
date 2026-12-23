@@ -955,6 +955,8 @@ class WireManager:
         A junction is needed at any point where the total of wire endpoints plus
         component pin positions is ≥ 3 and at least one wire endpoint is present.
         This covers wire-only T/X junctions and wire-meets-pin-with-another-wire cases.
+        An existing junction is also kept where it joins a pin or a second wire to
+        the middle of a wire.
 
         Returns (added_count, removed_count).
         """
@@ -992,8 +994,23 @@ class WireManager:
         existing = WireManager._get_existing_junctions(sch_data)
         existing_iu = set(existing.keys())
 
+        # A junction someone placed where a pin sits mid-wire, or where two
+        # wires cross, is what joins them in KiCad. It is never added here, but
+        # removing one cuts a working connection anywhere on the sheet, however
+        # far away the edit was.
+        joining_iu = {
+            iu
+            for iu in existing_iu
+            if wire_iu[iu]
+            + pin_iu.get(iu, 0)
+            + 2 * sum(1 for seg in segments if _strictly_inside(iu, seg))
+            >= 3
+        }
+
         # Remove stale junctions; work in reverse index order to avoid shifting
-        stale_indices = sorted([existing[iu] for iu in existing_iu - needed_iu], reverse=True)
+        stale_indices = sorted(
+            [existing[iu] for iu in existing_iu - needed_iu - joining_iu], reverse=True
+        )
         for idx in stale_indices:
             del sch_data[idx]
         removed = len(stale_indices)

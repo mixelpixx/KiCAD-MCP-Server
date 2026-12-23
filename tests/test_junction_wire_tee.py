@@ -108,11 +108,48 @@ def test_a_plain_crossing_is_not_dotted():
     assert WireManager.sync_junctions(data) == (0, 0)
 
 
-def test_a_stale_junction_at_a_crossing_is_still_removed():
+def test_a_junction_at_a_crossing_is_kept():
+    # The junction joins the two wires in KiCad (see the kicad-cli test below).
     data = sexpdata.loads(
         _sch(_wire(1, 100, 100, 120, 100) + _wire(2, 110, 90, 110, 110) + _junction(110, 100))
     )
+    assert WireManager.sync_junctions(data) == (0, 0)
+
+
+def test_a_stale_junction_on_a_single_wire_is_still_removed():
+    data = sexpdata.loads(_sch(_wire(1, 100, 100, 120, 100) + _junction(110, 100)))
     assert WireManager.sync_junctions(data) == (0, 1)
+
+
+def test_an_existing_junction_on_a_mid_wire_pin_is_kept():
+    # R1 pin 2 sits on the interior of this wire; only the junction joins it.
+    data = sexpdata.loads(_sch(_wire(1, 95, 100, 110, 100) + _junction(101.27, 100), SYMBOLS))
+    assert WireManager.sync_junctions(data) == (0, 0)
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="needs kicad-cli")
+@pytest.mark.parametrize(
+    "wires, dot",
+    [
+        # a wire through R1 pin 2 down to R2 pin 2
+        (_wire(1, 101.27, 90, 101.27, 130), (101.27, 100)),
+        # R1's wire crossed by R2's wire
+        (
+            _wire(1, 101.27, 100, 120, 100)
+            + _wire(2, 110, 90, 110, 130)
+            + _wire(3, 110, 130, 101.27, 130),
+            (110, 100),
+        ),
+    ],
+)
+def test_kicad_needs_the_kept_junctions(tmp_path, wires, dot):
+    sch = tmp_path / "s.kicad_sch"
+    sch.write_text(_sch(wires, SYMBOLS))
+    assert not _kicad_joins_r1_r2(sch)
+    sch.write_text(_sch(wires + _junction(*dot), SYMBOLS))
+    assert _kicad_joins_r1_r2(sch)
+    assert WireManager.add_wire(sch, [150, 150], [160, 150])
+    assert _kicad_joins_r1_r2(sch)
 
 
 def test_a_pin_sitting_mid_wire_is_not_dotted():
