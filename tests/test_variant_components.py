@@ -43,7 +43,7 @@ def test_set_dnp_and_fields_applies_to_native_bom_only_in_selected_variant(desig
     assert result["units"][0]["fields"] == {"Value": "220nF"}
     cli = resolve_kicad_cli()
     if not cli or not subprocess.check_output(
-        [cli, "version"], stdin=subprocess.DEVNULL, text=True
+        [cli, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
     ).startswith("10."):
         pytest.skip("Requires real kicad-cli 10")
 

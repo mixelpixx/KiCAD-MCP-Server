@@ -36,9 +36,9 @@ def test_native_variant_bom(design, tmp_path, monkeypatch):
     if (
         not cli
         or int(
-            subprocess.check_output([cli, "version"], stdin=subprocess.DEVNULL, text=True).split(
-                "."
-            )[0]
+            subprocess.check_output(
+                [cli, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            ).split(".")[0]
         )
         < 10
     ):
