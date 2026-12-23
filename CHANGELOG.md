@@ -54,6 +54,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **A failed `replace_schematic_component` keeps the component.** It removed
+  the old symbol from the file before it looked up the new one, so a misspelled
+  `newSymbol` answered "Failed" with the component already gone, along with its
+  value, footprint and custom fields. The file is now put back as it was when a
+  later step fails.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the
