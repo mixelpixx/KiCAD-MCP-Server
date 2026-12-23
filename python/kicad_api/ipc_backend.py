@@ -352,8 +352,8 @@ class IPCBackend(KiCADBackend):
         Connect to running KiCAD instance via IPC.
 
         Args:
-            socket_path: Optional socket path. If not provided, will try common locations.
-                        Use format: ipc:///tmp/kicad/api.sock
+            socket_path: IPC address such as ipc:///tmp/kicad/api.sock. Defaults to
+                        KICAD_API_SOCKET, then auto-detection if neither is set.
 
         Returns:
             True if connection successful
@@ -367,7 +367,8 @@ class IPCBackend(KiCADBackend):
 
             logger.info("Connecting to KiCAD via IPC...")
 
-            # Try to connect with provided path or auto-detect
+            # A default socket may belong to a different open board.
+            socket_path = socket_path or os.environ.get("KICAD_API_SOCKET")
             socket_paths_to_try = []
             if socket_path:
                 socket_paths_to_try.append(socket_path)
