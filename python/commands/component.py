@@ -16,24 +16,9 @@ from utils.airwires import estimate_airwires
 from utils.board_items import delete_board_item
 from utils.component_query import _pad_number_key, _point_inside, _query_box
 from utils.component_query import row_inside_query as row_inside_query
+from utils.geometry import requested_position
 
 logger = logging.getLogger("kicad_interface")
-
-
-def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The ``{x, y, unit}`` a move asks for, or None when it gives no position.
-
-    The zod schema sends ``position: {x, y, unit}``; the JSON-RPC schema in
-    ``tool_schemas.py`` declares flat ``x`` and ``y`` in millimetres. Accept
-    both, and default the unit to mm.
-    """
-    position = params.get("position")
-    if not isinstance(position, dict) or not position:
-        position = params
-    x, y = position.get("x"), position.get("y")
-    if x is None or y is None:
-        return None
-    return {"x": x, "y": y, "unit": position.get("unit", "mm")}
 
 
 def _payload_in_unit(payload: Any, unit: str) -> Any:

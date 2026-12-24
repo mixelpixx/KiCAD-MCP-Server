@@ -35,6 +35,22 @@ def _api_with_board(monkeypatch, board: Any) -> IPCBoardAPI:
     return api
 
 
+def _live_board() -> MagicMock:
+    """A board that returns the created item with an ID, as KiCad does."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    board = MagicMock()
+    board.get_layer_by_name.return_value = BoardLayer.BL_F_SilkS
+    board.get_enabled_layers.return_value = [BoardLayer.BL_F_SilkS]
+
+    def create(item):
+        item.proto.id.value = "new-text"
+        return [item]
+
+    board.create_items.side_effect = create
+    return board
+
+
 def _created_text(board: MagicMock) -> Any:
     (created,), _ = board.create_items.call_args
     return created
@@ -43,7 +59,7 @@ def _created_text(board: MagicMock) -> Any:
 def test_add_text_sets_size_and_stroke(monkeypatch):
     from kipy.util.units import from_mm
 
-    board = MagicMock()
+    board = _live_board()
     api = _api_with_board(monkeypatch, board)
 
     assert api.add_text("LIVE TEST", 15.0, 4.0, layer="F.SilkS", size=1.5, thickness=0.2)
@@ -60,7 +76,7 @@ def test_add_text_sets_size_and_stroke(monkeypatch):
 def test_add_text_defaults_are_visible(monkeypatch):
     from kipy.util.units import from_mm
 
-    board = MagicMock()
+    board = _live_board()
     api = _api_with_board(monkeypatch, board)
 
     assert api.add_text("DEFAULTS", 1.0, 1.0)

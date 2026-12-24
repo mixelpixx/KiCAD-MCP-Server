@@ -6,6 +6,17 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live board outlines and graphics (#696).** `add_board_outline`,
+  `replace_board_outline`, `clear_board_outline`, `list_graphics`,
+  `update_graphic` and `delete_graphic` now work on the open board over IPC.
+  Each edit is a single undo step. Save the board to write changes to disk.
+  An oversized corner radius now returns an error instead of being reduced
+  to fit the board.
+
+- **`add_mounting_hole`** now places a footprint with a plated or non-plated
+  through-hole pad over IPC. On both backends the drill and pad diameters
+  stay in millimeters even when the position uses inches or mils.
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
