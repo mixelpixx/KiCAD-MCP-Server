@@ -910,6 +910,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_component_list": "_ipc_get_component_list",
         "get_component_geometry": "_ipc_get_component_geometry",
         "get_component_properties": "_ipc_get_component_properties",
+        "find_component": "_ipc_find_component",
         "get_component_pads": "_ipc_get_component_pads",
         "get_net_pads": "_ipc_get_net_pads",
         "get_pad_position": "_ipc_get_pad_position",
@@ -956,6 +957,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_pads",
         "get_layer_list",
         "get_board_info",
+        "find_component",
         "get_component_properties",
         "get_component_pads",
         # Not reads, but answered from the file the same way when KiCad does not
@@ -1623,7 +1625,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pdf",
         "export_pos",
         "export_svg",
-        "find_component",
         "get_board_2d_view",
         "get_board_extents",
         "get_design_rules",
@@ -6765,6 +6766,39 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC delete_component error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_find_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from kicad_api.ipc_backend import find_components
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return find_components(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to find components",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_component_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Read anchors and optional pad centres from the same live footprints."""
