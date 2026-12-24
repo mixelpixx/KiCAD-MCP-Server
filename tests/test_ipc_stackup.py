@@ -1,5 +1,6 @@
 """Read the live stackup without touching the original board."""
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
@@ -9,7 +10,7 @@ from kicad_api.ipc_backend import IPCBoardAPI
 
 
 @pytest.fixture
-def iface():
+def iface(monkeypatch):
     from kicad_interface import KiCADInterface
 
     obj = KiCADInterface.__new__(KiCADInterface)
@@ -19,6 +20,11 @@ def iface():
     board = MagicMock()
     board.document = NS(project=NS(path="/"), board_filename="board.kicad_pcb")
     obj.ipc_board_api._board = board
+    board._kicad = NS(_socket_path="ipc://active", _kicad_token="session", _timeout_ms=2000)
+    board.snapshot_client = MagicMock()
+    board.snapshot_board = MagicMock(return_value=board)
+    monkeypatch.setitem(sys.modules, "kipy.board", NS(Board=board.snapshot_board))
+    monkeypatch.setitem(sys.modules, "kipy.client", NS(KiCadClient=board.snapshot_client))
     obj.use_ipc = True
     obj.board = None
     obj._try_enable_ipc_backend = lambda force=False: False
@@ -51,6 +57,50 @@ def test_live_recipe(iface):
     call = board.save_as.call_args
     assert call.kwargs["include_project"] is False and not Path(call.args[0]).exists()
     assert not iface._ipc_get_stackup({"expected": [{"layer": "B.Cu", "thicknessMm": 0.07}]})["ok"]
+
+
+def test_snapshot_client_is_isolated(iface):
+    board = iface.ipc_board_api._board
+    assert iface._ipc_get_stackup({})["success"]
+    board.snapshot_client.assert_called_once_with(
+        socket_path="ipc://active",
+        client_name="kicad-mcp-stackup",
+        kicad_token="session",
+        timeout_ms=60000,
+    )
+    board.snapshot_board.assert_called_once_with(board.snapshot_client.return_value, board.document)
+    board.snapshot_client.return_value._conn.close.assert_called_once_with()
+    assert board._kicad._timeout_ms == 2000
+
+
+@pytest.mark.parametrize("token", ["F.SilkS", "B.Mask", "F.Paste"])
+def test_disabled_layer(iface, token):
+    text = SNAPSHOT.replace('(5 "F.SilkS" user "Legend")', "").replace("F.SilkS", token)
+    iface.ipc_board_api._board.save_as.side_effect = lambda path, include_project: Path(
+        path
+    ).write_bytes(text.encode())
+    result = iface._ipc_get_stackup({})
+    assert result["success"], result
+    row, top, core, bottom = result["layers"]
+    assert row["canonical"] == token and "name" not in row and "layerId" not in row
+    assert top["layerId"] == 0 and core["epsilonR"] == 4.5 and bottom["layerId"] == 2
+
+
+def test_timeout_survives_cleanup(iface, monkeypatch):
+    import shutil
+
+    board = iface.ipc_board_api._board
+    board.save_as.side_effect = TimeoutError("IPC timed out")
+    original = shutil.rmtree
+
+    def cleanup(path, **kwargs):
+        original(path)
+        if not kwargs.get("ignore_errors"):
+            raise OSError("cleanup failed")
+
+    monkeypatch.setattr(shutil, "rmtree", cleanup)
+    result = iface._ipc_get_stackup({})
+    assert not result["success"] and result["errorDetails"] == "IPC timed out"
 
 
 def test_stale_stackup_after_layer_change(iface):

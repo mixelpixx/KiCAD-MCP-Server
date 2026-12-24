@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -314,11 +315,28 @@ def read_live_stackup(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     handling of locked thicknesses and dielectric sublayers.
     """
     import sexpdata
+    from kipy.board import Board
+    from kipy.client import KiCadClient
 
-    with tempfile.TemporaryDirectory() as directory:
+    # kipy exposes no per-request timeout. Keep the validated document and
+    # session token, but never change the shared client's socket timeouts.
+    source = board._kicad
+    client = KiCadClient(
+        socket_path=source._socket_path,
+        client_name="kicad-mcp-stackup",
+        kicad_token=source._kicad_token,
+        timeout_ms=60000,
+    )
+    directory = tempfile.mkdtemp()
+    try:
         path = Path(directory) / "stackup.kicad_pcb"
-        board.save_as(str(path), include_project=False)
+        Board(client, board.document).save_as(str(path), include_project=False)
         text = path.read_text(encoding="utf-8")
+    finally:
+        # KiCad may still hold the file on Windows after an IPC timeout.
+        with suppress(Exception):
+            client._conn.close()
+        shutil.rmtree(directory, ignore_errors=True)
     current = read_stackup_text(None, text)
     if not current["success"]:
         return current
@@ -340,7 +358,8 @@ def read_live_stackup(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         token = row["canonical"]
         layer = names.get(token)
         if layer is None:
-            return _failure("Missing stackup layer in layer table", token)
+            # Disabled non-copper layers can remain in the physical stackup.
+            continue
         row["layerId"] = layer[0]
         row["canonical"] = {"F.SilkS": "F.Silkscreen", "B.SilkS": "B.Silkscreen"}.get(token, token)
         row["name"] = layer[3] if len(layer) > 3 else row["canonical"]

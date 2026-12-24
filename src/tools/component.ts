@@ -310,18 +310,17 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "find_component",
-    "Search for a PCB component by reference designator or value and return its position and properties.",
+    "Find PCB components by reference, value or footprint ID. All supplied substrings must match, ignoring case.",
     {
       reference: z.string().optional().describe("Reference designator to search for"),
-      value: z.string().optional().describe("Component value to search for"),
+      value: z.string().optional().describe("Value to search for"),
+      footprint: z.string().optional().describe("Footprint ID substring, e.g. 0603 or SOIC"),
     },
-    async ({ reference, value }) => {
-      logger.debug(
-        `Finding component with ${reference ? `reference: ${reference}` : `value: ${value}`}`,
-      );
+    async ({ reference, value, footprint }) => {
       const result = await callKicadScript("find_component", {
         reference,
         value,
+        footprint,
       });
 
       return {
