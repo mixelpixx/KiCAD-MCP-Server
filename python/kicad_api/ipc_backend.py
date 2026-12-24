@@ -2193,8 +2193,9 @@ class IPCBoardAPI(BoardAPI):
         rotation: float = 0,
         bold: bool = False,
         italic: bool = False,
+        thickness: float = 0.15,
     ) -> bool:
-        """Add text to the board."""
+        """Add text to the board. size and thickness are in mm."""
         try:
             from kipy.board_types import BoardText
             from kipy.geometry import Angle, Vector2
@@ -2210,6 +2211,10 @@ class IPCBoardAPI(BoardAPI):
             board_text.angle = Angle.from_degrees(rotation)
             board_text.attributes.bold = bold
             board_text.attributes.italic = italic
+            # A new BoardText has a 0 x 0 size and a 0 stroke, which KiCad
+            # draws as nothing, so both must be set explicitly.
+            board_text.attributes.size = Vector2.from_xy(from_mm(size), from_mm(size))
+            board_text.attributes.stroke_width = from_mm(thickness)
 
             # Set layer
             layer_map = {
