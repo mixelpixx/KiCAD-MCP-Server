@@ -907,6 +907,8 @@ class KiCADInterface(SchematicHandlersMixin):
     }
 
     IPC_CAPABLE_COMMANDS = {
+        "get_ratsnest": "_ipc_get_ratsnest",
+        "estimate_airwire_lengths": "_ipc_get_ratsnest",
         # Routing commands
         "route_trace": "_ipc_route_trace",
         "route_arc_trace": "_ipc_route_arc_trace",
@@ -946,8 +948,12 @@ class KiCADInterface(SchematicHandlersMixin):
         "rotate_component": "_ipc_rotate_component",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
+        "get_component_geometry": "_ipc_get_component_geometry",
         "get_component_properties": "_ipc_get_component_properties",
         "get_component_pads": "_ipc_get_component_pads",
+        "get_net_pads": "_ipc_get_net_pads",
+        "get_pad_position": "_ipc_get_pad_position",
+        "get_pads": "_ipc_get_pads",
         "set_footprint_type": "_ipc_set_footprint_type",
         "add_component_3d_model": "_ipc_add_component_3d_model",
         # Save command
@@ -982,6 +988,13 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "get_component_geometry",
+        "get_net_pads",
+        "get_ratsnest",
+        "estimate_airwire_lengths",
+        "get_pad_position",
+        "get_pads",
+        "get_layer_list",
         "get_board_info",
         "get_component_properties",
         "get_component_pads",
@@ -1664,7 +1677,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "check_clearance",
         "check_courtyard_overlaps",
         "check_placement_clearance",
-        "estimate_airwire_lengths",
         "export_3d",
         "export_3d_cli",
         "export_bom",
@@ -1686,13 +1698,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "find_component",
         "get_board_2d_view",
         "get_board_extents",
-        "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
-        "get_net_pads",
-        "get_pad_position",
-        "get_pads",
-        "get_ratsnest",
         "get_stackup",
         "query_zones",
         "run_drc",
@@ -7054,6 +7061,39 @@ print("ok")
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_get_ratsnest(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.airwires import live_airwires
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_airwires(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to estimate ratsnest",
+                "errorDetails": str(exc),
+            }
+
     def _ipc_board_for_read(self) -> Any:
         """The live kipy board, or None when KiCad has no board open."""
         api = self.ipc_board_api
@@ -7203,11 +7243,17 @@ print("ok")
         return self._outline_command("add_mounting_hole", params)
 
     def _ipc_get_layer_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_layer_list - gets enabled layers"""
+        """Read enabled layer names without consulting a saved copy of a live board."""
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        if self.ipc_board_api is None or not self._ipc_has_open_board():
+            return {"success": False, "message": "No IPC board", "_no_open_document": True}
         try:
             layers = self.ipc_board_api.get_enabled_layers()
 
             return {"success": True, "layers": layers, "count": len(layers)}
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
@@ -7296,6 +7342,80 @@ print("ok")
                 "success": False,
                 "message": str(e),
                 "_no_open_document": not self._ipc_has_open_board(),
+            }
+
+    def _ipc_pad_query(self, command: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_pad_queries import query_pads
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            doc = self.ipc_board_api._get_board().document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return query_pads(self.ipc_board_api, command, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": f"Failed to read {command}",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_get_net_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_pad_query("get_net_pads", params)
+
+    def _ipc_get_pad_position(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_pad_query("get_pad_position", params)
+
+    def _ipc_get_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_pad_query("get_pads", params)
+
+    def _ipc_get_component_geometry(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_geometry import component_geometry
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return component_geometry(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to get component geometry",
+                "errorDetails": str(exc),
             }
 
     def _ipc_get_component_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
