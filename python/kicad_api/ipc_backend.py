@@ -93,6 +93,8 @@ def _lookup_board_layer(board: Any, layer_name: str) -> int:
             return int(layer)
     except Exception:
         pass
+    # Older kipy has no board lookup. KiCad displays SilkS as Silkscreen.
+    name = {"F.Silkscreen": "F.SilkS", "B.Silkscreen": "B.SilkS"}.get(name, name)
     enum_name = "BL_" + name.replace(".", "_")
     if enum_name in BoardLayer.keys():
         return int(BoardLayer.Value(enum_name))
@@ -2119,59 +2121,44 @@ class IPCBoardAPI(BoardAPI):
         thickness: float = 0.15,
         mirror: bool = False,
     ) -> bool:
-        """Add text to the board."""
-        try:
-            from kicad_api.outline import transaction
-            from kipy.board_types import BoardText
-            from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
-            from utils.geometry import nm
+        """Add board text in millimeters. Raise if KiCad cannot honor the request."""
+        from kicad_api.outline import enabled_layer, transaction
+        from kipy.board_types import BoardText
+        from kipy.geometry import Vector2
+        from kipy.util.units import from_mm
+        from utils.geometry import nm
 
-            board = self._get_board()
+        board = self._get_board()
 
-            # Create text
-            board_text = BoardText()
-            board_text.value = text
-            board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
-            if not math.isfinite(rotation):
-                raise ValueError("Invalid text angle")
-            board_text.attributes.angle = rotation
-            side = nm(size, MM_TO_NM, positive=True)
-            board_text.attributes.size = Vector2.from_xy(side, side)
-            board_text.attributes.stroke_width = nm(thickness, MM_TO_NM, positive=True)
-            board_text.attributes.mirrored = mirror
-            board_text.attributes.bold = bold
-            board_text.attributes.italic = italic
+        # Create text
+        board_text = BoardText()
+        board_text.value = text
+        board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
+        if not math.isfinite(rotation):
+            raise ValueError("Invalid text angle")
+        board_text.attributes.angle = rotation
+        side = nm(size, MM_TO_NM, positive=True)
+        board_text.attributes.size = Vector2.from_xy(side, side)
+        board_text.attributes.stroke_width = nm(thickness, MM_TO_NM, positive=True)
+        board_text.attributes.mirrored = mirror
+        board_text.attributes.bold = bold
+        board_text.attributes.italic = italic
 
-            # Set layer
-            layer_map = {
-                "F.SilkS": BoardLayer.BL_F_SilkS,
-                "B.SilkS": BoardLayer.BL_B_SilkS,
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-            }
-            if layer not in layer_map or layer_map[layer] not in board.get_enabled_layers():
-                raise ValueError(f"Unsupported or disabled text layer: {layer}")
-            board_text.layer = layer_map[layer]
+        board_text.layer = enabled_layer(board, layer)
 
-            # Add text with transaction
-            with transaction(board, f"Added text: {text}"):
-                (created,) = board.create_items(board_text)
-                if (
-                    not created.id.value
-                    or created.layer != board_text.layer
-                    or created.position != board_text.position
-                ):
-                    raise RuntimeError("KiCad returned a different text item")
+        # Add text with transaction
+        with transaction(board, f"Added text: {text}"):
+            (created,) = board.create_items(board_text)
+            if (
+                not created.id.value
+                or created.layer != board_text.layer
+                or created.position != board_text.position
+            ):
+                raise RuntimeError("KiCad returned a different text item")
 
-            self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
+        self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
 
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to add text: {e}")
-            return False
+        return True
 
     def get_tracks(self) -> List[Dict[str, Any]]:
         """Get all tracks on the board."""

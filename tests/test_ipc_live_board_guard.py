@@ -100,6 +100,7 @@ def _iface(
         "sync_schematic_to_board": edit("sync_schematic_to_board"),
         "hierarchical_place": edit("hierarchical_place"),
         "get_pads": read("get_pads"),
+        "list_graphics": read("list_graphics"),
         "export_gerbers": read("export_gerbers"),
         "search_symbols": read("search_symbols"),
         "get_project_info": read("get_project_info"),
@@ -167,6 +168,18 @@ def test_applying_a_preview_command_is_refused(tmp_path, command, params):
     iface = _iface(tmp_path, session="ipc")
     _refused(iface.handle_command(command, params), command)
     assert iface.calls == []
+
+
+def test_file_session_can_list_graphics_on_open_board(tmp_path):
+    iface = _iface(tmp_path, session="swig")
+    result = iface.handle_command("list_graphics", {})
+    assert result["success"] and result["_backend"] == "swig"
+    assert "board file" in result["_backend_note"]
+    wrong = iface.handle_command("list_graphics", {"boardPath": str(tmp_path / "other.kicad_pcb")})
+    assert not wrong["success"]
+    assert iface.calls == ["list_graphics"]
+    iface.ipc_board_api._get_board.assert_not_called()
+    iface._auto_save_board.assert_not_called()
 
 
 def test_file_based_edit_of_the_open_board_is_refused(tmp_path):

@@ -6,10 +6,10 @@ from commands.board.outline_geometry import Edge, mounting_hole, next_reference,
 from kicad_api.ipc_backend import _lookup_board_layer
 from kipy.board import KiCadObjectType
 from kipy.board_types import (
-    COPPER_LAYERS,
     BoardArc,
     BoardCircle,
     BoardLayer,
+    BoardPolygon,
     BoardRectangle,
     BoardSegment,
     BoardShape,
@@ -33,6 +33,7 @@ from utils.geometry import nm, point_nm, unit_scale
 
 MM = 1_000_000
 EDGE = BoardLayer.BL_Edge_Cuts
+COPPER_LAYERS = [BoardLayer.Value(n) for n in BoardLayer.keys() if n.endswith("_Cu")]
 # list_graphics historically returns str(SHAPE_T), including on KiCad 10.
 SHAPE_CODES = {
     "segment": "0",
@@ -74,17 +75,23 @@ def _delete(board, items):
 
 def _drawings(board):
     t = KiCadObjectType
-    return board.get_items(
-        [
-            t.KOT_PCB_SHAPE,
-            t.KOT_PCB_TEXT,
-            t.KOT_PCB_TEXTBOX,
-            t.KOT_PCB_DIMENSION,
-            t.KOT_PCB_TABLE,
-            t.KOT_PCB_REFERENCE_IMAGE,
-            t.KOT_PCB_BARCODE,
-        ]
-    )
+    types = [
+        t.KOT_PCB_SHAPE,
+        t.KOT_PCB_TEXT,
+        t.KOT_PCB_TEXTBOX,
+        t.KOT_PCB_DIMENSION,
+        t.KOT_PCB_TABLE,
+        t.KOT_PCB_REFERENCE_IMAGE,
+    ]
+    if hasattr(t, "KOT_PCB_BARCODE"):  # kipy 0.7+
+        types.append(t.KOT_PCB_BARCODE)
+    return board.get_items(types)
+
+
+def _layer_name(board, layer):
+    if hasattr(board, "get_layer_name"):
+        return board.get_layer_name(layer)
+    return BoardLayer.Name(layer)[3:].replace("_", ".")
 
 
 def _shape(edge: Edge):
@@ -194,7 +201,7 @@ def add_mounting_hole(board, params):
     }
 
 
-def _layer(board, name):
+def enabled_layer(board, name):
     layer = _lookup_board_layer(board, name)
     if layer not in board.get_enabled_layers():
         raise ValueError(f"Unknown or disabled layer: {name}")
@@ -202,6 +209,12 @@ def _layer(board, name):
 
 
 def _points(item):
+    if isinstance(item, BoardPolygon):
+        # KiCad anchors a polygon at the first vertex of its outer contour.
+        if not item.polygons or not item.polygons[0].outline:
+            return {}
+        node = item.polygons[0].outline[0]
+        return {"position": node.arc.start if node.has_arc else node.point}
     if isinstance(item, BoardCircle):
         return {
             "start": item.center,
@@ -263,9 +276,9 @@ def _payload(item, layer, box):
 
 
 def list_graphics(board, params):
-    layer = _layer(board, params["layer"]) if params.get("layer") else None
+    layer = enabled_layer(board, params["layer"]) if params.get("layer") else None
     items = [i for i in _drawings(board) if layer is None or i.layer == layer]
-    names = {key: board.get_layer_name(key) for key in {i.layer for i in items}}
+    names = {key: _layer_name(board, key) for key in {i.layer for i in items}}
     boxes = board.get_item_bounding_box(items) if items else []
     if len(boxes) != len(items):
         raise RuntimeError("KiCad returned incomplete graphic bounding boxes")
@@ -298,7 +311,7 @@ def _edit(board, item, params):
         raise ValueError("Specify a graphic property to update")
     scale = unit_scale(params.get("unit", "mm"))
     if params.get("layer") is not None:
-        item.layer = _layer(board, params["layer"])
+        item.layer = enabled_layer(board, params["layer"])
     if params.get("width") is not None:
         width = nm(params["width"], scale)
         if width < 0:
@@ -354,7 +367,19 @@ def update_graphic(board, params):
     _edit(board, item, params)
     with transaction(board, "Update graphic"):
         (updated,) = board.update_items(item)
+        if isinstance(item, Dimension) and isinstance(updated, Dimension):
+            # KiCad regenerates the measured label and its placement. The
+            # requested override and geometry live outside the rendered text.
+            item.proto.text.CopyFrom(updated.proto.text)
         if updated.proto != item.proto:
+            if (
+                params.get("position") is not None
+                and isinstance(updated, type(item))
+                and _points(updated).get("position") != _points(item).get("position")
+            ):
+                raise RuntimeError(
+                    f"KiCad did not apply the {type(item).__name__} position over IPC"
+                )
             raise RuntimeError("KiCad returned a different graphic")
     actual = _graphic(board, params)
     if actual.proto != item.proto:
@@ -363,6 +388,6 @@ def update_graphic(board, params):
         "success": True,
         "message": f"Updated graphic {item.id.value}",
         "graphic": _payload(
-            actual, board.get_layer_name(actual.layer), board.get_item_bounding_box(actual)
+            actual, _layer_name(board, actual.layer), board.get_item_bounding_box(actual)
         ),
     }

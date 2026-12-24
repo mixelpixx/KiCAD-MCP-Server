@@ -108,12 +108,13 @@ def test_dispatcher_keeps_a_swig_tag_from_an_ipc_handler():
     assert "not over IPC" in result["_backend_note"]
 
 
-def test_incomplete_rectangle_never_falls_back_to_swig():
+def test_incomplete_rectangle_never_falls_back_to_swig(tmp_path):
     iface = _make_iface()
     iface.board_commands = MagicMock()
     iface.ipc_backend = MagicMock()
-    iface.ipc_board_api._board_file_path.return_value = "/tmp/test.kicad_pcb"
-    iface.ipc_board_api.get_open_board_path.return_value = "/tmp/test.kicad_pcb"
+    path = str(tmp_path / "test.kicad_pcb")
+    iface.ipc_board_api._board_file_path.return_value = path
+    iface.ipc_board_api.get_open_board_path.return_value = path
     iface._try_enable_ipc_backend = lambda: None
     result = _dispatch(iface, "add_board_outline", {"shape": "rectangle"})
     assert not result["success"]

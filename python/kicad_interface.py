@@ -466,7 +466,7 @@ try:
 
     logger.info("Successfully imported all command handlers")
 except ImportError as e:
-    if not USE_IPC_BACKEND or e.name != "pcbnew":
+    if not USE_IPC_BACKEND or e.name not in ("pcbnew", "_pcbnew"):
         logger.error(f"Failed to import command handlers: {e}")
         print(
             json.dumps(
@@ -1240,8 +1240,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # as SWIG at the outer command boundary.
         return result.get("_backend", "swig")
 
-    def _check_outline_target(self, params):
-        target = self._normalize_board_path(self._authoritative_board_path())
+    def _check_outline_target(self, params, target):
         if self._session_allows_ipc():
             required = (
                 self.use_ipc
@@ -1260,8 +1259,6 @@ class KiCADInterface(SchematicHandlersMixin):
                 target = bound
             elif required or self.use_ipc:
                 return "IPC unavailable. No file fallback attempted."
-        elif target and self._ipc_board_path_matches(target):
-            return "Board is open in KiCad. Reopen the project over IPC before editing."
         for key in self._BOARD_TARGET_PARAMS:
             if params.get(key) and self._normalize_board_path(params[key]) != target:
                 return "Requested board does not match the loaded board"
@@ -1282,9 +1279,17 @@ class KiCADInterface(SchematicHandlersMixin):
                 return self._live_board_refusal(command)
 
             if command in self.OUTLINE_COMMANDS:
-                refusal = self._check_outline_target(params)
+                target = self._normalize_board_path(self._authoritative_board_path())
+                refusal = self._check_outline_target(params, target)
                 if refusal:
                     return {"success": False, "message": refusal}
+                if not self._session_allows_ipc() and self._ipc_board_path_matches(target):
+                    if command != "list_graphics":
+                        return {
+                            "success": False,
+                            "message": "Board is open in KiCad. Reopen the project over IPC before editing.",
+                        }
+                    live_board_access = "read"
             elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
                 pinned_ipc = getattr(self, "session_backend", None) == "ipc"

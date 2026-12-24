@@ -83,12 +83,18 @@ inspect the board before retrying.
 - Replacing an outline creates the new shapes and deletes the old board
   drawings on Edge.Cuts in one undo step. This includes cutouts. Neither
   clearing nor replacing removes footprint children or drilled holes.
-- Graphic edits use the existing UUID. A single edit can open a contour.
-  Run DRC after editing individual edges.
+- In a file session, `list_graphics` reads the file copy even when the
+  board is open in KiCad. Reopen the project over IPC to edit it.
+- Graphic edits keep the existing UUID. A polygon's `position` is the first
+  vertex of its outer contour. KiCad recalculates dimension labels when
+  endpoints move. If KiCad ignores a barcode move, the edit rolls back.
+  Run DRC after editing individual edges, since one edit can open a contour.
 - Hole and pad diameters are always in mm. NPTH pads use mask layers only.
   PTH pads also include all copper layers. Both use generated footprints.
-- Board text uses the existing IPC handler. Until #668, it only accepts
-  enabled F.SilkS, B.SilkS, F.Cu and B.Cu. Unsupported requests fail.
+- Board text and graphics accept enabled layer names, including
+  `F.Silkscreen` and `B.Silkscreen` as aliases for `F.SilkS` and `B.SilkS`.
+  Custom layer names require board layer lookup support in kipy and KiCad.
+  Unknown or disabled layers return an error before editing.
   The drawing API requires the corresponding item types and transaction
   support in both kipy and KiCad. Older IPC versions may lack these.
 
