@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import pcbnew
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
+from utils.airwires import estimate_airwires
 from utils.board_items import delete_board_item
 from utils.component_query import _pad_number_key, _point_inside, _query_box
 from utils.component_query import row_inside_query as row_inside_query
@@ -1398,52 +1399,12 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "message": "No board is loaded",
                     "errorDetails": "Load or create a board first",
                 }
-            nets_filter = params.get("nets")
-            if nets_filter:
-                nets_filter = set(nets_filter)
-            max_pads_per_net = int(params.get("maxPadsPerNet", 128))
-            grouped: Dict[str, List[Dict[str, Any]]] = {}
-            for fp in self.board.GetFootprints():
-                for pad in fp.Pads():
-                    net = pad.GetNetname()
-                    if not net or (nets_filter is not None and net not in nets_filter):
-                        continue
-                    grouped.setdefault(net, []).append(self._pad_payload(fp, pad))
-
-            nets = []
-            total_length = 0.0
-            total_segments = 0
-            for net, pads in sorted(grouped.items()):
-                if len(pads) > max_pads_per_net:
-                    nets.append(
-                        {
-                            "net": net,
-                            "padCount": len(pads),
-                            "skipped": True,
-                            "reason": f"pad count exceeds maxPadsPerNet={max_pads_per_net}",
-                        }
-                    )
-                    continue
-                segments = self._mst_airwires(pads)
-                length = sum(seg["length_mm"] for seg in segments)
-                total_length += length
-                total_segments += len(segments)
-                nets.append(
-                    {
-                        "net": net,
-                        "padCount": len(pads),
-                        "segmentCount": len(segments),
-                        "estimatedLengthMm": round(length, 3),
-                        "segments": segments,
-                    }
-                )
-            return {
-                "success": True,
-                "netCount": len(nets),
-                "segmentCount": total_segments,
-                "estimatedLengthMm": round(total_length, 3),
-                "nets": nets,
-            }
+            pads = (
+                (pad.GetNetname(), fp.GetReference(), pad.GetNumber(), pad.GetPosition())
+                for fp in self.board.GetFootprints()
+                for pad in fp.Pads()
+            )
+            return estimate_airwires(pads, params)
         except Exception as e:
             logger.error(f"Error estimating ratsnest: {str(e)}")
             return {
@@ -2694,43 +2655,6 @@ class ComponentCommands(PlacementOptimizerCommands):
                 "unit": "mm",
             }
         return None
-
-    @staticmethod
-    def _mst_airwires(pads: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        if len(pads) < 2:
-            return []
-        remaining = set(range(1, len(pads)))
-        connected = {0}
-        segments = []
-        while remaining:
-            best = None
-            for i in connected:
-                pi = pads[i]["position"]
-                for j in remaining:
-                    pj = pads[j]["position"]
-                    dx = pj["x"] - pi["x"]
-                    dy = pj["y"] - pi["y"]
-                    length = math.hypot(dx, dy)
-                    if best is None or length < best[0]:
-                        best = (length, i, j, dx, dy)
-            if best is None:
-                break
-            length, i, j, dx, dy = best
-            remaining.remove(j)
-            connected.add(j)
-            segments.append(
-                {
-                    "from": {"reference": pads[i]["reference"], "pad": pads[i]["number"]},
-                    "to": {"reference": pads[j]["reference"], "pad": pads[j]["number"]},
-                    "start": pads[i]["position"],
-                    "end": pads[j]["position"],
-                    "dx_mm": round(dx, 3),
-                    "dy_mm": round(dy, 3),
-                    "length_mm": round(length, 3),
-                    "angle_deg": round(math.degrees(math.atan2(dy, dx)), 2),
-                }
-            )
-        return segments
 
     def _resolve_outline_bbox(self, override):
         """Return (x1, y1, x2, y2) in mm for the board outline, or None.

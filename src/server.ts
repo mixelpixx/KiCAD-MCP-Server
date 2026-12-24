@@ -5,7 +5,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import express from "express";
-import { spawn, exec, execSync, ChildProcess } from "child_process";
+import { spawn, execFile, execSync, ChildProcess } from "child_process";
 import { existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { logger } from "./logger.js";
@@ -452,8 +452,9 @@ export class KiCADMcpServer {
           stdout: string;
           stderr: string;
         }>((resolve, reject) => {
-          exec(
-            `"${pythonExe}" --version`,
+          execFile(
+            pythonExe,
+            ["--version"],
             {
               timeout: 3000,
               env: { ...process.env },
@@ -501,15 +502,14 @@ export class KiCADMcpServer {
     if (pythonExecutableAvailable && existsSync(this.kicadScriptPath)) {
       logger.info("Validating pcbnew module access...");
 
-      const testCommand = `"${pythonExe}" -c "import pcbnew; print('OK')"`;
-
       try {
         const { stdout, stderr } = await new Promise<{
           stdout: string;
           stderr: string;
         }>((resolve, reject) => {
-          exec(
-            testCommand,
+          execFile(
+            pythonExe,
+            ["-c", "import pcbnew; print('OK')"],
             {
               timeout: 5000,
               env: { ...process.env },
