@@ -408,6 +408,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
   first layer as the plotted layer and the others as common layers, which
   puts all requested layers in the one file it writes to `outputPath`.
 
+- **`cross-spawn` updated to 7.1.2, and the startup checks no longer go
+  through a shell.** The lock file pinned `cross-spawn` 7.0.6, which has
+  command and argument injection flaws on Windows (CVE-2026-137197,
+  CVE-2026-137198, CVE-2026-137199, fixed in 7.1.1). The Python version and
+  `pcbnew` import checks built a shell command from `KICAD_PYTHON`; they now
+  pass it to `execFile` as the program, so a value with quotes or `&` is
+  looked up as a file name instead of being run (#712).
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
