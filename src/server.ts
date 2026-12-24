@@ -10,6 +10,7 @@ import { existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { logger } from "./logger.js";
 import { computeCommandTimeout, DEFAULT_COMMAND_TIMEOUT_MS } from "./command-timeout.js";
+import { computePythonPath } from "./python-env.js";
 
 // Import tool registration functions
 import { registerProjectTools } from "./tools/project.js";
@@ -628,13 +629,12 @@ export class KiCADMcpServer {
         logger.info(`Using KiCAD site-packages: ${derivedSitePackages}`);
       }
       this.pythonExecutable = pythonExe;
-      this.pythonEnv = {
-        ...process.env,
-        PYTHONPATH:
-          process.env.PYTHONPATH ||
-          derivedSitePackages ||
-          "C:/Program Files/KiCad/9.0/lib/python3/dist-packages",
-      };
+      const pythonPath = computePythonPath(
+        process.platform,
+        process.env.PYTHONPATH,
+        derivedSitePackages,
+      );
+      this.pythonEnv = pythonPath ? { ...process.env, PYTHONPATH: pythonPath } : { ...process.env };
 
       this.spawnPythonProcess();
       // A worker exists now; queued calls run once it reports READY.
