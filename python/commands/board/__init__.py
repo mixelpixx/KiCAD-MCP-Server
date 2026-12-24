@@ -8,8 +8,7 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger("kicad_interface")
 
-# Loaded on first use so that pcbnew-free submodules (view.py) import without
-# SWIG: outline.py still imports pcbnew at module level.
+# Load each command class on demand so preview imports stay independent of SWIG.
 _MODULES = {
     "BoardLayerCommands": "layers",
     "BoardOutlineCommands": "outline",

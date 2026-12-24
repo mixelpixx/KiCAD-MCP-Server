@@ -30,7 +30,7 @@ runpy.run_path(sys.argv[1] + '/commands/board/view.py')
 
 def test_view_package_import_without_swig():
     # The preview handler imports commands.board.view, which runs the package
-    # __init__ first; it must not pull in the SWIG-only submodules.
+    # __init__ first; it must not load unrelated board commands.
     path = Path(__file__).resolve().parents[1] / "python"
     subprocess.run(
         [
@@ -44,12 +44,7 @@ from commands.board.view import BoardViewCommands
 import commands.board as board
 assert 'commands.board.outline' not in sys.modules
 assert board.BoardViewCommands is BoardViewCommands
-try:
-    board.BoardOutlineCommands
-except ImportError:
-    pass
-else:
-    raise AssertionError('outline must still need pcbnew')
+assert board.BoardOutlineCommands is sys.modules['commands.board.outline'].BoardOutlineCommands
 """,
             str(path),
         ],

@@ -13,6 +13,17 @@ All notable changes to the KiCAD MCP Server project are documented here.
   not touched; a `pcbPath` other than the open board still renders that file
   (#692).
 
+- **Live board outlines and graphics (#696).** `add_board_outline`,
+  `replace_board_outline`, `clear_board_outline`, `list_graphics`,
+  `update_graphic` and `delete_graphic` now work on the open board over IPC.
+  Each edit is a single undo step. Save the board to write changes to disk.
+  An oversized corner radius now returns an error instead of being reduced
+  to fit the board.
+
+- **`add_mounting_hole`** now places a footprint with a plated or non-plated
+  through-hole pad over IPC. On both backends the drill and pad diameters
+  stay in millimeters even when the position uses inches or mils.
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
@@ -407,6 +418,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `pcb export gerber`, so the tool now runs `pcb export gerbers` with the
   first layer as the plotted layer and the others as common layers, which
   puts all requested layers in the one file it writes to `outputPath`.
+
+- **`cross-spawn` updated to 7.1.2, and the startup checks no longer go
+  through a shell.** The lock file pinned `cross-spawn` 7.0.6, which has
+  command and argument injection flaws on Windows (CVE-2026-137197,
+  CVE-2026-137198, CVE-2026-137199, fixed in 7.1.1). The Python version and
+  `pcbnew` import checks built a shell command from `KICAD_PYTHON`; they now
+  pass it to `execFile` as the program, so a value with quotes or `&` is
+  looked up as a file name instead of being run (#712).
 
 ## [2.10.0] - 2026-12-02
 
