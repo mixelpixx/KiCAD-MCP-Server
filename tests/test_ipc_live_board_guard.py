@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
 import kicad_interface  # noqa: E402
-from kicad_interface import KiCADInterface  # noqa: E402
+from kicad_interface import KiCADInterface, KiCADProcessManager  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -224,11 +224,14 @@ def test_read_without_ipc_route_answers_with_a_note(tmp_path, session, command):
         {"session": None, "use_ipc": False, "connected": False},  # no IPC
         {"session": None, "gui_board": None},  # KiCad open, no board open
         {"session": None, "gui_board": "/elsewhere/other.kicad_pcb"},
-        {"session": "ipc", "connected": False},  # pinned, but KiCad went away
+        {"session": "ipc", "connected": False},  # pinned, but KiCad was closed
     ],
 )
-def test_no_change_unless_ipc_owns_the_live_board(tmp_path, state):
+def test_no_change_unless_ipc_owns_the_live_board(tmp_path, state, monkeypatch):
+    monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: False))
     iface = _iface(tmp_path, **state)
+    iface._safe_load_board = _Board
+    iface._update_command_handlers = lambda: None
 
     edit = iface.handle_command("edit_component", {"reference": "R2", "value": "9k"})
     read = iface.handle_command("get_board_extents", {})
