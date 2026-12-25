@@ -143,6 +143,15 @@ def test_busy_kicad_stops_an_edit_without_an_ipc_route(iface, command):
     assert result["boardOpenInKicad"] is True
 
 
+def test_a_preview_of_another_file_works_while_busy(iface, tmp_path):
+    iface.ipc_backend.connected = False
+    _nothing_done(iface, iface.handle_command("get_board_2d_view", {"pcbPath": str(iface.file)}))
+    other = {"pcbPath": str(tmp_path / "other.kicad_pcb")}
+    assert iface.handle_command("get_board_2d_view", other)["success"] is True
+    assert iface.file_calls == ["get_board_2d_view"] and iface.live_calls == []
+    assert iface.session_backend == "ipc"
+
+
 def test_a_file_read_while_busy_says_what_it_read(iface):
     iface.ipc_backend.connected = False
     result = iface.handle_command("export_gerbers", {})

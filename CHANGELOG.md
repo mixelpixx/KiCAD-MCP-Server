@@ -30,6 +30,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - `get_layer_list` returns the layer names defined on the board.
   - `query_zones` reads outlines, priority and fill, and accepts `mil`.
   - `check_placement_clearance` checks live footprints.
+  - `check_clearance` measures between live items. The live answer is an estimate
+    from bounding boxes.
+  - `get_design_rules` reads the rules of the project open in KiCad.
+  - `run_drc` and `get_drc_violations` check the open board, unsaved edits and
+    custom rules included. If KiCad does not answer, they return an error instead
+    of checking the saved file.
   - `export_bom` exports live footprints.
   - `export_gerber` requires a new or empty directory for live exports.
     `export_pdf` and `export_svg` use the exact requested filename without

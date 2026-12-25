@@ -1478,8 +1478,13 @@ class KiCADInterface(SchematicHandlersMixin):
             elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
                 # A preview of another board file does not need KiCad.
-                other_file = command == "get_board_2d_view" and params.get("pcbPath")
-                if not other_file or self._ipc_owns_live_board(other_file):
+                other_file = (
+                    command == "get_board_2d_view"
+                    and params.get("pcbPath")
+                    and self._normalize_board_path(params["pcbPath"])
+                    != self._normalize_board_path(getattr(self, "session_board_path", None))
+                )
+                if not other_file:
                     refusal = self._refuse_if_live_board_unavailable(command)
                     if refusal:
                         return refusal
