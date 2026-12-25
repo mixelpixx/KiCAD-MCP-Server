@@ -101,6 +101,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Live edits no longer go to the file while KiCad is busy.** When KiCad
+  stopped answering for a few seconds, for example behind a dialog, `route_trace`
+  and other live-board tools edited the file on disk and reported success. KiCad's
+  next save then removed the edit. These tools now stop with an error and work
+  again once KiCad answers. The session moves to the file only after KiCad has
+  closed the board. An edit is also refused when KiCad has a different board open.
+  `set_footprint_type` no longer changes the server's copy when KiCad rejects it.
+- **`save_as` on a live board keeps working on the open board.** KiCad saves
+  a copy and keeps the original open, but the session recorded the copy as its
+  board. The reply now names both; call `open_project` to work on the copy.
 - **`align_components` uses the parameters it advertises.** `alignmentType`,
   `spacing` and `referenceComponent` were not honoured in file mode. File mode now
   also saves the result, and refuses to move locked parts or to put two parts on

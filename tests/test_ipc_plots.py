@@ -146,9 +146,13 @@ def test_drill_failure_does_not_publish_gerbers(live, tmp_path, monkeypatch):
     [("Letter", (792, 612)), ("Legal", (1008, 612)), ("Tabloid", (1224, 792)), (None, (1191, 842))],
 )
 def test_pdf_paper_with_real_cli(live, tmp_path, monkeypatch, page, points):
-    if not resolve_kicad_cli():
+    # Earlier unit tests may have cached a mocked shutil.which result.
+    # Probe again and use exactly that executable for this integration test.
+    monkeypatch.setattr("utils.kicad_cli._cached_cli", None)
+    cli = resolve_kicad_cli(force=True)
+    if not cli:
         pytest.skip("kicad-cli not installed")
-    monkeypatch.setattr(ipc_plots, "resolve_kicad_cli", resolve_kicad_cli)
+    monkeypatch.setattr(ipc_plots, "resolve_kicad_cli", lambda: cli)
     iface, snapshot = live
     pcb = """(kicad_pcb (version 20241229) (generator "pcbnew")
  (paper "A3")
