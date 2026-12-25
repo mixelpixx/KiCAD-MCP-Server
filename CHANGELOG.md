@@ -98,6 +98,8 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`get_jlcpcb_part` suggests the right footprint for SOT-23-5 and SOT-23-6.**
+  Both matched the `SOT-23` entry first and got the 3-pin footprints.
 - **Live edits no longer go to the file while KiCad is busy.** When KiCad
   stopped answering for a few seconds, for example behind a dialog, `route_trace`
   and other live-board tools edited the file on disk and reported success. KiCad's
