@@ -15,6 +15,8 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - `get_pad_position`, `get_pads` and `get_net_pads` read pads. KiCad may not
     send net codes, so filter by net name.
   - `get_ratsnest` and `estimate_airwire_lengths` use live pad positions.
+  - `export_3d` exports unsaved board edits to STEP, VRML and, with a compatible
+    KiCad CLI, STL. STL is also available for saved boards.
   - `get_layer_list` returns the layer names defined on the board.
   - `query_zones` reads outlines, priority and fill, and accepts `mil`.
   - `check_placement_clearance` checks live footprints.

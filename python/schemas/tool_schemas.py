@@ -2692,7 +2692,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_3d",
         "title": "Export 3D Model",
-        "description": "Exports a 3D model of the board in STEP or VRML format for mechanical CAD integration.",
+        "description": "Exports a 3D model of the board in STEP, STL or VRML format for mechanical CAD integration.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2702,7 +2702,7 @@ EXPORT_TOOLS = [
                 },
                 "format": {
                     "type": "string",
-                    "enum": ["step", "vrml"],
+                    "enum": ["step", "stl", "vrml"],
                     "description": "3D model format",
                     "default": "step",
                 },

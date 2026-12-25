@@ -150,7 +150,7 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_3d",
-    "Export the PCB as a 3D model (STEP, STL, VRML or OBJ) including optional copper, solder mask, silkscreen and component 3D models.",
+    "Export the PCB as STEP, STL or VRML. Live IPC includes unsaved edits. STEP/STL support optional copper, solder mask, silkscreen and component models. OBJ is not supported by kicad-cli.",
     {
       outputPath: z.string().describe("Path to save the 3D model file"),
       format: z.enum(["STEP", "STL", "VRML", "OBJ"]).describe("3D model format"),
