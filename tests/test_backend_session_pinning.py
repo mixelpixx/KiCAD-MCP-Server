@@ -655,6 +655,8 @@ class TestNewBoardLifecycleRouting:
             tmp_path, gui_board_path=board_path, monkeypatch=monkeypatch
         )
         backend.connected = False
+        monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: True))
+        iface._try_enable_ipc_backend = lambda *a, **k: False
         reloaded_board = _FakeBoard(board_path)
         iface._safe_load_board = lambda path: reloaded_board
         iface.component_commands = MagicMock()
