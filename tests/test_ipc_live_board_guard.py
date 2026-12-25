@@ -132,10 +132,10 @@ def test_edit_without_ipc_route_is_refused(tmp_path, session):
 
 def test_refusal_names_the_ipc_alternative(tmp_path):
     iface = _iface(tmp_path, session="ipc")
-    result = iface.handle_command("place_component_array", {})
+    result = iface.handle_command("route_differential_pair", {})
 
-    _refused(result, "place_component_array")
-    assert "place_component" in result["errorDetails"]
+    _refused(result, "route_differential_pair")
+    assert "route_trace" in result["errorDetails"]
     assert iface.calls == []
 
 
