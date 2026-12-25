@@ -970,6 +970,34 @@ class KiCADInterface(SchematicHandlersMixin):
         "save_project": "_ipc_save_project",
     }
 
+    # IPC-capable commands that only read. Every other one counts as an edit, so a
+    # new command gets the stricter check of _refuse_if_live_board_unavailable.
+    _IPC_BOARD_READS = {
+        "check_courtyard_overlaps",
+        "check_placement_clearance",
+        "estimate_airwire_lengths",
+        "export_bom",
+        "find_component",
+        "get_board_info",
+        "get_board_origin",
+        "get_component_geometry",
+        "get_component_list",
+        "get_component_pads",
+        "get_component_properties",
+        "get_layer_list",
+        "get_net_pads",
+        "get_nets_list",
+        "get_pad_position",
+        "get_pads",
+        "get_ratsnest",
+        "get_stackup",
+        "list_graphics",
+        "query_traces",
+        "query_zones",
+        "summarize_net_copper",
+        "summarize_vias",
+    }
+
     # IPC handlers that rewrite whole footprints with UpdateItems, which loses
     # footprint data inside KiCad (#569). Their replies carry a warning.
     IPC_FOOTPRINT_UPDATE_COMMANDS = {
@@ -1108,6 +1136,10 @@ class KiCADInterface(SchematicHandlersMixin):
         the GUI's in-memory board may be stale relative to our edits, so an
         IPC save could clobber them (the exact lost-edits bug in #223).
         """
+        previous = (
+            getattr(self, "session_backend", None),
+            getattr(self, "session_board_path", None),
+        )
         self.session_board_path = self._normalize_board_path(board_path)
         # Give IPC a chance even if the startup probe ran before the GUI did.
         self._try_enable_ipc_backend()
@@ -1120,6 +1152,15 @@ class KiCADInterface(SchematicHandlersMixin):
         ):
             self.session_backend = "ipc"
             self._refresh_ipc_board_api()
+        elif (
+            previous == ("ipc", self.session_board_path)
+            and not self._ipc_session_alive()
+            and self._pinned_board_locked()
+            and KiCADProcessManager.is_running()
+        ):
+            # Reopened while KiCad holds this board but does not answer: moving to
+            # the file here would let the next edit land underneath the editor.
+            self.session_backend = "ipc"
         else:
             self.session_backend = "swig"
         logger.info(
@@ -1193,6 +1234,65 @@ class KiCADInterface(SchematicHandlersMixin):
             self._clear_swig_board_state()
         self.session_backend = "swig"
         self.ipc_board_api = None
+
+    def _pinned_board_locked(self) -> bool:
+        """Whether KiCad's lock file for the pinned board exists (it is open, or KiCad crashed)."""
+        path = getattr(self, "session_board_path", None)
+        if not path:
+            return False
+        board = Path(path)
+        return board.with_name(f"~{board.name}.lck").exists()
+
+    def _kicad_closed_pinned_board(self) -> bool:
+        """Whether the pinned board is certainly no longer open in KiCad.
+
+        A lost connection does not show that: KiCad also stops answering while it is
+        busy or shows a dialog. Process detection alone can miss a KiCad in a sandbox
+        or on another machine, so the lock file has to be gone too.
+        """
+        return not KiCADProcessManager.is_running() and not self._pinned_board_locked()
+
+    def _refuse_if_live_board_unavailable(self, command: str) -> Optional[Dict[str, Any]]:
+        """Stop a command of an IPC-pinned session that cannot reach the board KiCad holds.
+
+        Without this, an edit made while KiCad was busy went to the file under the open
+        editor, reported success, and was lost at KiCad's next save. The session moves to
+        the file only once KiCad has closed the board. An edit also needs KiCad to have
+        the pinned board open, not another one.
+        """
+        if getattr(self, "session_backend", None) != "ipc":
+            return None
+        alive = self._ipc_session_alive()
+        if not alive and self._kicad_closed_pinned_board():
+            self._downgrade_session_to_swig()
+            return None
+        path = getattr(self, "session_board_path", None)
+        if not alive or not self.use_ipc or not self.ipc_board_api:
+            message = f"{command}: KiCad is not answering over IPC; nothing was done"
+            details = (
+                f"{path} is open in KiCad, so the file was not used instead: KiCad may hold "
+                "unsaved changes, and its next save would overwrite an edit to the file. "
+                "KiCad may be busy or showing a dialog; try again when it responds. If the "
+                "board is no longer open in KiCad, call open_project to work on the file."
+            )
+        elif (
+            path and command not in self._IPC_BOARD_READS and not self._ipc_board_path_matches(path)
+        ):
+            message = f"{command}: KiCad did not confirm over IPC that it has the board open; nothing was done"
+            details = (
+                f"This session edits {path}. KiCad has another board open, has closed this "
+                "one, or did not answer. Open the board in KiCad and try again, or call "
+                "open_project to choose the board to work on."
+            )
+        else:
+            return None
+        return {
+            "success": False,
+            "message": message,
+            "errorDetails": details,
+            "_backend": "ipc",
+            "_realtime": False,
+        }
 
     def _refresh_ipc_board_api(self) -> bool:
         """Refresh the IPC board API after KiCAD or a board becomes available."""
@@ -1334,41 +1434,9 @@ class KiCADInterface(SchematicHandlersMixin):
                     live_board_access = "read"
             elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
-                pinned_ipc = getattr(self, "session_backend", None) == "ipc"
-                disconnected = pinned_ipc and not self._ipc_session_alive()
-                # Never downgrade a pinned origin write on an ambiguous disconnect.
-                if (
-                    command == "batch_move_components"
-                    and pinned_ipc
-                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
-                ):
-                    return {"success": False, "message": "Live PCB unavailable; no batch applied"}
-                if (
-                    command in {"duplicate_component", "place_component_array"}
-                    and pinned_ipc
-                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
-                ):
-                    return {"success": False, "message": "Live PCB unavailable; no copies created"}
-                if (
-                    command == "set_board_origin"
-                    and pinned_ipc
-                    and self._ipc_owns_live_board(params.get("boardPath"))
-                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
-                ):
-                    return self._ipc_origin_unavailable()
-                if (
-                    command == "align_components"
-                    and pinned_ipc
-                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
-                ):
-                    return {
-                        "success": False,
-                        "message": "Live PCB unavailable; no alignment applied",
-                    }
-                # An IPC-pinned session whose connection died (GUI closed)
-                # falls back to SWIG on the last-saved on-disk state.
-                if disconnected:
-                    self._downgrade_session_to_swig()
+                refusal = self._refuse_if_live_board_unavailable(command)
+                if refusal:
+                    return refusal
 
             # Check if we can use IPC for this command (real-time UI sync).
             # A session pinned to SWIG never routes board commands over IPC,
@@ -1764,9 +1832,12 @@ class KiCADInterface(SchematicHandlersMixin):
             return None
         self._connect_ipc_if_kicad_started()
         target = next((params[k] for k in self._BOARD_TARGET_PARAMS if params.get(k)), None)
-        if self._ipc_owns_live_board(target) and self._ipc_session_alive():
-            return access
-        return None
+        if not self._ipc_owns_live_board(target):
+            return None
+        if not self._ipc_session_alive() and self._kicad_closed_pinned_board():
+            self._downgrade_session_to_swig()
+            return None
+        return access
 
     def _live_board_refusal(self, command: str) -> Dict[str, Any]:
         """Reply for a board edit that has no IPC route while IPC owns the live board."""
@@ -2699,6 +2770,17 @@ class KiCADInterface(SchematicHandlersMixin):
         # Do not call _handle_save_project directly: save_project is IPC-capable,
         # and the dispatcher is the single owner of the session-pinning decision.
         result = self.handle_command("save_project", save_params)
+        if result.get("success") and board_path and result.get("_backend") == "ipc":
+            # KiCad's API saves a copy and keeps the original open. The session stays
+            # with the board KiCad holds; the copy is not what later edits reach.
+            if self.session_board_path and self._ipc_board_path_matches(self.session_board_path):
+                result["boardPath"] = board_path
+                result["sessionBoardPath"] = self.session_board_path
+                result.setdefault("warnings", []).append(
+                    f"KiCad saved a copy and still has {self.session_board_path} open: later "
+                    "commands act on that board. Call open_project to work on the copy."
+                )
+                return result
         if result.get("success"):
             # An IPC save wrote the GUI's board, not the SWIG fallback. Reload the
             # fallback from the saved file before its signature is recorded below,
@@ -7808,18 +7890,13 @@ print("ok")
                 }
 
             except Exception as ipc_err:
-                # IPC proto manipulation failed; fall back to SWIG for the write.
-                logger.warning(
-                    f"_ipc_set_footprint_type: IPC proto update failed ({ipc_err}), "
-                    "falling back to SWIG"
-                )
-                if self.board:
-                    result = self.component_commands.set_footprint_type(params)
-                    if isinstance(result, dict):
-                        result["_backend"] = "swig"
-                        result["_realtime"] = False
-                    return result
-                raise
+                # Do not write the server's copy instead: KiCad holds the board, and
+                # a later save of either copy would drop the other's changes.
+                return {
+                    "success": False,
+                    "message": f"KiCad did not apply the footprint type for {reference}",
+                    "errorDetails": str(ipc_err),
+                }
 
         except Exception as e:
             logger.error(f"IPC set_footprint_type error: {e}")
