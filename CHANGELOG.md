@@ -480,6 +480,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   did. The import left that point out, so an open subpath lost a corner, and
   one made of a single line was dropped.
 
+- **`import_svg_logo` no longer hangs on a number after `z`, and accepts an arc
+  that ends where it starts.** A path such as `M0 0L1 1z5 5` is invalid, but the
+  parser looped on it forever and blocked the server. The import now fails with
+  a message that names the number. An arc such as `a5 5 0 0 1 0 0` failed the
+  import with "division by zero". It is now left out, as the SVG specification
+  says.
+
 - **Project footprint libraries are found after `open_project`,
   `create_project` and `open_board`.** Only symbol libraries were refreshed,
   so `place_component`, `get_footprint_info`, `search_footprints` and
