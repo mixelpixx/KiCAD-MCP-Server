@@ -955,6 +955,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_component_properties": "_ipc_get_component_properties",
         "find_component": "_ipc_find_component",
         "get_component_pads": "_ipc_get_component_pads",
+        "check_placement_clearance": "_ipc_check_placement_clearance",
         "get_net_pads": "_ipc_get_net_pads",
         "get_pad_position": "_ipc_get_pad_position",
         "get_pads": "_ipc_get_pads",
@@ -1003,6 +1004,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_stackup",
         "get_board_info",
         "find_component",
+        "check_placement_clearance",
         "get_component_properties",
         "export_bom",
         "get_component_pads",
@@ -1685,7 +1687,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "audit_via_nets",
         "check_clearance",
         "check_courtyard_overlaps",
-        "check_placement_clearance",
         "export_3d",
         "export_3d_cli",
         "export_drill",
@@ -6780,6 +6781,47 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC place_component error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_check_placement_clearance(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_geometry import component_geometry
+        from utils.placement_clearance import placement_clearance
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            geometry = component_geometry(board, {"refs": params.get("refs")})
+            if not geometry.get("success"):
+                return geometry
+            rows = geometry["geometries"]
+            result = placement_clearance(rows, params)
+            result["courtyardApproximate"] = any(row.get("courtyardApproximate") for row in rows)
+            return result
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to check placement clearance",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_move_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for move_component - moves component with real-time UI update"""
