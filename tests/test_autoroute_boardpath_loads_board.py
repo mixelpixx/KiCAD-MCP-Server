@@ -17,6 +17,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
+from kicad_interface import KiCADProcessManager  # noqa: E402
+
 HANDLERS = (
     "project_commands",
     "board_commands",
@@ -208,18 +210,22 @@ def test_a_board_changed_on_disk_with_clean_memory_is_switched(boards) -> None:
 
 
 @pytest.mark.unit
-def test_ipc_session_with_no_swig_board_accepts_its_own_board(boards) -> None:
+def test_ipc_session_with_no_swig_board_accepts_its_own_board(boards, monkeypatch) -> None:
     """In an IPC-pinned session the SWIG board can be missing; the session's identity is
-    session_board_path, so naming that board is not 'another board'."""
+    session_board_path, so naming that board is not 'another board'. KiCad has closed it
+    here, so the session loads the file."""
     a, b = boards
+    monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: False))
     iface = _make_iface()
     iface.session_backend = "ipc"
     iface.session_board_path = str(a)
-    out = iface.handle_command("autoroute", {"boardPath": str(a)})
-    assert out["success"], out
-    assert iface.loaded_paths == [] and len(iface.calls) == 1
     out = iface.handle_command("autoroute", {"boardPath": str(b)})
     assert out["success"] is False and "open_project" in out["errorDetails"]
+    assert iface.loaded_paths == [] and iface.calls == []
+    out = iface.handle_command("autoroute", {"boardPath": str(a)})
+    assert out["success"], out
+    assert iface.loaded_paths == [str(a)] and len(iface.calls) == 1
+    assert "boardSwitchWarning" not in out
 
 
 @pytest.mark.unit
