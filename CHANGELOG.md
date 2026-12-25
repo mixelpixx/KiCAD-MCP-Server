@@ -27,7 +27,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`route_trace` accepts `points`.** The standalone JSON-RPC schema advertised a
   list of waypoints and `netName`, but both were ignored. A route through several
   points now adds connected tracks, over IPC and in file mode. An unknown net is
-  refused instead of leaving copper without a net.
+  refused instead of leaving copper without a net. Out-of-range coordinates
+  and consecutive waypoints that would create a zero-length track are
+  rejected before any part of the route is drawn.
 
 - **Live stackup (#697).** `get_stackup` reads unsaved changes from the open
   board over IPC and uses the saved file otherwise. Disabled non-copper layers
@@ -116,7 +118,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
   sent no size or line width over IPC, so KiCad drew nothing.
 - **`KICAD_API_SOCKET` is respected on Linux and macOS.** The server tried the
   default sockets first and could connect to another open KiCad. If the selected
-  socket cannot be reached, it no longer falls back to a different one.
+  socket cannot be reached, it no longer falls back to a different one. The
+  error names the address and whether it came from `KICAD_API_SOCKET` or
+  the `socket_path` argument.
 
 - **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
   `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages

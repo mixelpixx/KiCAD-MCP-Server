@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kicad_api.base import APINotAvailableError, BoardAPI, ConnectionError, KiCADBackend
 from utils.project_settings_guard import preserve_project_settings
+from utils.trace import check_trace_point
 
 logger = logging.getLogger(__name__)
 
@@ -366,10 +367,10 @@ class IPCBackend(KiCADBackend):
             logger.info("Connecting to KiCAD via IPC...")
 
             # A default socket may belong to a different open board.
-            socket_path = socket_path or os.environ.get("KICAD_API_SOCKET")
+            selected_socket = socket_path or os.environ.get("KICAD_API_SOCKET")
             socket_paths_to_try = []
-            if socket_path:
-                socket_paths_to_try.append(socket_path)
+            if selected_socket:
+                socket_paths_to_try.append(selected_socket)
             else:
                 # Common socket locations (Unix-like systems only)
                 # Windows uses named pipes, handled by auto-detect
@@ -396,7 +397,9 @@ class IPCBackend(KiCADBackend):
                     logger.debug(f"Failed to connect via {path or 'auto-detect'}: {e}")
                     continue
             else:
-                # None of the paths worked
+                if selected_socket:
+                    source = "socket_path" if socket_path else "KICAD_API_SOCKET"
+                    raise ConnectionError(f"{source}={selected_socket!r}: {last_error}")
                 raise ConnectionError(f"Could not connect to KiCAD IPC: {last_error}")
 
             # Get version info
@@ -1656,6 +1659,8 @@ class IPCBoardAPI(BoardAPI):
         before anything is added, for a layer that is not enabled copper.
         An unknown net name raises IPCRequestError.
         """
+        check_trace_point(start_x, start_y, "start")
+        check_trace_point(end_x, end_y, "end")
         return self.add_track_path([(start_x, start_y), (end_x, end_y)], width, layer, net_name)
 
     def add_track_path(
@@ -1665,7 +1670,7 @@ class IPCBoardAPI(BoardAPI):
         layer: str,
         net_name: Optional[str],
     ) -> bool:
-        """Add all segments of a trace in a single undo step."""
+        """Add all segments of a validated path in a single undo step."""
         board = self._get_board()
         track_layer = _copper_layer(board, layer)
         net = None
