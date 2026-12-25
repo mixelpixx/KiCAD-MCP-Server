@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import platform
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -63,6 +64,11 @@ class PlatformHelper:
             from utils.kicad_roots import kicad_install_roots
 
             for root in kicad_install_roots():
+                # Compiled packages (PIL, pcbnew) only load in the Python they
+                # were built for, so skip an install built for another one.
+                if not PlatformHelper._kicad_python_matches(root):
+                    logger.info(f"Skipping {root}: its Python differs from this one")
+                    continue
                 # KiCad 10.0+ Windows: bin/Lib/site-packages
                 path = root / "bin" / "Lib" / "site-packages"
                 if path.exists():
@@ -146,6 +152,22 @@ class PlatformHelper:
             logger.info(f"Found {len(paths)} potential KiCAD Python paths")
 
         return paths
+
+    @staticmethod
+    def _kicad_python_matches(root: Path) -> bool:
+        """True unless the Windows install at *root* ships a Python whose
+        major.minor differs from the running one.
+
+        The version is read from ``bin/python311.dll`` and the like. An install
+        without such a DLL is accepted, since its version is unknown.
+        """
+        versions = [
+            match.groups()
+            for dll in (root / "bin").glob("python*.dll")
+            if (match := re.fullmatch(r"python(3)(\d+)\.dll", dll.name.lower()))
+        ]
+        current = (str(sys.version_info[0]), str(sys.version_info[1]))
+        return not versions or current in versions
 
     @staticmethod
     def get_kicad_python_path() -> Optional[Path]:
