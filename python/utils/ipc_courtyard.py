@@ -74,14 +74,19 @@ def _outlines(fp):
 def live_courtyards(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
     from kipy.board_types import BoardLayer
 
+    footprints = list(board.get_footprints())
+
     def outline():
-        edges = [s for s in board.get_shapes() if s.layer == BoardLayer.BL_Edge_Cuts]
+        shapes = list(board.get_shapes())
+        for fp in footprints:
+            shapes.extend(fp.definition.shapes)
+        edges = [s for s in shapes if s.layer == BoardLayer.BL_Edge_Cuts]
         return _union(_batch(board, edges)) if edges else None
 
     def entries(refs, virtual):
         rows = []
         missing = []
-        for fp in board.get_footprints():
+        for fp in footprints:
             ref = fp.reference_field.text.value
             if refs is not None and ref not in refs:
                 continue

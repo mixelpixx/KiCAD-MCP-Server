@@ -78,10 +78,32 @@ def test_live_outlines(iface):
     assert query()["summary"]["overlap_count"] == 1
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_footprint_edges_extend_board_outline(iface, mixed):
+    bt = pytest.importorskip("kipy.board_types")
+    board = iface.ipc_board_api._board
+    edge = NS(layer=bt.BoardLayer.BL_Edge_Cuts)
+    board.get_shapes.return_value = [edge] if mixed else []
+    board.get_footprints.return_value = [
+        NS(
+            reference_field=NS(text=NS(value="J1")),
+            definition=NS(shapes=[edge, NS(layer=bt.BoardLayer.BL_F_Cu)]),
+        )
+    ]
+    board.get_item_bounding_box.return_value = [
+        NS(min=NS(x=x * 1000000, y=0), max=NS(x=right * 1000000, y=1000000))
+        for x, right in ([(0, 10), (10, 15)] if mixed else [(0, 15)])
+    ]
+    result = iface.handle_command("check_courtyard_overlaps", {"refs": []})
+    assert result["success"], result
+    assert result["summary"]["board_outline_mm"] == dict(x1=0, y1=0, x2=15, y2=1, unit="mm")
+    board.get_footprints.assert_called_once_with()
+
+
 def test_missing_fallback_box_is_an_error(iface):
     board = iface.ipc_board_api._board
     board.get_footprints.return_value = [
-        NS(reference_field=NS(text=NS(value="R1")), definition=NS(items=[]))
+        NS(reference_field=NS(text=NS(value="R1")), definition=NS(items=[], shapes=[]))
     ]
     board.get_shapes.return_value = []
     board.get_item_bounding_box.return_value = []
