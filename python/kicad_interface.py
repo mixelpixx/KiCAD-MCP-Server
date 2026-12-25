@@ -958,6 +958,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "find_component": "_ipc_find_component",
         "get_component_pads": "_ipc_get_component_pads",
         "check_placement_clearance": "_ipc_check_placement_clearance",
+        "duplicate_component": "_ipc_duplicate_component",
+        "place_component_array": "_ipc_place_component_array",
         "get_net_pads": "_ipc_get_net_pads",
         "get_pad_position": "_ipc_get_pad_position",
         "get_pads": "_ipc_get_pads",
@@ -1341,6 +1343,12 @@ class KiCADInterface(SchematicHandlersMixin):
                 ):
                     return {"success": False, "message": "Live PCB unavailable; no batch applied"}
                 if (
+                    command in {"duplicate_component", "place_component_array"}
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {"success": False, "message": "Live PCB unavailable; no copies created"}
+                if (
                     command == "set_board_origin"
                     and pinned_ipc
                     and self._ipc_owns_live_board(params.get("boardPath"))
@@ -1679,14 +1687,12 @@ class KiCADInterface(SchematicHandlersMixin):
         "autoroute",
         "copy_routing_pattern",
         "create_netclass",
-        "duplicate_component",
         "edit_component",
         "group_components",
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
         "move_footprint_text",
-        "place_component_array",
         "route_differential_pair",
         "set_design_rules",
         "set_net_color",
@@ -1705,7 +1711,6 @@ class KiCADInterface(SchematicHandlersMixin):
 
     # The IPC-capable way to do what a refused edit does, named in the refusal.
     _IPC_ALTERNATIVES = {
-        "place_component_array": "place_component for each position",
         "route_differential_pair": "route_trace for each trace of the pair",
     }
 
@@ -6749,6 +6754,27 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC get_board_info error: {e}")
             return {"success": False, "message": str(e), "_no_open_document": True}
+
+    def _ipc_create_copies(self, params: Dict[str, Any], *, array: bool) -> Dict[str, Any]:
+        from commands.ipc_component_copies import create_copies
+
+        # Do not write through a cached Board after the user switches documents.
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            target = Path(doc.project.path) / doc.board_filename
+        except Exception as exc:
+            return {"success": False, "message": "No live PCB", "errorDetails": str(exc)}
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and self._normalize_board_path(target) != self._normalize_board_path(pinned):
+            return {"success": False, "message": "The live PCB does not match the pinned board"}
+        return create_copies(board, params, array=array)
+
+    def _ipc_duplicate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_create_copies(params, array=False)
+
+    def _ipc_place_component_array(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_create_copies(params, array=True)
 
     def _ipc_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for place_component - places component with real-time UI update"""
