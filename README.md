@@ -152,8 +152,8 @@ a large batch of fixes, most of them found on real boards. Thanks to
 
 ### New tools
 
-- `get_stackup` reads the stackup from the board file and can check it against
-  a recipe; `set_stackup_layer` sets one row's thickness and dielectric
+- `get_stackup` reads the open board including unsaved changes, or the saved
+  file otherwise, and can check the stackup against a recipe; `set_stackup_layer` sets one row's thickness and dielectric
   properties (@karu2003).
 - `summarize_vias` and `summarize_net_copper` count a net's or a board's
   copper without listing thousands of items (@karu2003).

@@ -8,9 +8,21 @@ from tempfile import TemporaryDirectory
 from typing import Any, Dict
 
 import sexpdata
+from utils.ipc_snapshot import board_snapshot
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.paren_match import match_paren
 from utils.subprocess_flags import windows_no_console_flags
+
+_PAPER_NAMES = {
+    "A4": "A4",
+    "A3": "A3",
+    "A2": "A2",
+    "A1": "A1",
+    "A0": "A0",
+    "Letter": "USLetter",
+    "Legal": "USLegal",
+    "Tabloid": "USLedger",
+}
 
 
 def _layers(text, requested):
@@ -65,7 +77,9 @@ def _run(cli, source, kind, output, options):
         text=True,
         stdin=subprocess.DEVNULL,
         creationflags=windows_no_console_flags(),
-        timeout=120,
+        # Leave room in the 600 s worker budget for the 60 s snapshot,
+        # a separate drill export after Gerbers and publication/cleanup.
+        timeout=120 if kind == "drill" else 360,
     )
     if result.returncode:
         raise RuntimeError(result.stderr or result.stdout or f"{kind} export failed")
@@ -146,13 +160,9 @@ def plot_live(board: Any, kind: str, params: Dict[str, Any]) -> Dict[str, Any]:
         parent.mkdir(parents=True, exist_ok=True)
         # Stage on the destination filesystem. A CLI failure or an old output
         # must never be mistaken for a freshly generated plot.
-        with TemporaryDirectory() as work, TemporaryDirectory(dir=parent) as staging:
+        with board_snapshot(board) as source, TemporaryDirectory(dir=parent) as staging:
             stage = Path(staging) / "plots"
             stage.mkdir()
-            name = Path(board.document.board_filename or "board.kicad_pcb").name
-            source = Path(work) / (name if name.endswith(".kicad_pcb") else "board.kicad_pcb")
-            if board.save_as(str(source)) is False or not source.is_file():
-                raise RuntimeError("KiCad did not create a live board snapshot")
             text = source.read_text(encoding="utf-8")
             layers = _layers(text, params.get("layers"))
             if kind == "gerber":
@@ -165,16 +175,23 @@ def plot_live(board: Any, kind: str, params: Dict[str, Any]) -> Dict[str, Any]:
                     raise ValueError("colorMode must be 'color' or 'black_white'")
                 if params.get("frameReference", True):
                     options.append("--include-border-title")
-                page = params.get("pageSize", "A4")
-                if page not in ("A4", "A3", "A2", "A1", "A0", "Letter", "Legal", "Tabloid"):
-                    raise ValueError("Unsupported pageSize")
-                text, count = re.subn(
-                    r"(?m)^(\s*)\(paper [^\n]*\)", rf'\1(paper "{page}")', text, count=1
-                )
-                if not count:
+                # Keep the board's orientation and custom dimensions by default.
+                # Autoscale even on the original sheet: outlines can extend outside it.
+                options.extend(["--scale", "0"])
+                paper = re.search(r'(?m)^[ \t]*(\(paper\s+"([^"]+)"[^)]*\))', text)
+                if not paper:
                     raise ValueError("PCB snapshot has no paper setting")
-                source.write_bytes(text.encode("utf-8"))
-                info["pageSize"] = page
+                page = params.get("pageSize")
+                if page is not None:
+                    if page not in _PAPER_NAMES:
+                        raise ValueError("Unsupported pageSize")
+                    updated = (
+                        text[: paper.start(1)]
+                        + f'(paper "{_PAPER_NAMES[page]}")'
+                        + text[paper.end(1) :]
+                    )
+                    source.write_bytes(updated.encode("utf-8"))
+                info["pageSize"] = page or paper[2]
             else:
                 options.append("--exclude-drawing-sheet")
                 if not params.get("includeComponents", True):

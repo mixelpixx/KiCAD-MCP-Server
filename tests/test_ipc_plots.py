@@ -1,10 +1,12 @@
 """Exercise the live plot routes independently of the SWIG file plotters."""
 
+import re
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 from commands import ipc_plots
+from utils.kicad_cli import resolve_kicad_cli
 
 pytestmark = pytest.mark.unit
 
@@ -25,9 +27,13 @@ def live(monkeypatch):
     iface.ipc_board_api = MagicMock()
     board = iface.ipc_board_api._get_board.return_value
     board.document.board_filename = "test.kicad_pcb"
-    board.save_as.side_effect = lambda name: Path(name).write_text(PCB)
+    snapshot = MagicMock()
+    snapshot.save_as.side_effect = lambda name, include_project: Path(name).write_text(PCB)
+    monkeypatch.setattr(
+        "utils.ipc_snapshot._snapshot_board", lambda original: (MagicMock(), snapshot)
+    )
     monkeypatch.setattr(ipc_plots, "resolve_kicad_cli", lambda: "kicad-cli")
-    return iface, board
+    return iface, snapshot
 
 
 @pytest.mark.parametrize("kind", ["svg", "pdf", "gerber"])
@@ -58,6 +64,7 @@ def test_live_plot_routes(live, tmp_path, monkeypatch, kind):
                 assert text.count("(hide yes)") == 2
             else:
                 assert '(paper "A3")' in text
+                assert options[options.index("--scale") + 1] == "0"
             output.write_text("plot")
 
     monkeypatch.setattr(ipc_plots, "_run", run)
@@ -74,7 +81,7 @@ def test_live_plot_routes(live, tmp_path, monkeypatch, kind):
         )
     )
     assert result["success"], result
-    board.save_as.assert_called_once()
+    board.save_as.assert_called_once_with(str(calls[0]), include_project=True)
     assert len(set(calls)) == 1 and not calls[0].exists()
     if kind == "gerber":
         assert result["files"]["drill"] == ["holes.drl"]
@@ -132,3 +139,41 @@ def test_drill_failure_does_not_publish_gerbers(live, tmp_path, monkeypatch):
     result = iface._ipc_export_gerber({"outputDir": str(target), "layers": ["Top"]})
     assert not result["success"] and result["errorDetails"] == "drill failed"
     assert not list(target.iterdir())
+
+
+@pytest.mark.parametrize(
+    "page,points",
+    [("Letter", (792, 612)), ("Legal", (1008, 612)), ("Tabloid", (1224, 792)), (None, (1191, 842))],
+)
+def test_pdf_paper_with_real_cli(live, tmp_path, monkeypatch, page, points):
+    if not resolve_kicad_cli():
+        pytest.skip("kicad-cli not installed")
+    monkeypatch.setattr(ipc_plots, "resolve_kicad_cli", resolve_kicad_cli)
+    iface, snapshot = live
+    pcb = """(kicad_pcb (version 20241229) (generator "pcbnew")
+ (paper "A3")
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+ (gr_rect (start 25 25) (end 365 200) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts")))"""
+    snapshot.save_as.side_effect = lambda name, include_project: Path(name).write_text(pcb)
+    out = tmp_path / "board.pdf"
+    params = {"outputPath": str(out), "layers": ["Edge.Cuts"]}
+    if page:
+        params["pageSize"] = page
+    result = iface._ipc_export_pdf(params)
+    assert result["success"], result
+    box = re.search(rb"/MediaBox\s*\[([^\]]+)\]", out.read_bytes())
+    assert box
+    assert tuple(map(float, box[1].split()[2:])) == pytest.approx(points, abs=1)
+    assert result["file"]["pageSize"] == (page or "A3")
+
+
+def test_large_board_cli_budget(tmp_path, monkeypatch):
+    run = MagicMock(return_value=MagicMock(returncode=0))
+    monkeypatch.setattr(ipc_plots.subprocess, "run", run)
+
+    def timeout(kind):
+        ipc_plots._run("kicad-cli", tmp_path / "board.kicad_pcb", kind, tmp_path, [])
+        return run.call_args.kwargs["timeout"]
+
+    assert timeout("gerbers") >= 300
+    assert timeout("gerbers") + timeout("drill") + 60 < 600
