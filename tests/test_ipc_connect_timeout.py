@@ -1,4 +1,4 @@
-"""IPCBackend._open_with_timeout bounds a stuck kipy dial.
+"""Select the requested KiCad instance and bound a stuck kipy dial.
 
 kipy dials with pynng block_on_dial=True (no timeout), so a busy KiCad that
 isn't servicing its socket could make connect() hang until the client's ~240s
@@ -9,6 +9,8 @@ back to SWIG in seconds instead.
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
 pytestmark = pytest.mark.unit
 
+from kicad_api.base import ConnectionError as IPCConnectionError  # noqa: E402
 from kicad_api.ipc_backend import IPCBackend  # noqa: E402
 
 
@@ -57,3 +60,23 @@ def test_propagates_fast_failure():
 
     with pytest.raises(ConnectionError):
         IPCBackend()._open_with_timeout(FailKiCad, None, 5.0)
+
+
+@pytest.mark.parametrize("explicit", [None, "ipc:///explicit.sock"])
+def test_connect_prefers_the_selected_instance(monkeypatch, explicit):
+    client = Mock()
+    monkeypatch.setitem(sys.modules, "kipy", SimpleNamespace(KiCad=client))
+    monkeypatch.setenv("KICAD_API_SOCKET", "ipc:///selected.sock")
+
+    assert IPCBackend().connect(explicit)
+    client.assert_called_once_with(socket_path=explicit or "ipc:///selected.sock")
+
+
+def test_connect_does_not_try_other_instances_when_selected_socket_is_down(monkeypatch):
+    client = Mock(side_effect=OSError("connection refused"))
+    monkeypatch.setitem(sys.modules, "kipy", SimpleNamespace(KiCad=client))
+    monkeypatch.setenv("KICAD_API_SOCKET", "ipc:///closed.sock")
+
+    with pytest.raises(IPCConnectionError, match="connection refused"):
+        IPCBackend().connect()
+    client.assert_called_once_with(socket_path="ipc:///closed.sock")

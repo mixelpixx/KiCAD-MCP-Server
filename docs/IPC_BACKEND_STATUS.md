@@ -184,6 +184,11 @@ pip install kicad-python
 
 ### Runtime Backend Selection
 
+When multiple KiCad instances are running, set `KICAD_API_SOCKET` to the
+intended IPC address (for example, `ipc:///tmp/kicad/second.sock`). An explicit
+`connect(socket_path=...)` takes precedence. If the selected socket is
+unavailable, the backend does not try another KiCad instance.
+
 At startup, the server attempts IPC first when `KICAD_BACKEND` is `auto` or
 `ipc`. If KiCAD is not running yet, `auto` mode falls back to SWIG so file-based
 operations can still work.
