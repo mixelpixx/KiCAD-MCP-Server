@@ -145,7 +145,7 @@ def test_busy_kicad_stops_an_edit_without_an_ipc_route(iface, command):
 
 def test_a_file_read_while_busy_says_what_it_read(iface):
     iface.ipc_backend.connected = False
-    result = iface.handle_command("get_board_extents", {})
+    result = iface.handle_command("export_gerbers", {})
     assert result["success"] is True
     assert "not the board open in the KiCad editor" in result["_backend_note"]
     assert iface.session_backend == "ipc"

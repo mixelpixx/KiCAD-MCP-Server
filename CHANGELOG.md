@@ -6,6 +6,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`get_board_extents` and `get_board_2d_view` follow the board open in
+  KiCad.** With KiCad running and the board open, extents are read over IPC
+  and the preview renders a temporary copy of the board and its project, so
+  unsaved edits and project text variables appear. The board file on disk is
+  not touched; a `pcbPath` other than the open board still renders that file
+  (#692).
+
 - **More tools work on the board open in KiCad (#681).** With KiCad running and
   the board open, these now read or edit it over IPC, unsaved changes included:
   - `get_component_list`, `get_component_properties`, `get_component_geometry`
@@ -105,6 +112,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
+  The board size used to include every drawing; it now uses Edge.Cuts shapes
+  at board level and inside footprints, as KiCad does (#692).
 - **Live edits no longer go to the file while KiCad is busy.** When KiCad
   stopped answering for a few seconds, for example behind a dialog, `route_trace`
   and other live-board tools edited the file on disk and reported success. KiCad's
