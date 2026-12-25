@@ -6,6 +6,29 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **More tools work on the board open in KiCad (#681).** With KiCad running and
+  the board open, these now read or edit it over IPC, unsaved changes included:
+  - `get_component_list`, `get_component_properties`, `get_component_geometry`
+    and `find_component` read footprints. `find_component` also accepts a
+    `footprint` filter. Courtyard bounds derived from drawings are marked
+    `courtyardApproximate`.
+  - `get_pad_position`, `get_pads` and `get_net_pads` read pads. KiCad may not
+    send net codes, so filter by net name.
+  - `get_ratsnest` and `estimate_airwire_lengths` use live pad positions.
+  - `get_layer_list` returns the layer names defined on the board.
+  - `query_zones` reads outlines, priority and fill, and accepts `mil`.
+  - `check_placement_clearance` checks live footprints.
+  - `export_bom` exports live footprints.
+  - `batch_move_components`, `align_components`, `duplicate_component` and
+    `place_component_array` edit the open board and roll back if a step fails.
+    The edits stay unsaved until the board is saved; `batch_move_components`
+    can save them with `save: true`.
+
+- **`route_trace` accepts `points`.** The standalone JSON-RPC schema advertised a
+  list of waypoints and `netName`, but both were ignored. A route through several
+  points now adds connected tracks, over IPC and in file mode. An unknown net is
+  refused instead of leaving copper without a net.
+
 - **Live stackup (#697).** `get_stackup` reads unsaved changes from the open
   board over IPC and uses the saved file otherwise. Disabled non-copper layers
   no longer prevent reading the rest of the stackup.
@@ -74,6 +97,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - The KiCad round-trip test finds the footprint inside the `kicad_footprint_lib` container that KiCad 10.99's `fp upgrade` writes.
 
 ### Bug Fixes
+
+- **`align_components` uses the parameters it advertises.** `alignmentType`,
+  `spacing` and `referenceComponent` were not honoured in file mode. File mode now
+  also saves the result, and refuses to move locked parts or to put two parts on
+  the same point.
+- **Text added to an open board is visible.** `add_text` and `add_board_text`
+  sent no size or line width over IPC, so KiCad drew nothing.
+- **`KICAD_API_SOCKET` is respected on Linux and macOS.** The server tried the
+  default sockets first and could connect to another open KiCad. If the selected
+  socket cannot be reached, it no longer falls back to a different one.
 
 - **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
   `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages

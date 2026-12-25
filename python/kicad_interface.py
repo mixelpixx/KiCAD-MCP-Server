@@ -20,7 +20,7 @@ import traceback
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Fix cairo DLL loading on Windows before any cairocffi import.
 # cairocffi uses cffi's ffi.dlopen('cairo-2') which needs the DLL on PATH.
@@ -590,7 +590,6 @@ class KiCADInterface(SchematicHandlersMixin):
         # as they operate directly on schematic files
 
         # Command routing dictionary
-        self.command_routes: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]]
         self.command_routes = {
             # Project commands
             "create_project": self._handle_create_project,

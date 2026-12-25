@@ -91,8 +91,8 @@ the logo lands on the back silkscreen, mirrored so it reads correctly from the
 back. The usual KiCad way to put a logo on the back is the other one: create it
 on `F.SilkS` and flip the footprint (for example `place_component` with
 `layer: "B.Cu"`), which mirrors it and moves it to the back silkscreen by
-itself. Do not do both: flipping a `B.SilkS` footprint puts it on the front
-silkscreen, reading backwards.
+itself. Do not do both: flipping a `B.SilkS` footprint moves the logo to the
+front silkscreen.
 
 Use high-contrast artwork up to 16 megapixels. If tracing exceeds 100,000
 horizontal foreground runs, reduce noise or resize the image. Check fine lines

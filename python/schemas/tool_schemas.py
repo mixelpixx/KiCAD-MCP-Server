@@ -2184,7 +2184,8 @@ LIBRARY_TOOLS = [
                     "description": (
                         "B.SilkS is mirrored for a footprint placed unflipped on the front "
                         "side. To put an F.SilkS logo on the back, flip it instead (place "
-                        "on B.Cu). Do not do both: a flipped B.SilkS logo reads backwards."
+                        "on B.Cu). Do not do both: flipping a B.SilkS logo moves it to "
+                        "the front silkscreen."
                     ),
                 },
                 "overwrite": {"type": "boolean", "default": False},
