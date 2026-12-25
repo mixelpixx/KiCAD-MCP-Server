@@ -160,6 +160,7 @@ def test_dispatch_requires_confirmed_absence_for_file_fallback(tmp_path, status)
         iface.session_backend = "ipc"
         iface.ipc_backend = MagicMock()
         iface.ipc_backend.is_connected.return_value = False
+        iface._kicad_closed_pinned_board = MagicMock(return_value=False)
         iface._downgrade_session_to_swig = MagicMock()
     iface.ipc_board_api._get_board.return_value = None
     probe = iface.ipc_board_api._kicad.get_open_documents
@@ -175,6 +176,7 @@ def test_dispatch_requires_confirmed_absence_for_file_fallback(tmp_path, status)
     assert result["success"] == (status == "empty"), result
     if status == "ping_timeout":
         iface._downgrade_session_to_swig.assert_not_called()
-        assert "No file fallback" in result["message"]
+        assert "not answering over IPC" in result["message"]
+        assert result["_backend"] == "ipc" and not result["_realtime"]
         return
     assert result["_backend"] == ("swig" if status == "empty" else "ipc")
