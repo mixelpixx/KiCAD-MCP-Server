@@ -33,6 +33,10 @@ describe("computeCommandTimeout", () => {
     expect(computeCommandTimeout("get_board_2d_view", {})).toBeGreaterThan(60_000);
   });
 
+  it("allows time for the check_clearance snapshot", () => {
+    expect(computeCommandTimeout("check_clearance", {})).toBeGreaterThan(60_000);
+  });
+
   it("gives ordinary commands the short default", () => {
     expect(computeCommandTimeout("get_board_info", {})).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     expect(computeCommandTimeout("place_component", { x: 1 })).toBe(DEFAULT_COMMAND_TIMEOUT_MS);

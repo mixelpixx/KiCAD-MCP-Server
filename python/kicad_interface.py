@@ -929,6 +929,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pdf": "_ipc_export_pdf",
         "export_svg": "_ipc_export_svg",
         "check_courtyard_overlaps": "_ipc_check_courtyard_overlaps",
+        "check_clearance": "_ipc_check_clearance",
         # Zone commands
         "query_zones": "_ipc_query_zones",
         "add_copper_pour": "_ipc_add_copper_pour",
@@ -983,6 +984,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # new command gets the stricter check of _refuse_if_live_board_unavailable.
     _IPC_BOARD_READS = {
         "check_courtyard_overlaps",
+        "check_clearance",
         "check_placement_clearance",
         "estimate_airwire_lengths",
         "export_3d",
@@ -1077,6 +1079,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "run_drc",
         "export_3d",
         "check_courtyard_overlaps",
+        "check_clearance",
     }
 
     def _warn_footprint_update_loss(
@@ -1833,7 +1836,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # the board file. While IPC owns the live board the reply says so (#606).
     _BOARD_READS_WITHOUT_IPC = {
         "audit_via_nets",
-        "check_clearance",
         "export_3d_cli",
         "export_drill",
         "export_dsn",
@@ -7684,6 +7686,40 @@ print("ok")
             return {
                 "success": False,
                 "message": "Failed to check courtyard overlaps",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_check_clearance(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_check_clearance import live_check_clearance
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_check_clearance(board, params)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to check clearance",
                 "errorDetails": str(exc),
             }
 

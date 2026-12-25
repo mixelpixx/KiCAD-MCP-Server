@@ -31,6 +31,7 @@ export const LONG_RUNNING_COMMANDS = [
   "get_stackup",
   "get_design_rules",
   "get_board_2d_view",
+  "check_clearance",
   "export_gerber",
   "export_variant_bom",
   "export_pdf",

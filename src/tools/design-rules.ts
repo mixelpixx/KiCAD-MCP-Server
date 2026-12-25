@@ -216,7 +216,7 @@ One rule is written per pair of classes, plus one per class against all other ne
   // ------------------------------------------------------
   server.tool(
     "check_clearance",
-    "Check the actual clearance between two PCB items (track, via, pad, zone or component) and report whether it meets the design rules.",
+    "Estimate the gap between two axis-aligned bounding boxes against the board minimum, not full DRC. Supply item UUIDs or component references.",
     {
       item1: z
         .object({
@@ -232,7 +232,7 @@ One rule is written per pair of classes, plus one per class against all other ne
               unit: z.enum(["mm", "mil", "inch"]).optional(),
             })
             .optional()
-            .describe("Position to check (if ID not provided)"),
+            .describe("Reserved; position lookup is not supported"),
         })
         .describe("First item to check"),
       item2: z
@@ -249,7 +249,7 @@ One rule is written per pair of classes, plus one per class against all other ne
               unit: z.enum(["mm", "mil", "inch"]).optional(),
             })
             .optional()
-            .describe("Position to check (if ID not provided)"),
+            .describe("Reserved; position lookup is not supported"),
         })
         .describe("Second item to check"),
     },
