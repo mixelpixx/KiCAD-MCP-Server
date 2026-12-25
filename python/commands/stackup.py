@@ -12,6 +12,8 @@ import logging
 import os
 import re
 import shutil
+import tempfile
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -303,6 +305,67 @@ def read_stackup_text(board: Any, text: str) -> Dict[str, Any]:
         if total:
             result["boardThicknessMm"] = total
     return result
+
+
+def read_live_stackup(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """Use one IPC snapshot for stored thickness, native layer IDs and stackup rows.
+
+    Board.get_stackup() alone does not include the general board thickness or
+    native layer IDs. The snapshot also preserves the existing file parser's
+    handling of locked thicknesses and dielectric sublayers.
+    """
+    import sexpdata
+    from kipy.board import Board
+    from kipy.client import KiCadClient
+
+    # kipy exposes no per-request timeout. Keep the validated document and
+    # session token, but never change the shared client's socket timeouts.
+    source = board._kicad
+    client = KiCadClient(
+        socket_path=source._socket_path,
+        client_name="kicad-mcp-stackup",
+        kicad_token=source._kicad_token,
+        timeout_ms=60000,
+    )
+    directory = tempfile.mkdtemp()
+    try:
+        path = Path(directory) / "stackup.kicad_pcb"
+        Board(client, board.document).save_as(str(path), include_project=False)
+        text = path.read_text(encoding="utf-8")
+    finally:
+        # KiCad may still hold the file on Windows after an IPC timeout.
+        with suppress(Exception):
+            client._conn.close()
+        shutil.rmtree(directory, ignore_errors=True)
+    current = read_stackup_text(None, text)
+    if not current["success"]:
+        return current
+    span = _find_list(text, "layers")
+    if not span:
+        return _failure("Missing layer table", "Cannot identify live stackup layers")
+    table = sexpdata.loads(text[span[0] : span[1] + 1])[1:]
+    names = {row[1]: row for row in table}
+    # Changing enabled copper layers can leave KiCad's stackup descriptor stale.
+    copper = [row["canonical"] for row in current["layers"] if row["type"] == "copper"]
+    if copper != [row[1] for row in table if row[1].endswith(".Cu")]:
+        return _failure(
+            "Stackup does not match enabled copper layers",
+            "Update the physical stackup in Board Setup and retry",
+        )
+    for row in current["layers"]:
+        if "canonical" not in row:
+            continue
+        token = row["canonical"]
+        layer = names.get(token)
+        if layer is None:
+            # Disabled non-copper layers can remain in the physical stackup.
+            continue
+        row["layerId"] = layer[0]
+        row["canonical"] = {"F.SilkS": "F.Silkscreen", "B.SilkS": "B.Silkscreen"}.get(token, token)
+        row["name"] = layer[3] if len(layer) > 3 else row["canonical"]
+    if params.get("expected") is not None:
+        return compare_stackup(current, params)
+    return current
 
 
 def _param_number(

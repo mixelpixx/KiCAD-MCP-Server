@@ -350,8 +350,8 @@ class IPCBackend(KiCADBackend):
         Connect to running KiCAD instance via IPC.
 
         Args:
-            socket_path: Optional socket path. If not provided, will try common locations.
-                        Use format: ipc:///tmp/kicad/api.sock
+            socket_path: IPC address such as ipc:///tmp/kicad/api.sock. Defaults to
+                        KICAD_API_SOCKET, then auto-detection if neither is set.
 
         Returns:
             True if connection successful
@@ -365,7 +365,8 @@ class IPCBackend(KiCADBackend):
 
             logger.info("Connecting to KiCAD via IPC...")
 
-            # Try to connect with provided path or auto-detect
+            # A default socket may belong to a different open board.
+            socket_path = socket_path or os.environ.get("KICAD_API_SOCKET")
             socket_paths_to_try = []
             if socket_path:
                 socket_paths_to_try.append(socket_path)
@@ -1653,48 +1654,62 @@ class IPCBoardAPI(BoardAPI):
 
         The track appears immediately in the KiCAD UI. Raises InvalidLayerError,
         before anything is added, for a layer that is not enabled copper.
+        An unknown net name raises IPCRequestError.
         """
-        track_layer = _copper_layer(self._get_board(), layer)
+        return self.add_track_path([(start_x, start_y), (end_x, end_y)], width, layer, net_name)
+
+    def add_track_path(
+        self,
+        points: List[Tuple[float, float]],
+        width: float,
+        layer: str,
+        net_name: Optional[str],
+    ) -> bool:
+        """Add all segments of a trace in a single undo step."""
+        board = self._get_board()
+        track_layer = _copper_layer(board, layer)
+        net = None
+        if net_name:
+            net = next((n for n in board.get_nets() if n.name == net_name), None)
+            if net is None:
+                raise IPCRequestError(f"No net named {net_name!r} on the board")
+
         try:
             from kipy.board_types import Track
             from kipy.geometry import Vector2
             from kipy.util.units import from_mm
 
-            board = self._get_board()
+            vertices = [Vector2.from_xy(from_mm(x), from_mm(y)) for x, y in points]
+            tracks = []
+            for start, end in zip(vertices, vertices[1:]):
+                track = Track()
+                track.start = start
+                track.end = end
+                track.width = from_mm(width)
+                track.layer = track_layer  # type: ignore[assignment]  # a BoardLayer value
+                if net is not None:
+                    track.net = net
+                tracks.append(track)
 
-            # Create track
-            track = Track()
-            track.start = Vector2.from_xy(from_mm(start_x), from_mm(start_y))
-            track.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
-            track.width = from_mm(width)
-
-            track.layer = track_layer  # type: ignore[assignment]  # a BoardLayer value
-
-            # Set net if specified
-            if net_name:
-                nets = board.get_nets()
-                for net in nets:
-                    if net.name == net_name:
-                        track.net = net
-                        break
-
-            # Add track with transaction
             commit = board.begin_commit()
-            board.create_items(track)
-            board.push_commit(commit, "Added track")
+            try:
+                board.create_items(tracks[0] if len(tracks) == 1 else tracks)
+                board.push_commit(commit, "Added track")
+            except Exception:
+                board.drop_commit(commit)
+                raise
 
             self._notify(
                 "track_added",
                 {
-                    "start": {"x": start_x, "y": start_y},
-                    "end": {"x": end_x, "y": end_y},
+                    "start": {"x": points[0][0], "y": points[0][1]},
+                    "end": {"x": points[-1][0], "y": points[-1][1]},
                     "width": width,
                     "layer": layer,
                     "net": net_name,
                 },
             )
-
-            logger.info(f"Added track from ({start_x}, {start_y}) to ({end_x}, {end_y}) mm")
+            logger.info(f"Added {len(tracks)} track segment(s) from {points[0]} to {points[-1]} mm")
             return True
 
         except Exception as e:
