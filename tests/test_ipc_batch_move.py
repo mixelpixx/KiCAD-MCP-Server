@@ -13,8 +13,9 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
-def board(tmp_path):
+def board(tmp_path, monkeypatch):
     api = MagicMock()
+    monkeypatch.setattr("utils.ipc_snapshot._snapshot_board", lambda board: (MagicMock(), board))
     api.document.project.path = str(tmp_path)
     api.document.board_filename = "test.kicad_pcb"
     path = tmp_path / api.document.board_filename
