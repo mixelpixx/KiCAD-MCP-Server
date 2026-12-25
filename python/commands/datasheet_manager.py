@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from utils.sexpr_format import QUOTED_VALUE, paren_delta, unescape_sexpr_string
+from utils.sexpr_format import QUOTED_VALUE, QUOTED_VALUE_SKIP, paren_delta, unescape_sexpr_string
 
 logger = logging.getLogger("kicad_interface")
 
@@ -208,7 +208,7 @@ class DatasheetManager:
                         url = LCSC_DATASHEET_URL.format(lcsc=lcsc_norm)
                         if not dry_run:
                             new_lines[ds_line] = re.sub(
-                                r'(property\s+"Datasheet"\s+)"[^"]*"',
+                                r'(property\s+"Datasheet"\s+)' + QUOTED_VALUE_SKIP,
                                 f'\\1"{url}"',
                                 new_lines[ds_line],
                             )

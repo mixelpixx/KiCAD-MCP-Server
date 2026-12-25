@@ -98,6 +98,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Schematic field edits keep values with escaped quotes intact.** Field
+  writes matched a quoted value only up to its first escaped quote. Changing a
+  field that held one (every power symbol's Description) with
+  `edit_schematic_component` spliced the new value into the old one, left the
+  `.kicad_sch` unparseable and still reported success. The same writes made
+  `replace_schematic_component` fail on a swap from `power:GND` to
+  `power:+3V3`, and a label move on such a field did nothing. Field writes now
+  match the whole quoted value, `edit_schematic_component` refuses to write a
+  file that would not parse, and a power-symbol swap takes the new symbol's
+  Value and Description.
 - **Live edits no longer go to the file while KiCad is busy.** When KiCad
   stopped answering for a few seconds, for example behind a dialog, `route_trace`
   and other live-board tools edited the file on disk and reported success. KiCad's

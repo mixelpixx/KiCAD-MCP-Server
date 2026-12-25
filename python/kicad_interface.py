@@ -248,6 +248,7 @@ from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
 from utils.platform_helper import PlatformHelper
 from utils.project_settings_guard import preserve_project_settings
+from utils.sexpr_format import QUOTED_VALUE_SKIP
 from utils.subprocess_flags import windows_no_console_flags
 
 from utils import interactive_schematic
@@ -3208,7 +3209,7 @@ class KiCADInterface(SchematicHandlersMixin):
             if new_value is not None:
                 escaped = self._escape_sexpr_string(str(new_value))
                 block = re.sub(
-                    r'(\(property\s+"' + re.escape(name) + r'"\s+)"[^"]*"',
+                    r'(\(property\s+"' + re.escape(name) + r'"\s+)' + QUOTED_VALUE_SKIP,
                     rf'\1"{escaped}"',
                     block,
                     count=1,
@@ -3218,7 +3219,9 @@ class KiCADInterface(SchematicHandlersMixin):
                 pos_match = re.search(
                     r'(\(property\s+"'
                     + re.escape(name)
-                    + r'"\s+"[^"]*"\s+\(at\s+)([\d\.\-]+)\s+([\d\.\-]+)\s+([\d\.\-]+)(\s*\))',
+                    + r'"\s+'
+                    + QUOTED_VALUE_SKIP
+                    + r"\s+\(at\s+)([\d\.\-]+)\s+([\d\.\-]+)\s+([\d\.\-]+)(\s*\))",
                     block,
                 )
                 if pos_match:
