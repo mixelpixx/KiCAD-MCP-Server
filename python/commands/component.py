@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
+from commands.alignment import plan_alignment
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
 from utils.airwires import estimate_airwires
@@ -1694,11 +1695,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
 
             references = params.get("references", [])
-            alignment = params.get("alignment", "horizontal")  # horizontal, vertical, or edge
-            distribution = params.get("distribution", "none")  # none, equal, or spacing
-            spacing = params.get("spacing")
-
-            if not references or len(references) < 2:
+            if (
+                not isinstance(references, list)
+                or len(set(references)) != len(references)
+                or len(references) < 2
+            ):
                 return {
                     "success": False,
                     "message": "Missing references",
@@ -1717,26 +1718,38 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 components.append(module)
 
-            # Perform alignment based on selected option
-            if alignment == "horizontal":
-                self._align_components_horizontally(components, distribution, spacing)
-            elif alignment == "vertical":
-                self._align_components_vertically(components, distribution, spacing)
-            elif alignment == "edge":
-                edge = params.get("edge")
-                if not edge:
-                    return {
-                        "success": False,
-                        "message": "Missing edge parameter",
-                        "errorDetails": "Edge parameter is required for edge alignment",
-                    }
-                self._align_components_to_edge(components, edge)
-            else:
-                return {
-                    "success": False,
-                    "message": "Invalid alignment option",
-                    "errorDetails": "Alignment must be 'horizontal', 'vertical', or 'edge'",
-                }
+            def bounds():
+                box = self.board.GetBoardEdgesBoundingBox()
+                return box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom()
+
+            by_ref = dict(zip(references, components))
+            original = {ref: fp.GetPosition() for ref, fp in by_ref.items()}
+            points = {ref: (pos.x, pos.y) for ref, pos in original.items()}
+            alignment, distribution, targets = plan_alignment(points, params, bounds)
+            changes = {}
+            for ref, target in targets.items():
+                if target != points[ref]:
+                    if by_ref[ref].IsLocked():
+                        raise ValueError(f"Component is locked: {ref}")
+                    changes[ref] = pcbnew.VECTOR2I(*target)
+            applied = []
+            try:
+                for ref, position in changes.items():
+                    applied.append(ref)
+                    by_ref[ref].SetPosition(position)
+            except Exception as exc:
+                unconfirmed = []
+                for ref in reversed(applied):
+                    try:
+                        by_ref[ref].SetPosition(original[ref])
+                    except Exception:
+                        unconfirmed.append(ref)
+                if unconfirmed:
+                    raise RuntimeError(
+                        f"{exc}; rollback unconfirmed for {', '.join(unconfirmed)}"
+                    ) from exc
+                raise
+            components = [by_ref[ref] for ref in targets]
 
             # Prepare result data
             aligned_components = []

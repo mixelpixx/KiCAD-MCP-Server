@@ -717,21 +717,43 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "align_components",
-    "Align multiple PCB components horizontally, vertically or on a grid with optional spacing.",
+    "Align footprint anchors horizontally, vertically, on a grid or 2 mm inside a board edge. Live edits are not saved.",
     {
-      references: z.array(z.string()).describe("Array of component references to align"),
-      alignmentType: z.enum(["horizontal", "vertical", "grid"]).describe("Type of alignment"),
-      spacing: z.number().optional().describe("Spacing between components in mm"),
-      referenceComponent: z.string().optional().describe("Reference component for alignment"),
+      references: z.array(z.string().min(1)).min(2).describe("Distinct footprint references"),
+      alignmentType: z
+        .enum(["horizontal", "vertical", "grid", "edge"])
+        .optional()
+        .describe("Default: horizontal"),
+      direction: z
+        .enum(["horizontal", "vertical", "grid", "edge"])
+        .optional()
+        .describe("Alias of alignmentType"),
+      alignment: z
+        .enum(["horizontal", "vertical", "grid", "edge"])
+        .optional()
+        .describe("Alias of alignmentType"),
+      distribution: z
+        .enum(["none", "equal", "spacing"])
+        .optional()
+        .describe("Defaults to spacing when spacing is supplied, otherwise none"),
+      edge: z
+        .enum(["left", "right", "top", "bottom"])
+        .optional()
+        .describe("Required for edge alignment"),
+      spacing: z
+        .number()
+        .positive()
+        .optional()
+        .describe("Pitch in mm; required for grid or fixed spacing"),
+      referenceComponent: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Selected anchor to keep fixed; not applicable to edge alignment"),
     },
-    async ({ references, alignmentType, spacing, referenceComponent }) => {
-      logger.debug(`Aligning components: ${references.join(", ")}`);
-      const result = await callKicadScript("align_components", {
-        references,
-        alignmentType,
-        spacing,
-        referenceComponent,
-      });
+    async (args) => {
+      logger.debug(`Aligning components: ${args.references.join(", ")}`);
+      const result = await callKicadScript("align_components", args);
 
       return {
         content: [

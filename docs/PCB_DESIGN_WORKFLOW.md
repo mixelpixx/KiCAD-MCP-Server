@@ -118,6 +118,17 @@ Align all resistors horizontally.
 
 **Tools:** `move_component`, `align_components`
 
+For `align_components`, supply at least two distinct `references`. Use
+`alignmentType` (`direction` and `alignment` are aliases). Horizontal and
+vertical alignment use the mean cross-axis position unless `referenceComponent`
+names a selected anchor to keep fixed. `distribution: equal` distributes along
+the existing span; a positive `spacing` in mm selects fixed pitch by default.
+`grid` snaps to that pitch relative to the origin or selected anchor. For `edge`,
+choose `left`, `right`, `top` or `bottom` in `edge` (2 mm inside the Edge.Cuts
+bounding box). This aligns anchors, not courtyards; check clearance separately.
+Live IPC edits are one undo step, not saved automatically. Inspect changed
+footprints before saving because of KiCad IPC limitations (#569).
+
 ### Route Traces
 
 **Preferred approach -- pad-to-pad routing:**

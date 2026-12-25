@@ -1186,27 +1186,53 @@ COMPONENT_TOOLS = [
     {
         "name": "align_components",
         "title": "Align Components",
-        "description": "Aligns multiple components horizontally or vertically.",
+        "description": "Align footprint anchors horizontally, vertically, on a grid or 2 mm inside a board edge. Live edits are not saved.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "references": {
                     "type": "array",
                     "description": "Array of component reference designators to align",
-                    "items": {"type": "string"},
+                    "items": {"type": "string", "minLength": 1},
                     "minItems": 2,
+                },
+                "alignmentType": {
+                    "type": "string",
+                    "enum": ["horizontal", "vertical", "grid", "edge"],
+                    "description": "Default: horizontal",
+                },
+                "alignment": {
+                    "type": "string",
+                    "enum": ["horizontal", "vertical", "grid", "edge"],
+                    "description": "Alias of alignmentType",
                 },
                 "direction": {
                     "type": "string",
-                    "enum": ["horizontal", "vertical"],
-                    "description": "Alignment direction",
+                    "enum": ["horizontal", "vertical", "grid", "edge"],
+                    "description": "Alias of alignmentType",
+                },
+                "distribution": {
+                    "type": "string",
+                    "enum": ["none", "equal", "spacing"],
+                    "description": "Defaults to spacing when spacing is supplied, otherwise none",
+                },
+                "edge": {
+                    "type": "string",
+                    "enum": ["left", "right", "top", "bottom"],
+                    "description": "Required for edge alignment",
+                },
+                "referenceComponent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Selected anchor to keep fixed; not applicable to edge alignment",
                 },
                 "spacing": {
                     "type": "number",
-                    "description": "Spacing between components in mm (optional, for even distribution)",
+                    "exclusiveMinimum": 0,
+                    "description": "Pitch in mm; required for grid or fixed spacing",
                 },
             },
-            "required": ["references", "direction"],
+            "required": ["references"],
         },
     },
     {
