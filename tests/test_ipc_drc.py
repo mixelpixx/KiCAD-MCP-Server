@@ -25,6 +25,10 @@ def setup(tmp_path, monkeypatch):
     obj.ipc_board_api = IPCBoardAPI(None, lambda *_: None)
     b = MagicMock()
     b.document = NS(project=NS(path=str(tmp_path)), board_filename=path.name)
+    snapshot_board = MagicMock()
+    monkeypatch.setattr(
+        "utils.ipc_snapshot._snapshot_board", lambda source: (MagicMock(), snapshot_board)
+    )
     obj.ipc_board_api._board = b
     obj.use_ipc = True
     obj.board = None
@@ -40,7 +44,8 @@ def setup(tmp_path, monkeypatch):
         p.write_text("live")
         p.with_suffix(".kicad_pro").write_text("project")
 
-    b.save_as.side_effect = save
+    b.snapshot_board = snapshot_board
+    b.snapshot_board.save_as.side_effect = save
     calls = []
 
     def cli(cmd, **kw):
@@ -145,9 +150,9 @@ def test_routing(setup, command, mode):
     elif mode == "changed":
         b.document.board_filename = "other.kicad_pcb"
     elif mode == "snapshot":
-        b.save_as.side_effect = IPCConnectionError("lost")
+        b.snapshot_board.save_as.side_effect = IPCConnectionError("lost")
     elif mode == "missing_project":
-        b.save_as.side_effect = None
+        b.snapshot_board.save_as.side_effect = None
     else:
         obj.session_backend = "ipc"
         obj.session_board_path = str(p.parent / "other.kicad_pcb")
@@ -157,7 +162,7 @@ def test_routing(setup, command, mode):
     else:
         assert not r["success"] and not r.get("_no_open_document"), r
     if mode not in ("snapshot", "missing_project"):
-        b.save_as.assert_not_called()
+        b.snapshot_board.save_as.assert_not_called()
     assert not calls
 
 
@@ -218,7 +223,7 @@ def test_pinned_drc_fallback(setup, monkeypatch, command, mode, target):
     if command == "run_drc":
         params["reportPath"] = str(report)
     result = obj.handle_command(command, params)
-    live.save_as.assert_not_called()
+    live.snapshot_board.save_as.assert_not_called()
     assert other.read_text() == "other" and path.read_text() == "saved"
     assert not (path.parent / "other_drc_violations.json").exists()
     if target == "same_board":
@@ -269,6 +274,6 @@ def test_reject_mismatched_target(setup, monkeypatch, command, mode, key):
     else:
         handler.assert_called_once_with(params)
     cli.assert_not_called()
-    board.save_as.assert_not_called()
+    board.snapshot_board.save_as.assert_not_called()
     assert not result["success"] and "match" in result["message"].lower(), result
     assert not report.exists() and not list(path.parent.glob("*_drc_violations.json"))

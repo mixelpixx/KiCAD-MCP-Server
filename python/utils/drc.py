@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from utils.ipc_snapshot import board_snapshot
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.subprocess_flags import windows_no_console_flags
 
@@ -387,9 +388,7 @@ def live_drc(
 ) -> Dict[str, Any]:
     if not original.is_absolute() or original.suffix.lower() != ".kicad_pcb":
         raise ValueError("Expected an absolute PCB document path")
-    with tempfile.TemporaryDirectory(prefix="kicad-drc-") as folder:
-        copy = Path(folder) / original.name
-        board.save_as(str(copy), include_project=True)
+    with board_snapshot(board, include_project=True) as copy:
         if not copy.with_suffix(".kicad_pro").is_file():
             raise ValueError("Missing project in IPC snapshot")
         rules = original.with_suffix(".kicad_dru")
@@ -412,7 +411,7 @@ def live_drc(
                 _copy_sheets(root, copy.parent)
         report = options.get("reportPath")
         if report:
-            options["reportPath"] = str(Path(folder) / "report.rpt")
+            options["reportPath"] = str(copy.parent / "report.rpt")
         result = DrcRunner().run_file(str(copy), options)
         if not result.get("success"):
             return result
