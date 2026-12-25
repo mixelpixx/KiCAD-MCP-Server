@@ -1523,7 +1523,7 @@ ROUTING_TOOLS = [
     {
         "name": "route_trace",
         "title": "Route PCB Trace",
-        "description": "Routes a copper trace between two points or pads on a specified layer.",
+        "description": "Routes a copper trace through the given waypoints on a single layer.",
         "inputSchema": {
             "type": "object",
             "properties": {
