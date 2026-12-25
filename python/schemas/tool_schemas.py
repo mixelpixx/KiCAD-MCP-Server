@@ -2465,8 +2465,11 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "get_drc_violations",
         "title": "Get DRC Violations",
-        "description": "Returns a list of design rule violations from the most recent DRC run.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Run a fresh DRC and return violations, optionally filtered by severity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"severity": {"type": "string", "enum": ["error", "warning", "all"]}},
+        },
     },
     {
         "name": "assign_net_to_class",

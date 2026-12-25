@@ -136,6 +136,7 @@ describe("KICAD_MCP_COMMAND_TIMEOUT_MS", () => {
     const env = { KICAD_MCP_COMMAND_TIMEOUT_MS: "1000" };
     expect(computeCommandTimeout("get_board_info", {}, env)).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     expect(computeCommandTimeout("run_drc", {}, env)).toBe(LONG_COMMAND_TIMEOUT_MS);
+    expect(computeCommandTimeout("get_drc_violations", {}, env)).toBe(LONG_COMMAND_TIMEOUT_MS);
   });
 
   it("ignores values that are not positive numbers", () => {
