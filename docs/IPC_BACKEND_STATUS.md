@@ -61,6 +61,7 @@ The following MCP commands have IPC handlers:
 | `get_layer_list`           | `_ipc_get_layer_list`           | Implemented          |
 | `place_component`          | `_ipc_place_component`          | Implemented (hybrid) |
 | `move_component`           | `_ipc_move_component`           | Implemented          |
+| `batch_move_components`    | `_ipc_batch_move_components`    | Implemented          |
 | `rotate_component`         | `_ipc_rotate_component`         | Implemented          |
 | `delete_component`         | `_ipc_delete_component`         | Implemented          |
 | `get_component_list`       | `_ipc_get_component_list`       | Implemented          |
@@ -238,6 +239,14 @@ until it is reopened:
 The runtime-reconnect workflow above still applies when **no project is
 loaded** — connectivity upgrades are only restricted once a board is open.
 
+`batch_move_components` validates all references before moving anything. `dryRun`
+does not start a commit. Side changes require kicad-python 0.8+ and KiCad 10.0.6+.
+The batch creates one undo step. Side changes use a discarded preview commit
+before applying the final placement. File mode saves by default. Live IPC leaves
+edits unsaved unless `save: true` is explicit because of #569 below. Saving
+includes other unsaved editor edits. If the file cannot be verified against a
+snapshot, the moves remain in the editor and `saved` is false.
+
 ### Board Commands Without an IPC Route (issue #606)
 
 Only the commands in `IPC_CAPABLE_COMMANDS` edit the board open in KiCad. The
@@ -250,8 +259,7 @@ KiCad has the board open without an `open_project`):
   commands do.
 - a board **edit** with no IPC route is refused before it runs, so neither the
   server's copy nor the file changes. The reply names the IPC-capable tool
-  that does the same job where there is one (`move_component` for
-  `batch_move_components`, `place_component` for `place_component_array`,
+  that does the same job where there is one (`place_component` for `place_component_array`,
   `route_trace` for `route_differential_pair`); otherwise, to work on the
   file, save the board, close it in KiCad and call `open_project`. A preview
   (`dryRun`, or `suggest_placement` without `apply`) still runs, as a read.
@@ -314,7 +322,7 @@ Run the test script to verify IPC functionality:
 6. **SWIG-pinned sessions stay SWIG**: after `create_project`/`open_project`
    runs on SWIG, the session does not switch to IPC mid-project (see Session
    Pinning above) — reopen the project while it is open in the GUI to use IPC
-7. **Footprint updates lose data inside KiCad** (#569): `move_component`,
+7. **Footprint updates lose data inside KiCad** (#569): `move_component`, `batch_move_components`,
    `rotate_component`, `set_footprint_type` and `add_component_3d_model` send
    each footprint back with `UpdateItems`, and KiCad rebuilds it from that
    message. It drops what the message does not carry: the `(units ...)`

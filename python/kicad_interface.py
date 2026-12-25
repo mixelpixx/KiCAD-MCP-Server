@@ -947,6 +947,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_origin": "_ipc_get_board_origin",
         # Component commands
         "place_component": "_ipc_place_component",
+        "batch_move_components": "_ipc_batch_move_components",
         "move_component": "_ipc_move_component",
         "rotate_component": "_ipc_rotate_component",
         "delete_component": "_ipc_delete_component",
@@ -970,6 +971,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # footprint data inside KiCad (#569). Their replies carry a warning.
     IPC_FOOTPRINT_UPDATE_COMMANDS = {
         "move_component",
+        "batch_move_components",
         "rotate_component",
         "set_footprint_type",
         "add_component_3d_model",
@@ -1031,6 +1033,8 @@ class KiCADInterface(SchematicHandlersMixin):
                 for d in result.get("details") or []
                 if isinstance(d, dict) and d.get("added")
             ]
+        elif command == "batch_move_components":
+            references = [row["reference"] for row in result.get("moved", [])]
         else:
             reference = params.get("reference", params.get("componentId", ""))
             references = [str(reference)] if reference else []
@@ -1040,6 +1044,11 @@ class KiCADInterface(SchematicHandlersMixin):
             version = backend.running_kicad_version()
         warning = footprint_update_loss_warning(version, references)
         if warning:
+            if command == "batch_move_components" and params.get("save") is True:
+                warning = (
+                    "IPC footprint rewrites may lose pad fabrication attributes and stroke "
+                    "styles (#569). A save was requested; check the board file and editor."
+                )
             result.setdefault("warnings", []).append(warning)
 
     @staticmethod
@@ -1319,6 +1328,12 @@ class KiCADInterface(SchematicHandlersMixin):
                 pinned_ipc = getattr(self, "session_backend", None) == "ipc"
                 disconnected = pinned_ipc and not self._ipc_session_alive()
                 # Never downgrade a pinned origin write on an ambiguous disconnect.
+                if (
+                    command == "batch_move_components"
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {"success": False, "message": "Live PCB unavailable; no batch applied"}
                 if (
                     command == "set_board_origin"
                     and pinned_ipc
@@ -1647,7 +1662,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "align_components",
         "assign_net_to_class",
         "autoroute",
-        "batch_move_components",
         "copy_routing_pattern",
         "create_netclass",
         "duplicate_component",
@@ -1676,7 +1690,6 @@ class KiCADInterface(SchematicHandlersMixin):
 
     # The IPC-capable way to do what a refused edit does, named in the refusal.
     _IPC_ALTERNATIVES = {
-        "batch_move_components": "move_component for each component",
         "place_component_array": "place_component for each position",
         "route_differential_pair": "route_trace for each trace of the pair",
     }
@@ -2736,25 +2749,25 @@ class KiCADInterface(SchematicHandlersMixin):
         state = self._dirty_state(board_path)
         return {"success": True, "boardPath": board_path, **state}
 
-    def _handle_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Batch move wrapper that preserves the external-edit save guard."""
-        if getattr(self, "session_backend", None) == "ipc" and not self._ipc_session_alive():
-            self._downgrade_session_to_swig()
+    def _ipc_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_batch_move import batch_move
 
-        # The IPC BoardAPI currently exposes only single-component moves, each
-        # with its own commit. Falling through to ComponentCommands here would
-        # mutate the stale SWIG copy while an IPC session owns the live board.
-        # Refuse rather than violate the tool's all-or-nothing contract.
-        if getattr(self, "use_ipc", False) and self._session_allows_ipc():
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and not self._ipc_board_path_matches(pinned):
             return {
                 "success": False,
-                "message": "batch_move_components is unavailable for an IPC-owned session",
-                "errorDetails": (
-                    "Use move_component for each component while KiCad IPC owns the board, "
-                    "or reopen the board in a SWIG-owned session for transactional batch moves."
-                ),
-                "sessionBackend": getattr(self, "session_backend", None),
+                "message": "The live PCB does not match the pinned board; no batch applied",
             }
+        try:
+            board = self.ipc_board_api._get_board()
+        except Exception as exc:
+            return {"success": False, "message": "Cannot access live PCB", "errorDetails": str(exc)}
+        return batch_move(board, params)
+
+    def _handle_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """File-mode batch move with the external-edit save guard."""
+        if getattr(self, "use_ipc", False) and self._session_allows_ipc():
+            return {"success": False, "message": "Live board API unavailable; no batch applied"}
 
         save = bool(params.get("save", True)) and not bool(params.get("dryRun", False))
         board_path = self._authoritative_board_path()
