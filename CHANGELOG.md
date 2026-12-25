@@ -6,6 +6,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live courtyard checks (#703).** `check_courtyard_overlaps` includes unsaved
+  placements and Edge.Cuts inside footprints. Live courtyard bounds are approximate.
+
 - **More tools work on the board open in KiCad (#681).** With KiCad running and
   the board open, these now read or edit it over IPC, unsaved changes included:
   - `get_component_list`, `get_component_properties`, `get_component_geometry`
