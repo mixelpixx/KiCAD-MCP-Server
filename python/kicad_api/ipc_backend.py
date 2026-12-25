@@ -367,10 +367,10 @@ class IPCBackend(KiCADBackend):
             logger.info("Connecting to KiCAD via IPC...")
 
             # A default socket may belong to a different open board.
-            socket_path = socket_path or os.environ.get("KICAD_API_SOCKET")
+            selected_socket = socket_path or os.environ.get("KICAD_API_SOCKET")
             socket_paths_to_try = []
-            if socket_path:
-                socket_paths_to_try.append(socket_path)
+            if selected_socket:
+                socket_paths_to_try.append(selected_socket)
             else:
                 # Common socket locations (Unix-like systems only)
                 # Windows uses named pipes, handled by auto-detect
@@ -397,7 +397,9 @@ class IPCBackend(KiCADBackend):
                     logger.debug(f"Failed to connect via {path or 'auto-detect'}: {e}")
                     continue
             else:
-                # None of the paths worked
+                if selected_socket:
+                    source = "socket_path" if socket_path else "KICAD_API_SOCKET"
+                    raise ConnectionError(f"{source}={selected_socket!r}: {last_error}")
                 raise ConnectionError(f"Could not connect to KiCAD IPC: {last_error}")
 
             # Get version info

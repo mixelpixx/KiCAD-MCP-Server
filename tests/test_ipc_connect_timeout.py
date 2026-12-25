@@ -72,11 +72,32 @@ def test_connect_prefers_the_selected_instance(monkeypatch, explicit):
     client.assert_called_once_with(socket_path=explicit or "ipc:///selected.sock")
 
 
-def test_connect_does_not_try_other_instances_when_selected_socket_is_down(monkeypatch):
+@pytest.mark.parametrize("explicit", [None, "ipc:///explicit.sock"])
+def test_connect_does_not_try_other_instances_when_selected_socket_is_down(monkeypatch, explicit):
     client = Mock(side_effect=OSError("connection refused"))
     monkeypatch.setitem(sys.modules, "kipy", SimpleNamespace(KiCad=client))
     monkeypatch.setenv("KICAD_API_SOCKET", "ipc:///closed.sock")
 
-    with pytest.raises(IPCConnectionError, match="connection refused"):
+    with pytest.raises(IPCConnectionError, match="connection refused") as exc:
+        IPCBackend().connect(explicit)
+    selected = explicit or "ipc:///closed.sock"
+    client.assert_called_once_with(socket_path=selected)
+    message = str(exc.value)
+    assert selected in message
+    if explicit:
+        assert "socket_path" in message
+        assert "KICAD_API_SOCKET" not in message
+        assert "ipc:///closed.sock" not in message
+    else:
+        assert "KICAD_API_SOCKET" in message
+
+
+def test_connect_does_not_blame_an_empty_socket_setting(monkeypatch):
+    client = Mock(side_effect=OSError("connection refused"))
+    monkeypatch.setitem(sys.modules, "kipy", SimpleNamespace(KiCad=client))
+    monkeypatch.setenv("KICAD_API_SOCKET", "")
+
+    with pytest.raises(IPCConnectionError, match="connection refused") as exc:
         IPCBackend().connect()
-    client.assert_called_once_with(socket_path="ipc:///closed.sock")
+    client.assert_called_with()
+    assert "KICAD_API_SOCKET" not in str(exc.value)

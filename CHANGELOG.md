@@ -108,7 +108,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
   sent no size or line width over IPC, so KiCad drew nothing.
 - **`KICAD_API_SOCKET` is respected on Linux and macOS.** The server tried the
   default sockets first and could connect to another open KiCad. If the selected
-  socket cannot be reached, it no longer falls back to a different one.
+  socket cannot be reached, it no longer falls back to a different one. The
+  error names the address and whether it came from `KICAD_API_SOCKET` or
+  the `socket_path` argument.
 
 - **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
   `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages
