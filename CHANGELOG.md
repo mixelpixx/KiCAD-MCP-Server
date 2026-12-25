@@ -65,6 +65,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
+  `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages
+  path on every platform, and each KiCad that `launch_kicad_ui` started
+  inherited it. Only Windows gets that fallback now; elsewhere the variable
+  stays unset.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the
