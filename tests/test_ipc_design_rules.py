@@ -10,7 +10,7 @@ from kicad_api.ipc_backend import IPCBoardAPI
 
 
 @pytest.fixture
-def iface():
+def iface(monkeypatch):
     from kicad_interface import KiCADInterface
 
     obj = KiCADInterface.__new__(KiCADInterface)
@@ -19,7 +19,12 @@ def iface():
     obj.ipc_board_api = IPCBoardAPI(None, lambda *_: None)
     board = MagicMock()
     board.document = NS(project=NS(path="/"), board_filename="board.kicad_pcb")
+    snapshot_board = MagicMock()
+    monkeypatch.setattr(
+        "utils.ipc_snapshot._snapshot_board", lambda source: (MagicMock(), snapshot_board)
+    )
     obj.ipc_board_api._board = board
+    board.snapshot_board = snapshot_board
     obj.use_ipc = True
     obj.board = None
     obj._try_enable_ipc_backend = lambda force=False: False
@@ -59,10 +64,12 @@ def test_snapshot(iface, project):
     def save(filename, include_project):
         assert include_project is True
         paths.append(Path(filename))
+        Path(filename).write_bytes(b"live")
+
         paths[0].with_suffix(".kicad_pro").write_text(json.dumps(project), encoding="utf-8-sig")
 
     board = iface.ipc_board_api._board
-    board.save_as.side_effect = save
+    board.snapshot_board.save_as.side_effect = save
     result = iface.handle_command("get_design_rules", {})
     assert result["success"] and result["_realtime"], result
     assert result["routingSizesSource"] == "Default netclass"
@@ -93,9 +100,10 @@ def test_invalid_snapshot(iface, project, bad):
     project["board"]["design_settings"]["rules"]["min_clearance"] = bad
 
     def save(filename, include_project):
+        Path(filename).write_bytes(b"live")
         Path(filename).with_suffix(".kicad_pro").write_text(json.dumps(project))
 
-    iface.ipc_board_api._board.save_as.side_effect = save
+    iface.ipc_board_api._board.snapshot_board.save_as.side_effect = save
     result = iface.handle_command("get_design_rules", {})
     assert not result["success"] and "min_clearance" in result["errorDetails"]
 
@@ -107,7 +115,7 @@ def test_missing_project(iface):
 def test_connection_error_saving_snapshot_does_not_fall_back(iface):
     from kicad_api.base import ConnectionError as IPCConnectionError
 
-    save_as = iface.ipc_board_api._board.save_as
+    save_as = iface.ipc_board_api._board.snapshot_board.save_as
     save_as.side_effect = IPCConnectionError("snapshot failed")
     result = iface.handle_command("get_design_rules", {})
     save_as.assert_called_once()
@@ -129,11 +137,11 @@ def test_routing(iface, mode):
     elif mode == "changed":
         board.document.board_filename = "other.kicad_pcb"
     else:
-        board.save_as.side_effect = RuntimeError("read failed")
+        board.snapshot_board.save_as.side_effect = RuntimeError("read failed")
     result = iface.handle_command("get_design_rules", {})
     if mode in ("closed", "lost"):
         assert result["source"] == "file" and not result["_realtime"]
     else:
         assert not result["success"]
     if mode != "error":
-        board.save_as.assert_not_called()
+        board.snapshot_board.save_as.assert_not_called()

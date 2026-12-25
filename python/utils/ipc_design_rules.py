@@ -2,9 +2,9 @@
 
 import json
 import math
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Dict
+
+from utils.ipc_snapshot import board_snapshot
 
 _LIMITS = {
     "clearance": "min_clearance",
@@ -32,9 +32,7 @@ def _mm(settings: Dict[str, Any], key: str) -> float:
 
 def live_design_rules(board: Any) -> Dict[str, Any]:
     # SaveCopyOfDocument serializes the open project without saving the original.
-    with TemporaryDirectory(prefix="kicad-rules-") as folder:
-        copy = Path(folder) / "snapshot.kicad_pcb"
-        board.save_as(str(copy), include_project=True)
+    with board_snapshot(board, include_project=True) as copy:
         project_path = copy.with_suffix(".kicad_pro")
         if not project_path.is_file():
             raise ValueError("KiCad did not include project settings in the snapshot")

@@ -9,7 +9,6 @@ import shutil
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-import pcbnew
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.subprocess_flags import windows_no_console_flags
 
@@ -36,7 +35,7 @@ def _plot_file_name(plotter: Any, board: Any, output_path: str, base_name: str, 
 class ExportCommands:
     """Handles export-related KiCAD operations"""
 
-    def __init__(self, board: Optional[pcbnew.BOARD] = None):
+    def __init__(self, board: Optional[Any] = None):
         """Initialize with optional board instance"""
         self.board = board
 
@@ -73,6 +72,8 @@ class ExportCommands:
             os.makedirs(output_dir, exist_ok=True)
 
             # Create plot controller
+            import pcbnew
+
             plotter = pcbnew.PLOT_CONTROLLER(self.board)
 
             # Set up plot options
@@ -219,6 +220,8 @@ class ExportCommands:
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
             # Create plot controller
+            import pcbnew
+
             plotter = pcbnew.PLOT_CONTROLLER(self.board)
 
             # Set up plot options
@@ -337,6 +340,8 @@ class ExportCommands:
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
             # Create plot controller
+            import pcbnew
+
             plotter = pcbnew.PLOT_CONTROLLER(self.board)
 
             # Set up plot options
@@ -550,10 +555,54 @@ class ExportCommands:
                 "errorDetails": str(e),
             }
 
-    def export_bom(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    @staticmethod
+    def _ipc_bom_rows(board: Any, attributes: List[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Collect a live BOM before opening the output file. Never mix in saved data."""
+        from kicad_api.ipc_backend import ipc_layer_name
+
+        # Map SWIG Get* suffixes explicitly: IPC layer IDs and attribute flags are
+        # not interchangeable with their SWIG integer representations.
+        getters = {
+            "Reference": lambda fp: fp.reference_field.text.value,
+            "Value": lambda fp: fp.value_field.text.value,
+            # Library metadata belongs to the definition, not the placed instance.
+            "Description": lambda fp: fp.definition.proto.attributes.description,
+            "Keywords": lambda fp: fp.definition.proto.attributes.keywords,
+            "DNP": lambda fp: fp.attributes.do_not_populate,
+            "OrientationDegrees": lambda fp: fp.orientation.degrees,
+            "X": lambda fp: fp.position.x,
+            "Y": lambda fp: fp.position.y,
+        }
+        # Like the file reader, skip unknown Get* suffixes.
+        selected = {name: getters[name] for name in attributes if name in getters}
+
+        rows = []
+        excluded = []
+        layers = {}
+        layer_name = getattr(board, "get_layer_name", ipc_layer_name)
+        for fp in board.get_footprints():
+            ref = fp.reference_field.text.value
+            if fp.attributes.exclude_from_bill_of_materials:
+                excluded.append(ref)
+                continue
+            if fp.layer not in layers:
+                layers[fp.layer] = layer_name(fp.layer)
+            ident = fp.definition.id
+            row = {
+                "reference": ref,
+                "value": fp.value_field.text.value,
+                "footprint": f"{ident.library}:{ident.name}" if ident.library else ident.name,
+                "layer": layers[fp.layer],
+            }
+            for name, getter in selected.items():
+                row[name] = getter(fp)
+            rows.append(row)
+        return rows, excluded
+
+    def export_bom(self, params: Dict[str, Any], *, ipc_board: Any = None) -> Dict[str, Any]:
         """Export Bill of Materials"""
         try:
-            if not self.board:
+            if ipc_board is None and not self.board:
                 return {
                     "success": False,
                     "message": "No board is loaded",
@@ -579,25 +628,27 @@ class ExportCommands:
             # Get all components, leaving out footprints marked "Exclude from
             # bill of materials" (mounting holes, logos, test points), as
             # KiCad's own BOM export does.
-            components = []
-            excluded = []
-            for module in self.board.GetFootprints():
-                if module.IsExcludedFromBOM():
-                    excluded.append(module.GetReference())
-                    continue
-                component = {
-                    "reference": module.GetReference(),
-                    "value": module.GetValue(),
-                    "footprint": module.GetFPID().GetUniStringLibId(),
-                    "layer": self.board.GetLayerName(module.GetLayer()),
-                }
-
-                # Add requested attributes
-                for attr in include_attributes:
-                    if hasattr(module, f"Get{attr}"):
-                        component[attr] = getattr(module, f"Get{attr}")()
-
-                components.append(component)
+            if ipc_board is not None:
+                components, excluded = self._ipc_bom_rows(
+                    ipc_board, [] if group_by_value else include_attributes
+                )
+            else:
+                components = []
+                excluded = []
+                for module in self.board.GetFootprints():
+                    if module.IsExcludedFromBOM():
+                        excluded.append(module.GetReference())
+                        continue
+                    component = {
+                        "reference": module.GetReference(),
+                        "value": module.GetValue(),
+                        "footprint": module.GetFPID().GetUniStringLibId(),
+                        "layer": self.board.GetLayerName(module.GetLayer()),
+                    }
+                    for attr in include_attributes:
+                        if hasattr(module, f"Get{attr}"):
+                            component[attr] = getattr(module, f"Get{attr}")()
+                    components.append(component)
 
             # Group by value if requested
             if group_by_value:

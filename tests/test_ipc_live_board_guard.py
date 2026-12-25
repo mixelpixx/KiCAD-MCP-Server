@@ -99,7 +99,8 @@ def _iface(
         "suggest_placement": edit("suggest_placement"),
         "sync_schematic_to_board": edit("sync_schematic_to_board"),
         "hierarchical_place": edit("hierarchical_place"),
-        "get_ratsnest": read("get_ratsnest"),
+        "get_board_extents": read("get_board_extents"),
+        "list_graphics": read("list_graphics"),
         "export_gerbers": read("export_gerbers"),
         "search_symbols": read("search_symbols"),
         "get_project_info": read("get_project_info"),
@@ -131,10 +132,10 @@ def test_edit_without_ipc_route_is_refused(tmp_path, session):
 
 def test_refusal_names_the_ipc_alternative(tmp_path):
     iface = _iface(tmp_path, session="ipc")
-    result = iface.handle_command("batch_move_components", {"moves": []})
+    result = iface.handle_command("route_differential_pair", {})
 
-    _refused(result, "batch_move_components")
-    assert "move_component" in result["errorDetails"]
+    _refused(result, "route_differential_pair")
+    assert "route_trace" in result["errorDetails"]
     assert iface.calls == []
 
 
@@ -160,13 +161,24 @@ def test_preview_runs_as_a_read(tmp_path, command, params):
     [
         ("suggest_placement", {"apply": True}),
         ("sync_schematic_to_board", {}),
-        ("batch_move_components", {"dryRun": True}),
     ],
 )
 def test_applying_a_preview_command_is_refused(tmp_path, command, params):
     iface = _iface(tmp_path, session="ipc")
     _refused(iface.handle_command(command, params), command)
     assert iface.calls == []
+
+
+def test_file_session_can_list_graphics_on_open_board(tmp_path):
+    iface = _iface(tmp_path, session="swig")
+    result = iface.handle_command("list_graphics", {})
+    assert result["success"] and result["_backend"] == "swig"
+    assert "board file" in result["_backend_note"]
+    wrong = iface.handle_command("list_graphics", {"boardPath": str(tmp_path / "other.kicad_pcb")})
+    assert not wrong["success"]
+    assert iface.calls == ["list_graphics"]
+    iface.ipc_board_api._get_board.assert_not_called()
+    iface._auto_save_board.assert_not_called()
 
 
 def test_file_based_edit_of_the_open_board_is_refused(tmp_path):
@@ -190,7 +202,7 @@ def test_file_based_edit_of_another_board_runs(tmp_path):
 
 
 @pytest.mark.parametrize("session", ["ipc", None])
-@pytest.mark.parametrize("command", ["get_ratsnest", "export_gerbers"])
+@pytest.mark.parametrize("command", ["get_board_extents", "export_gerbers"])
 def test_read_without_ipc_route_answers_with_a_note(tmp_path, session, command):
     iface = _iface(tmp_path, session=session, loaded=session == "ipc")
     result = iface.handle_command(command, {})
@@ -219,14 +231,14 @@ def test_no_change_unless_ipc_owns_the_live_board(tmp_path, state):
     iface = _iface(tmp_path, **state)
 
     edit = iface.handle_command("edit_component", {"reference": "R2", "value": "9k"})
-    read = iface.handle_command("get_ratsnest", {})
+    read = iface.handle_command("get_board_extents", {})
 
     assert edit["success"] is True
     assert iface.board.value == "9k"
     iface._auto_save_board.assert_called_once()
     assert read["success"] is True
     assert "_backend_note" not in read
-    assert iface.calls == ["edit_component", "get_ratsnest"]
+    assert iface.calls == ["edit_component", "get_board_extents"]
 
 
 @pytest.mark.parametrize(
@@ -275,10 +287,10 @@ def test_file_based_edit_after_kicad_started_late_is_refused(tmp_path, monkeypat
 
 def test_read_after_kicad_started_late_answers_with_a_note(tmp_path, monkeypatch):
     iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=True)
-    result = iface.handle_command("get_ratsnest", {})
+    result = iface.handle_command("get_board_extents", {})
 
     assert result["success"] is True
-    assert iface.calls == ["get_ratsnest"]
+    assert iface.calls == ["get_board_extents"]
     assert "not the board open in the KiCad editor" in result["_backend_note"]
 
 
@@ -294,11 +306,11 @@ def test_kicad_still_closed_changes_nothing(tmp_path, monkeypatch):
     iface = _started_without_kicad(tmp_path, monkeypatch, kicad_running=False)
     board = str(tmp_path / "proj.kicad_pcb")
     edit = iface.handle_command("hierarchical_place", {"boardPath": board})
-    read = iface.handle_command("get_ratsnest", {})
+    read = iface.handle_command("get_board_extents", {})
 
     assert edit["success"] is True and read["success"] is True
     assert "_backend_note" not in read
-    assert iface.calls == ["hierarchical_place", "get_ratsnest"]
+    assert iface.calls == ["hierarchical_place", "get_board_extents"]
     assert iface.use_ipc is False
 
 

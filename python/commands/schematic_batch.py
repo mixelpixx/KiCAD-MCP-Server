@@ -16,7 +16,7 @@ existing single-item handlers (add/edit/get_schematic_component) and the footpri
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import sexpdata
 from commands.dynamic_symbol_loader import DynamicSymbolLoader
@@ -328,6 +328,9 @@ class SchematicBatchCommands:
     def replace_schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Replace a placed symbol with a different symbol, preserving position and fields."""
         logger.info("Replacing schematic component")
+        # Set once the old symbol is about to be cut out of the file, so a failure
+        # after that point (e.g. newSymbol is in no library) can put it back.
+        original: Optional[bytes] = None
         try:
             schematic_path = params.get("schematicPath")
             reference = params.get("reference")
@@ -381,6 +384,7 @@ class SchematicBatchCommands:
             if trim_start > 0 and content[trim_start - 1] == "\n":
                 trim_start -= 1
             content = content[:trim_start] + content[block_end + 1 :]
+            original = sch_file.read_bytes()
             sch_file.write_bytes(content.encode("utf-8"))
 
             derived_project_path = _find_project_root(sch_file.parent)
@@ -469,7 +473,17 @@ class SchematicBatchCommands:
             import traceback
 
             logger.error(traceback.format_exc())
-            return {"success": False, "message": str(e)}
+            message = str(e)
+            if original is not None:
+                try:
+                    if sch_file.read_bytes() != original:
+                        sch_file.write_bytes(original)
+                except OSError as restore_error:
+                    message += (
+                        f". Could not put '{reference}' back in {sch_file}"
+                        f" ({restore_error}); check the file before retrying"
+                    )
+            return {"success": False, "message": message}
 
     def batch_add_no_connects(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Add no-connect flags to multiple pins in a single call."""
