@@ -21,6 +21,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - `query_zones` reads outlines, priority and fill, and accepts `mil`.
   - `check_placement_clearance` checks live footprints.
   - `export_bom` exports live footprints.
+  - `export_gerber` requires a new or empty directory for live exports.
+    `export_pdf` and `export_svg` use the exact requested filename without
+    a board-name prefix. Live PDFs scale to fit the board's paper by default.
   - `batch_move_components`, `align_components`, `duplicate_component` and
     `place_component_array` edit the open board and roll back if a step fails.
     The edits stay unsaved until the board is saved; `batch_move_components`

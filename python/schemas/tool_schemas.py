@@ -2621,7 +2621,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_gerber",
         "title": "Export Gerber Files",
-        "description": "Generates Gerber files for PCB fabrication (industry standard format).",
+        "description": "Generates Gerber files for PCB fabrication (industry standard format). Live exports include unsaved edits and require a new or empty output directory.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2646,7 +2646,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_pdf",
         "title": "Export PDF",
-        "description": "Exports the board layout as a PDF document for documentation or review.",
+        "description": "Exports the board layout as a PDF document for documentation or review. Live exports include unsaved edits and scale to fit the selected paper (default: the board's paper).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2658,6 +2658,11 @@ EXPORT_TOOLS = [
                     "type": "array",
                     "description": "Layers to include in PDF",
                     "items": {"type": "string"},
+                },
+                "pageSize": {
+                    "type": "string",
+                    "enum": ["A4", "A3", "A2", "A1", "A0", "Letter", "Legal", "Tabloid"],
+                    "description": "Paper size for the PDF. Live exports default to the board's paper.",
                 },
                 "colorMode": {
                     "type": "string",
@@ -2672,7 +2677,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_svg",
         "title": "Export SVG",
-        "description": "Exports the board as Scalable Vector Graphics for documentation or web display.",
+        "description": "Exports the board as Scalable Vector Graphics for documentation or web display. Live exports include unsaved edits.",
         "inputSchema": {
             "type": "object",
             "properties": {

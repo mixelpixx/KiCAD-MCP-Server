@@ -218,6 +218,11 @@ Export Gerber files to the fabrication folder.
 
 **Tool:** `export_gerber`
 
+For live IPC exports, choose a **new or empty directory** so older drills and
+plots cannot be mixed into the new set. KiCad checks zones on a temporary PCB
+copy and uses the same snapshot and origin for Gerbers and Excellon drills.
+`generateMapFile` includes the Gerber job file (`.gbrjob`).
+
 ### Bill of Materials
 
 ```
@@ -262,6 +267,12 @@ Export an SVG of the board.
 ```
 
 **Tools:** `export_pdf`, `export_svg`
+
+Live IPC plots include unsaved edits and use the exact requested output path.
+PDFs scale to fit the board’s paper unless you select another size with `pageSize`,
+in which case they scale to fit that sheet instead.
+Select layers by canonical or board-defined name. For SVG, `includeComponents:
+false` hides reference and value fields, not footprint graphics or pads.
 
 ---
 
