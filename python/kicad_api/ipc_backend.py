@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kicad_api.base import APINotAvailableError, BoardAPI, ConnectionError, KiCADBackend
 from utils.project_settings_guard import preserve_project_settings
+from utils.trace import check_trace_point
 
 logger = logging.getLogger(__name__)
 
@@ -1656,6 +1657,8 @@ class IPCBoardAPI(BoardAPI):
         before anything is added, for a layer that is not enabled copper.
         An unknown net name raises IPCRequestError.
         """
+        check_trace_point(start_x, start_y, "start")
+        check_trace_point(end_x, end_y, "end")
         return self.add_track_path([(start_x, start_y), (end_x, end_y)], width, layer, net_name)
 
     def add_track_path(
@@ -1665,7 +1668,7 @@ class IPCBoardAPI(BoardAPI):
         layer: str,
         net_name: Optional[str],
     ) -> bool:
-        """Add all segments of a trace in a single undo step."""
+        """Add all segments of a validated path in a single undo step."""
         board = self._get_board()
         track_layer = _copper_layer(board, layer)
         net = None

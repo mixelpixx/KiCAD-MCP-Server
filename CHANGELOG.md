@@ -27,7 +27,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`route_trace` accepts `points`.** The standalone JSON-RPC schema advertised a
   list of waypoints and `netName`, but both were ignored. A route through several
   points now adds connected tracks, over IPC and in file mode. An unknown net is
-  refused instead of leaving copper without a net.
+  refused instead of leaving copper without a net. Out-of-range coordinates
+  and consecutive waypoints that would create a zero-length track are
+  rejected before any part of the route is drawn.
 
 - **Live stackup (#697).** `get_stackup` reads unsaved changes from the open
   board over IPC and uses the saved file otherwise. Disabled non-copper layers
