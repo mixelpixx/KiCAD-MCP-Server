@@ -703,6 +703,37 @@ def test_add_mounting_hole_keeps_the_hole_out_of_bom_and_position_files(tmp_path
         assert hole.IsExcludedFromPosFiles(), hole.GetReference()
 
 
+def test_route_trace_jsonrpc_waypoints(tmp_path: Path) -> None:
+    import pcbnew
+    from commands.routing import RoutingCommands
+
+    board = pcbnew.BOARD()
+    board.Add(pcbnew.NETINFO_ITEM(board, "SENSE"))
+    routing = RoutingCommands(board)
+    params = {"points": [[2, 3], [4.5, 3], [5, 3.5]], "netName": "SENSE", "width": 0.3}
+
+    invalid = routing.route_trace({**params, "points": [[2, 3], [4.5, 3], [5]]})
+    assert invalid["success"] is False
+    unknown = routing.route_trace({**params, "netName": "missing"})
+    assert unknown["success"] is False
+    assert len(board.GetTracks()) == 0
+
+    result = routing.route_trace(params)
+    assert result["success"] is True, result
+    path = str(tmp_path / "trace.kicad_pcb")
+    pcbnew.SaveBoard(path, board)
+    reloaded = pcbnew.LoadBoard(path)
+    tracks = sorted(reloaded.GetTracks(), key=lambda t: t.GetStart().x)
+    assert [(t.GetStart().x, t.GetStart().y, t.GetEnd().x, t.GetEnd().y) for t in tracks] == [
+        (2_000_000, 3_000_000, 4_500_000, 3_000_000),
+        (4_500_000, 3_000_000, 5_000_000, 3_500_000),
+    ]
+    for track in tracks:
+        assert track.GetNetname() == "SENSE"
+        assert track.GetWidth() == 300_000
+        assert track.GetLayer() == pcbnew.F_Cu
+
+
 def test_tools_refuse_a_layer_the_board_does_not_have() -> None:
     """GetLayerID() resolves In1.Cu on any board; on a two-layer board the tools
     used to add a pour, a track or text there and report success."""

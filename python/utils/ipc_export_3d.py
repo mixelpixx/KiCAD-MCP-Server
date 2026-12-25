@@ -2,8 +2,11 @@
 
 import json
 import re
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+from utils.ipc_snapshot import board_snapshot
 
 # Match only model declarations in the editor's serialized PCB. Do not round-trip
 # the whole board through a generic S-expression writer (embedded data, numbers).
@@ -28,7 +31,8 @@ def check_output(output: str, source: Path, project: Path) -> None:
             raise ValueError("3D output must not overwrite the open board or project")
 
 
-def snapshot_for_export(board: Any, directory: str, output: str) -> str:
+@contextmanager
+def snapshot_for_export(board: Any, output: str) -> Iterator[str]:
     doc = board.document
     root = Path(doc.project.path)
     source = root / (doc.board_filename or "board.kicad_pcb")
@@ -36,22 +40,26 @@ def snapshot_for_export(board: Any, directory: str, output: str) -> str:
     if project.suffix.lower() != ".kicad_pro":
         project = project.with_name(project.name + ".kicad_pro")
     check_output(output, source, project)
-    copy = Path(directory) / (source.name if source.suffix == ".kicad_pcb" else "board.kicad_pcb")
-    if board.save_as(str(copy)) is False or not copy.is_file() or not copy.stat().st_size:
-        raise RuntimeError("KiCad did not create a live board snapshot")
+    with board_snapshot(board) as copy:
+        _rebase_models(copy, root)
+        yield str(copy)
 
+
+def _rebase_models(copy: Path, root: Path) -> None:
     def rebase(match: re.Match) -> str:
         model = json.loads(match[2]).replace("\\", "/")
-        if model.startswith("${KIPRJMOD}/"):
+        if model.startswith(("${KIPRJMOD}/", "$(KIPRJMOD)/")):
             model = model[len("${KIPRJMOD}/") :]
         elif not model or Path(model).is_absolute() or model.startswith("$") or ":" in model:
             return match[0]
         if not root.is_absolute():
             raise ValueError("Cannot resolve relative 3D model without a project directory")
+        # Leave missing relative files to KiCad's 3D library search.
+        if not (root / model).is_file():
+            return match[0]
         return match[1] + json.dumps((root / model).as_posix(), ensure_ascii=False)
 
     text = copy.read_text(encoding="utf-8")
     rebased = _MODEL.sub(rebase, text)
     if rebased != text:
         copy.write_bytes(rebased.encode("utf-8"))
-    return str(copy)

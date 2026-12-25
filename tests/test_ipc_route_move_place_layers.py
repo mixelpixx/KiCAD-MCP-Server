@@ -113,6 +113,81 @@ def test_route_trace_converts_each_point_unit(unit: Any, scale: float) -> None:
     }
 
 
+def test_route_trace_adds_all_waypoints_in_one_commit(monkeypatch: Any) -> None:
+    board = _board()
+    board.get_nets.return_value = [bt.Net(name="GND"), bt.Net(name="SENSE")]
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+
+    result = iface._ipc_route_trace(
+        {"points": [[2, 3], [4.5, 3], [5, 3.5]], "width": 0.3, "layer": "B.Cu", "netName": "SENSE"}
+    )
+
+    assert result["success"] is True, result
+    assert result["trace"]["start"] == {"x": 2, "y": 3, "unit": "mm"}
+    assert result["trace"]["end"] == {"x": 5, "y": 3.5, "unit": "mm"}
+    board.create_items.assert_called_once()
+    first, second = board.create_items.call_args.args[0]
+    assert (first.start.x, first.start.y) == (2_000_000, 3_000_000)
+    assert (first.end.x, first.end.y) == (4_500_000, 3_000_000)
+    assert (second.start.x, second.start.y) == (4_500_000, 3_000_000)
+    assert (second.end.x, second.end.y) == (5_000_000, 3_500_000)
+    for track in (first, second):
+        assert track.layer == B_CU
+        assert track.width == 300_000
+        assert track.net.name == "SENSE"
+    board.begin_commit.assert_called_once()
+    board.push_commit.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"points": [[1, 2]], "width": 0.25},
+        {"points": [[1, 2], [3, 4], [5]], "width": 0.25},
+        {"points": [[1, 2], [3, "4"]], "width": 0.25},
+        {"points": [[1, 2], [3, 4]], "width": 0},
+        {"points": [[1, 2], [3, 4]]},
+    ],
+)
+def test_route_trace_refuses_bad_waypoints_before_drawing(monkeypatch: Any, params: dict) -> None:
+    board = _board()
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+    result = iface._ipc_route_trace(params)
+
+    assert result["success"] is False
+    board.begin_commit.assert_not_called()
+
+
+def test_route_trace_refuses_a_missing_net_before_drawing(monkeypatch: Any) -> None:
+    board = _board()
+    board.get_nets.return_value = [bt.Net(name="GND")]
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+
+    result = iface._ipc_route_trace(
+        {"points": [[1, 2], [3, 4]], "width": 0.25, "netName": "missing"}
+    )
+
+    assert result["success"] is False
+    assert "missing" in result["message"]
+    board.begin_commit.assert_not_called()
+
+
+def test_route_trace_discards_a_failed_commit(monkeypatch: Any) -> None:
+    board = _board()
+    board.create_items.side_effect = RuntimeError("KiCad refused the route")
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+
+    result = iface._ipc_route_trace({"points": [[1, 2], [3, 4], [5, 4]], "width": 0.25})
+
+    assert result["success"] is False
+    board.drop_commit.assert_called_once_with(board.begin_commit.return_value)
+    board.push_commit.assert_not_called()
+
+
 def test_route_trace_points_may_use_different_units() -> None:
     iface = _iface()
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
 
 from commands.svg_import import Polygon, build_polygon
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 from utils.file_io import write_text_atomic
 
 # The original footprint writer's revision covers all primitives used here.
@@ -17,9 +17,20 @@ _FOOTPRINT_VERSION = "20241229"
 _MAX_PIXELS = 16_000_000
 _MAX_RUNS = 100_000
 
+# Below this, one image pixel is finer than the minimum silkscreen line width
+# most fabricators allow (about 0.1 to 0.15 mm), so thin strokes and gaps in
+# the artwork can disappear or fill in at fab.
+_MIN_PIXEL_MM = 0.1
+
 
 def _mask(path: str, threshold: int, invert: bool) -> Image.Image:
-    with Image.open(path, formats=("PNG", "JPEG")) as source:
+    try:
+        opened = Image.open(path, formats=("PNG", "JPEG"))
+    except UnidentifiedImageError:
+        raise ValueError(
+            f"Only PNG and JPEG images are supported: {path}. Convert the image to PNG first."
+        ) from None
+    with opened as source:
         if source.width * source.height > _MAX_PIXELS:
             raise ValueError("Image exceeds 16 megapixels. Resize it before importing.")
         image = ImageOps.exif_transpose(source)
@@ -210,7 +221,7 @@ def create_footprint_from_image(
     else:
         with path.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(content)
-    return {
+    result: Dict[str, Any] = {
         "success": True,
         "path": str(path),
         "name": name,
@@ -218,4 +229,12 @@ def create_footprint_from_image(
         "height": height,
         "layer": layer,
         "polygonCount": polygons,
+        "pixelSizeMm": round(scale, 6),
     }
+    if scale < _MIN_PIXEL_MM:
+        result["warning"] = (
+            f"Each image pixel is {scale:.3g} mm, below the ~{_MIN_PIXEL_MM} mm minimum "
+            "silkscreen line width most fabs allow; thin strokes and gaps may vanish "
+            "or fill in. Use a larger width or simpler artwork if that matters."
+        )
+    return result

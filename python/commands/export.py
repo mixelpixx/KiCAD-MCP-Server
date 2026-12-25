@@ -417,7 +417,6 @@ class ExportCommands:
         import subprocess
         from contextlib import nullcontext
         from pathlib import Path
-        from tempfile import TemporaryDirectory
 
         from utils.ipc_export_3d import check_output, snapshot_for_export
 
@@ -507,13 +506,15 @@ class ExportCommands:
                     "errorDetails": f"Format {format} is not supported. Use STEP, STL or VRML.",
                 }
 
-            with TemporaryDirectory() if ipc_board is not None else nullcontext() as directory:
-                if ipc_board is not None:
-                    board_file = snapshot_for_export(ipc_board, directory, output_path)
-                else:
-                    source = Path(board_file)
-                    check_output(output_path, source, source.with_suffix(".kicad_pro"))
-                cmd.append(board_file)
+            if ipc_board is None:
+                source = Path(board_file)
+                check_output(output_path, source, source.with_suffix(".kicad_pro"))
+            with (
+                snapshot_for_export(ipc_board, output_path)
+                if ipc_board is not None
+                else nullcontext(board_file)
+            ) as input_file:
+                cmd.append(input_file)
                 logger.info(f"Running 3D export command: {' '.join(cmd)}")
                 result = subprocess.run(
                     cmd,
@@ -529,7 +530,9 @@ class ExportCommands:
                 return {
                     "success": False,
                     "message": "3D export command failed",
-                    "errorDetails": result.stderr or result.stdout,
+                    "errorDetails": result.stderr
+                    or result.stdout
+                    or f"kicad-cli exited with code {result.returncode}",
                 }
 
             return {
@@ -553,10 +556,54 @@ class ExportCommands:
                 "errorDetails": str(e),
             }
 
-    def export_bom(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    @staticmethod
+    def _ipc_bom_rows(board: Any, attributes: List[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Collect a live BOM before opening the output file. Never mix in saved data."""
+        from kicad_api.ipc_backend import ipc_layer_name
+
+        # Map SWIG Get* suffixes explicitly: IPC layer IDs and attribute flags are
+        # not interchangeable with their SWIG integer representations.
+        getters = {
+            "Reference": lambda fp: fp.reference_field.text.value,
+            "Value": lambda fp: fp.value_field.text.value,
+            # Library metadata belongs to the definition, not the placed instance.
+            "Description": lambda fp: fp.definition.proto.attributes.description,
+            "Keywords": lambda fp: fp.definition.proto.attributes.keywords,
+            "DNP": lambda fp: fp.attributes.do_not_populate,
+            "OrientationDegrees": lambda fp: fp.orientation.degrees,
+            "X": lambda fp: fp.position.x,
+            "Y": lambda fp: fp.position.y,
+        }
+        # Like the file reader, skip unknown Get* suffixes.
+        selected = {name: getters[name] for name in attributes if name in getters}
+
+        rows = []
+        excluded = []
+        layers = {}
+        layer_name = getattr(board, "get_layer_name", ipc_layer_name)
+        for fp in board.get_footprints():
+            ref = fp.reference_field.text.value
+            if fp.attributes.exclude_from_bill_of_materials:
+                excluded.append(ref)
+                continue
+            if fp.layer not in layers:
+                layers[fp.layer] = layer_name(fp.layer)
+            ident = fp.definition.id
+            row = {
+                "reference": ref,
+                "value": fp.value_field.text.value,
+                "footprint": f"{ident.library}:{ident.name}" if ident.library else ident.name,
+                "layer": layers[fp.layer],
+            }
+            for name, getter in selected.items():
+                row[name] = getter(fp)
+            rows.append(row)
+        return rows, excluded
+
+    def export_bom(self, params: Dict[str, Any], *, ipc_board: Any = None) -> Dict[str, Any]:
         """Export Bill of Materials"""
         try:
-            if not self.board:
+            if ipc_board is None and not self.board:
                 return {
                     "success": False,
                     "message": "No board is loaded",
@@ -582,25 +629,27 @@ class ExportCommands:
             # Get all components, leaving out footprints marked "Exclude from
             # bill of materials" (mounting holes, logos, test points), as
             # KiCad's own BOM export does.
-            components = []
-            excluded = []
-            for module in self.board.GetFootprints():
-                if module.IsExcludedFromBOM():
-                    excluded.append(module.GetReference())
-                    continue
-                component = {
-                    "reference": module.GetReference(),
-                    "value": module.GetValue(),
-                    "footprint": module.GetFPID().GetUniStringLibId(),
-                    "layer": self.board.GetLayerName(module.GetLayer()),
-                }
-
-                # Add requested attributes
-                for attr in include_attributes:
-                    if hasattr(module, f"Get{attr}"):
-                        component[attr] = getattr(module, f"Get{attr}")()
-
-                components.append(component)
+            if ipc_board is not None:
+                components, excluded = self._ipc_bom_rows(
+                    ipc_board, [] if group_by_value else include_attributes
+                )
+            else:
+                components = []
+                excluded = []
+                for module in self.board.GetFootprints():
+                    if module.IsExcludedFromBOM():
+                        excluded.append(module.GetReference())
+                        continue
+                    component = {
+                        "reference": module.GetReference(),
+                        "value": module.GetValue(),
+                        "footprint": module.GetFPID().GetUniStringLibId(),
+                        "layer": self.board.GetLayerName(module.GetLayer()),
+                    }
+                    for attr in include_attributes:
+                        if hasattr(module, f"Get{attr}"):
+                            component[attr] = getattr(module, f"Get{attr}")()
+                    components.append(component)
 
             # Group by value if requested
             if group_by_value:

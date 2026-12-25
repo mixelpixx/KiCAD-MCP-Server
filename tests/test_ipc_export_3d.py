@@ -27,7 +27,13 @@ def _live(tmp_path):
 
 @pytest.fixture
 def cli(monkeypatch):
+    # Windows platform detection during import may itself run a subprocess.
+    import kicad_interface  # noqa: F401
+
     monkeypatch.setattr(ExportCommands, "_find_kicad_cli", lambda self: "kicad-cli")
+    monkeypatch.setattr(
+        "utils.ipc_snapshot._snapshot_board", lambda board: (MagicMock(), board.copy)
+    )
     run = MagicMock(return_value=subprocess.CompletedProcess([], 0))
     monkeypatch.setattr(subprocess, "run", run)
     return run
@@ -38,15 +44,28 @@ def test_snapshot_and_project_relative_models(tmp_path, cli, fmt):
     board, export = _live(tmp_path)
     source = tmp_path / "test.kicad_pcb"
     source.write_text("saved")
+    for relative in (
+        "my parts/a.step",
+        "b.wrl",
+        "models/c.step",
+        "my parts/old.step",
+        "local.step",
+    ):
+        model = tmp_path / relative
+        model.parent.mkdir(exist_ok=True)
+        model.touch()
     snapshot = r"""(kicad_pcb
         (footprint "R"
             (model "${KIPRJMOD}/my parts/a.step")
             (model "b.wrl")
+            (model "$(KIPRJMOD)/my parts/old.step")
+            (model "Resistor_SMD.3dshapes/R.step")
+            (model "./local.step")
             (model "${KIPRJMOD}\\models\\c.step")
             (model "${KICAD11_3DMODEL_DIR}/lib.step")
             (model "kicad-embed://embedded.step")
         ))"""
-    board.save_as.side_effect = lambda name: Path(name).write_text(snapshot)
+    board.copy.save_as.side_effect = lambda name, include_project: Path(name).write_text(snapshot)
 
     def check(cmd, **kwargs):
         assert cmd[3] == fmt.lower()
@@ -56,6 +75,9 @@ def test_snapshot_and_project_relative_models(tmp_path, cli, fmt):
         text = copy.read_text()
         assert (tmp_path / "my parts/a.step").as_posix() in text
         assert (tmp_path / "b.wrl").as_posix() in text
+        assert (tmp_path / "my parts/old.step").as_posix() in text
+        assert '"Resistor_SMD.3dshapes/R.step"' in text
+        assert (tmp_path / "local.step").as_posix() in text
         assert (tmp_path / "models/c.step").as_posix() in text
         assert '"${KICAD11_3DMODEL_DIR}/lib.step"' in text
         assert '"kicad-embed://embedded.step"' in text
@@ -64,23 +86,34 @@ def test_snapshot_and_project_relative_models(tmp_path, cli, fmt):
     cli.side_effect = check
     result = export({"format": fmt, "outputPath": str(tmp_path / "out")})
     assert result["success"], result
-    assert not Path(board.save_as.call_args.args[0]).parent.exists()
+    board.save_as.assert_not_called()
+    assert not Path(board.copy.save_as.call_args.args[0]).parent.exists()
     assert source.read_text() == "saved"
     board.save.assert_not_called()
 
 
 def test_failed_snapshot_never_uses_saved_board(tmp_path, cli):
     board, export = _live(tmp_path)
-    board.save_as.return_value = False
+    board.copy.save_as.return_value = False
     result = export({"outputPath": str(tmp_path / "out.step")})
     assert not result["success"] and not result.get("_no_open_document")
     cli.assert_not_called()
+
+
+def test_silent_cli_failure_reports_exit_code(tmp_path, cli):
+    board, export = _live(tmp_path)
+    board.copy.save_as.side_effect = lambda name, include_project: Path(name).write_text("board")
+    cli.return_value = subprocess.CompletedProcess([], 17, "", "")
+    result = export({"outputPath": str(tmp_path / "out.step")})
+    assert not result["success"]
+    assert "17" in result["errorDetails"]
 
 
 def test_cannot_overwrite_source(tmp_path, cli):
     board, export = _live(tmp_path)
     result = export({"outputPath": str(tmp_path / "test.kicad_pcb")})
     assert not result["success"]
+    board.copy.save_as.assert_not_called()
     board.save_as.assert_not_called()
     cli.assert_not_called()
 
