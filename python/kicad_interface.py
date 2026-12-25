@@ -940,6 +940,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "clear_board_outline": "_ipc_clear_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
+        "get_stackup": "_ipc_get_stackup",
         "set_active_layer": "_ipc_set_active_layer",
         "set_board_origin": "_ipc_set_board_origin",
         "get_board_origin": "_ipc_get_board_origin",
@@ -997,6 +998,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_pad_position",
         "get_pads",
         "get_layer_list",
+        "get_stackup",
         "get_board_info",
         "find_component",
         "get_component_properties",
@@ -1703,7 +1705,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_extents",
         "get_design_rules",
         "get_drc_violations",
-        "get_stackup",
         "run_drc",
     }
 
@@ -7316,6 +7317,39 @@ print("ok")
 
     def _ipc_add_mounting_hole(self, params: Dict[str, Any]) -> Dict[str, Any]:
         return self._outline_command("add_mounting_hole", params)
+
+    def _ipc_get_stackup(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.stackup import read_live_stackup
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return read_live_stackup(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to get stackup",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_layer_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Read enabled layer names without consulting a saved copy of a live board."""

@@ -489,14 +489,12 @@ BOARD_TOOLS = [
         "name": "get_stackup",
         "title": "Get Board Stackup",
         "description": (
-            "Read the stackup from the saved board file, not the board open in memory. "
+            "Read the stackup from the board open in KiCad, including unsaved changes, or from the saved board file otherwise. "
             "Returns each copper, dielectric, mask, and silk entry with its thickness in "
             "millimetres. A thickness the stackup editor has locked is returned as "
             "thicknessMm plus thicknessLocked. Layer names are the names stored on the "
             "board, so a renamed layer such as 'Top Side' is returned beside the canonical "
-            "F.Cu name. pcbnew does not expose the stackup, so this reads the "
-            "(stackup ...) section of the .kicad_pcb file. If an earlier save was refused, "
-            "the file can be older than the session. Pass expected to compare those rows "
+            "F.Cu name. Pass expected to compare those rows "
             "with a recipe in the same call."
         ),
         "inputSchema": {

@@ -6,6 +6,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live stackup (#697).** `get_stackup` reads unsaved changes from the open
+  board over IPC and uses the saved file otherwise. Disabled non-copper layers
+  no longer prevent reading the rest of the stackup.
 - **Live board outlines and graphics (#696).** `add_board_outline`,
   `replace_board_outline`, `clear_board_outline`, `list_graphics`,
   `update_graphic` and `delete_graphic` now work on the open board over IPC.

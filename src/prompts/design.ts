@@ -379,7 +379,7 @@ Based on the provided information and optimization goals, suggest specific, acti
 
 Read the copper with these calls, and say which ones you used:
 
-1. get_stackup for copper thickness, the dielectric gap, and the layer names stored on the board. It reads the saved file. If that tool is absent, get_layer_list returns names only: say that the thickness is unknown.
+1. get_stackup for copper thickness, the dielectric gap, and the layer names stored on the board. It reads the open board including unsaved changes, or the saved file otherwise. If that tool is absent, get_layer_list returns names only: say that the thickness is unknown.
 2. summarize_vias for the via count, the drill, and whether the vias run from F.Cu to B.Cu. Filter by the rail's net.
 3. summarize_net_copper for each power and ground net. An unknown net is an error. Do not treat it as a net with no copper.
 4. query_traces and query_zones when you need geometry those summaries do not include.
