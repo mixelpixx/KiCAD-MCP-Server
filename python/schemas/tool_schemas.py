@@ -2130,7 +2130,11 @@ LIBRARY_TOOLS = [
                     "type": "string",
                     "enum": ["F.SilkS", "B.SilkS"],
                     "default": "F.SilkS",
-                    "description": "B.SilkS is mirrored for reading from the back.",
+                    "description": (
+                        "B.SilkS is mirrored for a footprint placed unflipped on the front "
+                        "side. To put an F.SilkS logo on the back, flip it instead (place "
+                        "on B.Cu). Do not do both: a flipped B.SilkS logo reads backwards."
+                    ),
                 },
                 "overwrite": {"type": "boolean", "default": False},
             },

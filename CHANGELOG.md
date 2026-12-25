@@ -63,6 +63,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   silkscreen footprint with a specified width in millimetres. It preserves
   holes and excludes the logo from the BOM and position files (#230).
 
+- **`create_footprint_from_image` follow-ups from the #678 review.**
+  - The result now carries `pixelSizeMm`, and a `warning` when one image pixel is under 0.1 mm, finer than most fabricators' minimum silkscreen line.
+  - A BMP, GIF, WebP or other non-PNG/JPEG file is refused with "Only PNG and JPEG images are supported" instead of Pillow's "cannot identify image file".
+  - Failures are now logged in the server log.
+  - The `layer` description and the guide explain that `B.SilkS` is for an unflipped footprint, and that flipping an `F.SilkS` logo is the other way to reach the back.
+  - The KiCad round-trip test finds the footprint inside the `kicad_footprint_lib` container that KiCad 10.99's `fp upgrade` writes.
+
 ### Bug Fixes
 
 - **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With

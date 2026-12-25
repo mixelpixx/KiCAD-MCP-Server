@@ -3339,6 +3339,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 overwrite=params.get("overwrite", False),
             )
         except Exception as e:
+            logger.error(f"create_footprint_from_image error: {e}")
             return {"success": False, "message": str(e)}
 
     def _handle_add_footprint_3d_model(self, params: Dict[str, Any]) -> Dict[str, Any]:
