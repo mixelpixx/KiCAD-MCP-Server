@@ -1477,9 +1477,12 @@ class KiCADInterface(SchematicHandlersMixin):
                     live_board_access = "read"
             elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
-                refusal = self._refuse_if_live_board_unavailable(command)
-                if refusal:
-                    return refusal
+                # A preview of another board file does not need KiCad.
+                other_file = command == "get_board_2d_view" and params.get("pcbPath")
+                if not other_file or self._ipc_owns_live_board(other_file):
+                    refusal = self._refuse_if_live_board_unavailable(command)
+                    if refusal:
+                        return refusal
 
             # Check if we can use IPC for this command (real-time UI sync).
             # A session pinned to SWIG never routes board commands over IPC,
