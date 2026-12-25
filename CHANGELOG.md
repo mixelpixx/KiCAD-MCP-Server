@@ -389,6 +389,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   shape while the import reported success. Both now follow the SVG path
   grammar.
 
+- **`import_svg_logo` keeps the first corner of a subpath that continues after
+  `z`.** Without an `M` after `z`, the next subpath starts where the closed one
+  did. The import left that point out, so an open subpath lost a corner, and
+  one made of a single line was dropped.
+
 - **Project footprint libraries are found after `open_project`,
   `create_project` and `open_board`.** Only symbol libraries were refreshed,
   so `place_component`, `get_footprint_info`, `search_footprints` and
