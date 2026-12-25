@@ -41,7 +41,6 @@ preload_pymupdf()
 
 import sexpdata
 from annotations import AnnotationLoader
-from commands.schematic_handlers import SchematicHandlersMixin
 from commands.wire_manager import WireManager
 from resources.resource_definitions import RESOURCE_DEFINITIONS, handle_resource_read
 
@@ -394,16 +393,21 @@ elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
     print(json.dumps(error_response))
     sys.exit(1)
 
-# Import command handlers
+from commands.board.origin import BoardOriginCommands
+
+# The legacy handler bundle imports pcbnew, including the schematic mixin.
+# IPC dispatch must be able to start without that bundle on KiCad 11.
+from commands.board.outline import TEXT_STYLES
+from commands.schematic import SchematicLoadError, SchematicManager
+from utils.geometry import requested_position
+
 try:
     logger.info("Importing command handlers...")
     from commands.add_library_symbol_property import add_library_symbol_property
     from commands.add_symbol_property import add_symbol_property
     from commands.backannotate_footprints import backannotate_footprints
     from commands.board import BoardCommands
-    from commands.board.origin import BoardOriginCommands
-    from commands.board.outline import TEXT_STYLES
-    from commands.component import ComponentCommands, requested_position
+    from commands.component import ComponentCommands
     from commands.connection_schematic import ConnectionManager
     from commands.datasheet_manager import DatasheetManager
     from commands.design_rules import DesignRuleCommands
@@ -437,10 +441,10 @@ try:
     from commands.pcb_import import PcbImportCommands
     from commands.project import ProjectCommands
     from commands.routing import RoutingCommands
-    from commands.schematic import SchematicLoadError, SchematicManager
     from commands.schematic_batch import SchematicBatchCommands
     from commands.schematic_declutter import SchematicDeclutterCommands
     from commands.schematic_field_layout import SchematicFieldLayoutCommands
+    from commands.schematic_handlers import SchematicHandlersMixin
     from commands.schematic_hierarchy import SchematicHierarchyCommands
     from commands.schematic_lint import SchematicLintCommands
     from commands.schematic_rectangles import (
@@ -462,14 +466,20 @@ try:
 
     logger.info("Successfully imported all command handlers")
 except ImportError as e:
-    logger.error(f"Failed to import command handlers: {e}")
-    error_response = {
-        "success": False,
-        "message": "Failed to import command handlers",
-        "errorDetails": str(e),
-    }
-    print(json.dumps(error_response))
-    sys.exit(1)
+    if not USE_IPC_BACKEND or e.name not in ("pcbnew", "_pcbnew"):
+        logger.error(f"Failed to import command handlers: {e}")
+        print(
+            json.dumps(
+                {
+                    "success": False,
+                    "message": "Failed to import command handlers",
+                    "errorDetails": str(e),
+                }
+            )
+        )
+        sys.exit(1)
+    logger.info("Starting IPC-only without legacy command handlers")
+    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
 
 
 class KiCADInterface(SchematicHandlersMixin):
@@ -506,6 +516,20 @@ class KiCADInterface(SchematicHandlersMixin):
         else:
             logger.info("Initializing with SWIG backend")
 
+        self.board_origin_commands = BoardOriginCommands()
+        if SchematicHandlersMixin is object:
+            self.command_routes = dict(
+                _warmup=self._handle_warmup,
+                get_backend_info=self._handle_get_backend_info,
+                set_board_origin=self.board_origin_commands.set_board_origin,
+                get_board_origin=self.board_origin_commands.get_board_origin,
+                get_component_list=self._ipc_get_component_list,
+                get_component_pads=self._ipc_get_component_pads,
+            )
+            for name in self.OUTLINE_COMMANDS:
+                self.command_routes[name] = getattr(self, self.IPC_CAPABLE_COMMANDS[name])
+            return
+
         logger.info("Initializing command handlers...")
 
         # Initialize footprint library manager
@@ -514,7 +538,6 @@ class KiCADInterface(SchematicHandlersMixin):
         # Initialize command handlers
         self.project_commands = ProjectCommands(self.board)
         self.board_commands = BoardCommands(self.board)
-        self.board_origin_commands = BoardOriginCommands()
         self.component_commands = ComponentCommands(self.board, self.footprint_library)
         self.net_copper_commands = NetCopperCommands(self.board)
         self.routing_commands = RoutingCommands(self.board)
@@ -871,7 +894,21 @@ class KiCADInterface(SchematicHandlersMixin):
         logger.info(f"KiCAD interface initialized (backend: {'IPC' if self.use_ipc else 'SWIG'})")
 
     # Commands that can be handled via IPC for real-time updates
+    OUTLINE_COMMANDS = {
+        "add_board_outline",
+        "replace_board_outline",
+        "clear_board_outline",
+        "list_graphics",
+        "update_graphic",
+        "delete_graphic",
+        "add_mounting_hole",
+        "add_text",
+        "add_board_text",
+    }
+
     IPC_CAPABLE_COMMANDS = {
+        "get_ratsnest": "_ipc_get_ratsnest",
+        "estimate_airwire_lengths": "_ipc_get_ratsnest",
         # Routing commands
         "route_trace": "_ipc_route_trace",
         "route_arc_trace": "_ipc_route_arc_trace",
@@ -887,6 +924,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "summarize_net_copper": "_ipc_summarize_net_copper",
         "check_clearance": "_ipc_check_clearance",
         # Zone commands
+        "query_zones": "_ipc_query_zones",
         "add_copper_pour": "_ipc_add_copper_pour",
         "add_copper_keepout": "_ipc_add_copper_keepout",
         "refill_zones": "_ipc_refill_zones",
@@ -896,21 +934,38 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_board_size": "_ipc_set_board_size",
         "get_board_info": "_ipc_get_board_info",
         "add_board_outline": "_ipc_add_board_outline",
+        "delete_graphic": "_ipc_delete_graphic",
+        "update_graphic": "_ipc_update_graphic",
+        "list_graphics": "_ipc_list_graphics",
+        "replace_board_outline": "_ipc_replace_board_outline",
+        "clear_board_outline": "_ipc_clear_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
+        "get_stackup": "_ipc_get_stackup",
         "set_active_layer": "_ipc_set_active_layer",
         "set_board_origin": "_ipc_set_board_origin",
         "get_board_origin": "_ipc_get_board_origin",
         # Component commands
         "place_component": "_ipc_place_component",
+        "batch_move_components": "_ipc_batch_move_components",
         "move_component": "_ipc_move_component",
         "rotate_component": "_ipc_rotate_component",
+        "align_components": "_ipc_align_components",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
+        "get_component_geometry": "_ipc_get_component_geometry",
         "get_component_properties": "_ipc_get_component_properties",
+        "find_component": "_ipc_find_component",
         "get_component_pads": "_ipc_get_component_pads",
+        "check_placement_clearance": "_ipc_check_placement_clearance",
+        "duplicate_component": "_ipc_duplicate_component",
+        "place_component_array": "_ipc_place_component_array",
+        "get_net_pads": "_ipc_get_net_pads",
+        "get_pad_position": "_ipc_get_pad_position",
+        "get_pads": "_ipc_get_pads",
         "set_footprint_type": "_ipc_set_footprint_type",
         "add_component_3d_model": "_ipc_add_component_3d_model",
+        "export_bom": "_ipc_export_bom",
         # Save command
         "save_project": "_ipc_save_project",
     }
@@ -919,7 +974,9 @@ class KiCADInterface(SchematicHandlersMixin):
     # footprint data inside KiCad (#569). Their replies carry a warning.
     IPC_FOOTPRINT_UPDATE_COMMANDS = {
         "move_component",
+        "batch_move_components",
         "rotate_component",
+        "align_components",
         "set_footprint_type",
         "add_component_3d_model",
     }
@@ -943,9 +1000,21 @@ class KiCADInterface(SchematicHandlersMixin):
     # set by having the corresponding _ipc_* handler emit ``_no_open_document`` on the
     # no-board condition.
     FILE_ANSWERABLE_READS = {
+        "get_component_geometry",
+        "get_net_pads",
+        "get_ratsnest",
+        "estimate_airwire_lengths",
+        "get_pad_position",
+        "get_pads",
+        "get_layer_list",
+        "get_stackup",
         "get_board_info",
+        "find_component",
+        "check_placement_clearance",
         "get_component_properties",
+        "export_bom",
         "get_component_pads",
+        "query_zones",
         # Not reads, but answered from the file the same way when KiCad does not
         # hold the board: the file path edits the .kicad_pcb directly.
         "set_board_origin",
@@ -969,15 +1038,26 @@ class KiCADInterface(SchematicHandlersMixin):
                 for d in result.get("details") or []
                 if isinstance(d, dict) and d.get("added")
             ]
+        elif command == "batch_move_components":
+            references = [row["reference"] for row in result.get("moved", [])]
         else:
             reference = params.get("reference", params.get("componentId", ""))
             references = [str(reference)] if reference else []
+        if command == "align_components":
+            references = result.get("updatedReferences", [])
+            if not references:
+                return
         backend = getattr(self, "ipc_backend", None)
         version = None
         if backend is not None and hasattr(backend, "running_kicad_version"):
             version = backend.running_kicad_version()
         warning = footprint_update_loss_warning(version, references)
         if warning:
+            if command == "batch_move_components" and params.get("save") is True:
+                warning = (
+                    "IPC footprint rewrites may lose pad fabrication attributes and stroke "
+                    "styles (#569). A save was requested; check the board file and editor."
+                )
             result.setdefault("warnings", []).append(warning)
 
     @staticmethod
@@ -1202,6 +1282,30 @@ class KiCADInterface(SchematicHandlersMixin):
         # as SWIG at the outer command boundary.
         return result.get("_backend", "swig")
 
+    def _check_outline_target(self, params, target):
+        if self._session_allows_ipc():
+            required = (
+                self.use_ipc
+                or KICAD_BACKEND == "ipc"
+                or getattr(self, "session_backend", None) == "ipc"
+            )
+            self._try_enable_ipc_backend()
+            if self.use_ipc and self.ipc_board_api and self._ipc_session_alive():
+                bound = self.ipc_board_api._board_file_path()
+                if not bound or not Path(bound).is_absolute():
+                    return "Cannot verify the bound IPC board path"
+                bound = self._normalize_board_path(bound)
+                live = self._normalize_board_path(self.ipc_board_api.get_open_board_path())
+                if bound != live or (target and target != bound):
+                    return "IPC board does not match the loaded board"
+                target = bound
+            elif required or self.use_ipc:
+                return "IPC unavailable. No file fallback attempted."
+        for key in self._BOARD_TARGET_PARAMS:
+            if params.get(key) and self._normalize_board_path(params[key]) != target:
+                return "Requested board does not match the loaded board"
+        return None
+
     def handle_command(self, command: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """Route command to appropriate handler, preferring IPC when available"""
         logger.info(f"Handling command: {command}")
@@ -1216,11 +1320,35 @@ class KiCADInterface(SchematicHandlersMixin):
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
-            if command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
+            if command in self.OUTLINE_COMMANDS:
+                target = self._normalize_board_path(self._authoritative_board_path())
+                refusal = self._check_outline_target(params, target)
+                if refusal:
+                    return {"success": False, "message": refusal}
+                if not self._session_allows_ipc() and self._ipc_board_path_matches(target):
+                    if command != "list_graphics":
+                        return {
+                            "success": False,
+                            "message": "Board is open in KiCad. Reopen the project over IPC before editing.",
+                        }
+                    live_board_access = "read"
+            elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
                 pinned_ipc = getattr(self, "session_backend", None) == "ipc"
                 disconnected = pinned_ipc and not self._ipc_session_alive()
                 # Never downgrade a pinned origin write on an ambiguous disconnect.
+                if (
+                    command == "batch_move_components"
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {"success": False, "message": "Live PCB unavailable; no batch applied"}
+                if (
+                    command in {"duplicate_component", "place_component_array"}
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {"success": False, "message": "Live PCB unavailable; no copies created"}
                 if (
                     command == "set_board_origin"
                     and pinned_ipc
@@ -1228,6 +1356,15 @@ class KiCADInterface(SchematicHandlersMixin):
                     and (disconnected or not self.use_ipc or not self.ipc_board_api)
                 ):
                     return self._ipc_origin_unavailable()
+                if (
+                    command == "align_components"
+                    and pinned_ipc
+                    and (disconnected or not self.use_ipc or not self.ipc_board_api)
+                ):
+                    return {
+                        "success": False,
+                        "message": "Live PCB unavailable; no alignment applied",
+                    }
                 # An IPC-pinned session whose connection died (GUI closed)
                 # falls back to SWIG on the last-saved on-disk state.
                 if disconnected:
@@ -1510,6 +1647,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # it reported success and wrote nothing to disk, identical to #222.
         "modify_trace",
         "place_component",
+        "align_components",
         "move_component",
         "rotate_component",
         "delete_component",
@@ -1546,30 +1684,22 @@ class KiCADInterface(SchematicHandlersMixin):
     _BOARD_EDITS_WITHOUT_IPC = {
         "add_gnd_stitching_vias",
         "add_layer",
-        "align_components",
         "assign_net_to_class",
         "autoroute",
-        "batch_move_components",
-        "clear_board_outline",
         "copy_routing_pattern",
         "create_netclass",
-        "delete_graphic",
-        "duplicate_component",
         "edit_component",
         "group_components",
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
         "move_footprint_text",
-        "place_component_array",
-        "replace_board_outline",
         "route_differential_pair",
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
         "suggest_placement",
         "sync_schematic_to_board",
-        "update_graphic",
     }
 
     # Whether a call edits, read with each handler's own defaults. A call that
@@ -1582,8 +1712,6 @@ class KiCADInterface(SchematicHandlersMixin):
 
     # The IPC-capable way to do what a refused edit does, named in the refusal.
     _IPC_ALTERNATIVES = {
-        "batch_move_components": "move_component for each component",
-        "place_component_array": "place_component for each position",
         "route_differential_pair": "route_trace for each trace of the pair",
     }
 
@@ -1592,11 +1720,8 @@ class KiCADInterface(SchematicHandlersMixin):
     _BOARD_READS_WITHOUT_IPC = {
         "audit_via_nets",
         "check_courtyard_overlaps",
-        "check_placement_clearance",
-        "estimate_airwire_lengths",
         "export_3d",
         "export_3d_cli",
-        "export_bom",
         "export_drill",
         "export_dsn",
         "export_gencad",
@@ -1612,19 +1737,10 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pdf",
         "export_pos",
         "export_svg",
-        "find_component",
         "get_board_2d_view",
         "get_board_extents",
-        "get_component_geometry",
         "get_design_rules",
         "get_drc_violations",
-        "get_net_pads",
-        "get_pad_position",
-        "get_pads",
-        "get_ratsnest",
-        "get_stackup",
-        "list_graphics",
-        "query_zones",
         "run_drc",
     }
 
@@ -2653,25 +2769,25 @@ class KiCADInterface(SchematicHandlersMixin):
         state = self._dirty_state(board_path)
         return {"success": True, "boardPath": board_path, **state}
 
-    def _handle_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Batch move wrapper that preserves the external-edit save guard."""
-        if getattr(self, "session_backend", None) == "ipc" and not self._ipc_session_alive():
-            self._downgrade_session_to_swig()
+    def _ipc_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_batch_move import batch_move
 
-        # The IPC BoardAPI currently exposes only single-component moves, each
-        # with its own commit. Falling through to ComponentCommands here would
-        # mutate the stale SWIG copy while an IPC session owns the live board.
-        # Refuse rather than violate the tool's all-or-nothing contract.
-        if getattr(self, "use_ipc", False) and self._session_allows_ipc():
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and not self._ipc_board_path_matches(pinned):
             return {
                 "success": False,
-                "message": "batch_move_components is unavailable for an IPC-owned session",
-                "errorDetails": (
-                    "Use move_component for each component while KiCad IPC owns the board, "
-                    "or reopen the board in a SWIG-owned session for transactional batch moves."
-                ),
-                "sessionBackend": getattr(self, "session_backend", None),
+                "message": "The live PCB does not match the pinned board; no batch applied",
             }
+        try:
+            board = self.ipc_board_api._get_board()
+        except Exception as exc:
+            return {"success": False, "message": "Cannot access live PCB", "errorDetails": str(exc)}
+        return batch_move(board, params)
+
+    def _handle_batch_move_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """File-mode batch move with the external-edit save guard."""
+        if getattr(self, "use_ipc", False) and self._session_allows_ipc():
+            return {"success": False, "message": "Live board API unavailable; no batch applied"}
 
         save = bool(params.get("save", True)) and not bool(params.get("dryRun", False))
         board_path = self._authoritative_board_path()
@@ -3260,6 +3376,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 overwrite=params.get("overwrite", False),
             )
         except Exception as e:
+            logger.error(f"create_footprint_from_image error: {e}")
             return {"success": False, "message": str(e)}
 
     def _handle_add_footprint_3d_model(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -6072,44 +6189,47 @@ print("ok")
     def _ipc_route_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_trace - adds track with real-time UI update"""
         try:
-            from commands.routing import LENGTH_UNITS_MM, length_unit_error
             from kicad_api.ipc_backend import InvalidLayerError
+            from utils.trace import LENGTH_UNITS_MM, length_unit_error, trace_waypoints
 
             layer = params.get("layer", "F.Cu")
             width = params.get("width", 0.25)
-            net = params.get("net")
+            net = params.get("net") or params.get("netName")
 
-            # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
-            # older flat form (startX, startY, endX, endY) uses the top-level unit.
-            # A missing coordinate used to become 0 and the trace was still drawn.
-            points_mm = {}
-            for name in ("start", "end"):
-                point = params.get(name)
-                if not isinstance(point, dict):
-                    point = {
-                        "x": params.get(f"{name}X"),
-                        "y": params.get(f"{name}Y"),
-                        "unit": params.get("unit", "mm"),
-                    }
-                if point.get("x") is None or point.get("y") is None:
-                    return {
-                        "success": False,
-                        "message": "Missing parameters",
-                        "errorDetails": "start and end points (x, y) are required",
-                    }
-                unit = point.get("unit") or "mm"
-                unit_error = length_unit_error(unit)
-                if unit_error:
-                    unit_error["errorDetails"] += f" (in {name})"
-                    return unit_error
-                points_mm[name] = (
-                    point["x"] * LENGTH_UNITS_MM[unit],
-                    point["y"] * LENGTH_UNITS_MM[unit],
-                )
-            start_x, start_y = points_mm["start"]
-            end_x, end_y = points_mm["end"]
-
-            try:
+            if "points" in params:
+                points = trace_waypoints(params)
+                (start_x, start_y), (end_x, end_y) = points[0], points[-1]
+                success = self.ipc_board_api.add_track_path(points, width, layer, net)
+            else:
+                # Each point is {x, y, unit}, as on the SWIG path (_get_point). The
+                # older flat form (startX, startY, endX, endY) uses the top-level unit.
+                # A missing coordinate used to become 0 and the trace was still drawn.
+                points_mm = {}
+                for name in ("start", "end"):
+                    point = params.get(name)
+                    if not isinstance(point, dict):
+                        point = {
+                            "x": params.get(f"{name}X"),
+                            "y": params.get(f"{name}Y"),
+                            "unit": params.get("unit", "mm"),
+                        }
+                    if point.get("x") is None or point.get("y") is None:
+                        return {
+                            "success": False,
+                            "message": "Missing parameters",
+                            "errorDetails": "start and end points (x, y) are required",
+                        }
+                    unit = point.get("unit") or "mm"
+                    unit_error = length_unit_error(unit)
+                    if unit_error:
+                        unit_error["errorDetails"] += f" (in {name})"
+                        return unit_error
+                    points_mm[name] = (
+                        point["x"] * LENGTH_UNITS_MM[unit],
+                        point["y"] * LENGTH_UNITS_MM[unit],
+                    )
+                start_x, start_y = points_mm["start"]
+                end_x, end_y = points_mm["end"]
                 success = self.ipc_board_api.add_track(
                     start_x=start_x,
                     start_y=start_y,
@@ -6119,8 +6239,6 @@ print("ok")
                     layer=layer,
                     net_name=net,
                 )
-            except InvalidLayerError as e:
-                return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
 
             return {
                 "success": success,
@@ -6135,6 +6253,8 @@ print("ok")
                     "net": net,
                 },
             }
+        except InvalidLayerError as e:
+            return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
         except Exception as e:
             logger.error(f"IPC route_trace error: {e}")
             return {"success": False, "message": str(e)}
@@ -6538,7 +6658,10 @@ print("ok")
             x = position["x"] * to_mm
             y = position["y"] * to_mm
             layer = params.get("layer", "F.SilkS")
-            size = params.get("size", 1.0)
+            # Same units and defaults as the SWIG path (commands/board/outline.py):
+            # size and thickness are in the position's unit.
+            size = params.get("size", 1.0) * to_mm
+            thickness = params.get("thickness", 0.15) * to_mm
             rotation = params.get("rotation", 0)
             style = params.get("style") or "normal"
             if style not in TEXT_STYLES:
@@ -6556,6 +6679,8 @@ print("ok")
                 rotation=rotation,
                 bold=style == "bold",
                 italic=style == "italic",
+                thickness=thickness,
+                mirror=params.get("mirror", False),
             )
 
             return {
@@ -6630,6 +6755,27 @@ print("ok")
             logger.error(f"IPC get_board_info error: {e}")
             return {"success": False, "message": str(e), "_no_open_document": True}
 
+    def _ipc_create_copies(self, params: Dict[str, Any], *, array: bool) -> Dict[str, Any]:
+        from commands.ipc_component_copies import create_copies
+
+        # Do not write through a cached Board after the user switches documents.
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            target = Path(doc.project.path) / doc.board_filename
+        except Exception as exc:
+            return {"success": False, "message": "No live PCB", "errorDetails": str(exc)}
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and self._normalize_board_path(target) != self._normalize_board_path(pinned):
+            return {"success": False, "message": "The live PCB does not match the pinned board"}
+        return create_copies(board, params, array=array)
+
+    def _ipc_duplicate_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_create_copies(params, array=False)
+
+    def _ipc_place_component_array(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_create_copies(params, array=True)
+
     def _ipc_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for place_component - places component with real-time UI update"""
         try:
@@ -6689,6 +6835,58 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC place_component error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_check_placement_clearance(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_geometry import component_geometry
+        from utils.placement_clearance import placement_clearance
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            geometry = component_geometry(board, {"refs": params.get("refs")})
+            if not geometry.get("success"):
+                return geometry
+            rows = geometry["geometries"]
+            result = placement_clearance(rows, params)
+            result["courtyardApproximate"] = any(row.get("courtyardApproximate") for row in rows)
+            return result
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to check placement clearance",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_align_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.alignment import align_live
+
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and not self._ipc_board_path_matches(pinned):
+            return {"success": False, "message": "The live PCB does not match the pinned board"}
+        board = self._ipc_board_for_read()
+        if board is None:
+            return {"success": False, "message": "No live PCB; no alignment applied"}
+        return align_live(board, params)
 
     def _ipc_move_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for move_component - moves component with real-time UI update"""
@@ -6759,6 +6957,39 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC delete_component error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_find_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from kicad_api.ipc_backend import find_components
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return find_components(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to find components",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_component_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Read anchors and optional pad centres from the same live footprints."""
@@ -6903,6 +7134,39 @@ print("ok")
             logger.error(f"IPC delete_trace error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_query_zones(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_zones import query_zones
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return query_zones(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to query zones",
+                "errorDetails": str(exc),
+            }
+
     def _ipc_query_traces(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for query_traces - reads traces from the live KiCAD board."""
         try:
@@ -6982,6 +7246,39 @@ print("ok")
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_get_ratsnest(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.airwires import live_airwires
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_airwires(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to estimate ratsnest",
+                "errorDetails": str(exc),
+            }
+
     def _ipc_board_for_read(self) -> Any:
         """The live kipy board, or None when KiCad has no board open."""
         api = self.ipc_board_api
@@ -7001,6 +7298,31 @@ print("ok")
             "message": "No board open in the live KiCad",
             "_no_open_document": True,
         }
+
+    def _ipc_export_bom(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.export import ExportCommands
+
+        try:
+            board = self.ipc_board_api._get_board()
+        except Exception as exc:
+            # _get_board wraps both missing documents and transport errors.
+            # Only a confirmed empty document list permits a file export.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {
+                "success": False,
+                "message": "Failed to read live BOM",
+                "errorDetails": str(exc),
+            }
+        if board is None:
+            return self._ipc_no_open_board()
+        return ExportCommands().export_bom(params, ipc_board=board)
 
     def _ipc_summarize_vias(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for summarize_vias: via census of the board open in KiCad."""
@@ -7135,125 +7457,80 @@ print("ok")
             logger.error(f"IPC get_nets_list error: {e}")
             return {"success": False, "message": str(e)}
 
-    def _ipc_add_board_outline(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for add_board_outline - adds board edge with real-time UI update.
-        Rounded rectangles are delegated to the SWIG path because the IPC BoardSegment
-        type cannot represent arcs; the SWIG path writes directly to the .kicad_pcb file
-        and correctly generates PCB_SHAPE arcs for rounded corners.
-        """
-        shape = params.get("shape", "rectangle")
-        if shape in ("rounded_rectangle", "rectangle"):
-            # IPC path only supports straight segments from a points list,
-            # but Claude sends rectangle/rounded_rectangle as shape+width+height.
-            # Fall back to the SWIG path which correctly handles both shapes.
-            logger.info(f"_ipc_add_board_outline: delegating {shape} to SWIG path")
-            result = self.board_commands.add_board_outline(params)
-            # The SWIG path edits the server's board copy, not the live board;
-            # the tag stops the dispatcher reporting it as realtime (#553).
-            if isinstance(result, dict):
-                result["_backend"] = "swig"
-            return result
-
+    def _outline_command(self, operation, params, **kwargs):
         try:
-            from kipy.board_types import BoardSegment
-            from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
+            from kicad_api import outline
 
-            board = self.ipc_board_api._get_board()
-
-            # Unwrap nested params (Claude sends {"shape":..., "params":{...}})
-            inner = params.get("params", params)
-            points = inner.get("points", params.get("points", []))
-            width = inner.get("width", params.get("width", 0.1))
-
-            if len(points) < 2:
-                return {
-                    "success": False,
-                    "message": "At least 2 points required for board outline",
-                }
-
-            commit = board.begin_commit()
-            lines_created = 0
-
-            # Create line segments connecting the points
-            for i in range(len(points)):
-                start = points[i]
-                end = points[(i + 1) % len(points)]  # Wrap around to close the outline
-
-                segment = BoardSegment()
-                segment.start = Vector2.from_xy(
-                    from_mm(start.get("x", 0)), from_mm(start.get("y", 0))
-                )
-                segment.end = Vector2.from_xy(from_mm(end.get("x", 0)), from_mm(end.get("y", 0)))
-                segment.layer = BoardLayer.BL_Edge_Cuts
-                segment.attributes.stroke.width = from_mm(width)
-
-                board.create_items(segment)
-                lines_created += 1
-
-            board.push_commit(commit, "Added board outline")
-
-            return {
-                "success": True,
-                "message": f"Added board outline with {lines_created} segments (visible in KiCAD UI)",
-                "segments": lines_created,
-            }
+            return getattr(outline, operation)(self.ipc_board_api._get_board(), params, **kwargs)
         except Exception as e:
-            logger.error(f"IPC add_board_outline error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_add_board_outline(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._outline_command("change_outline", params, replace=False)
+
+    def _ipc_replace_board_outline(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._outline_command("change_outline", params, replace=True)
+
+    def _ipc_clear_board_outline(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._outline_command("change_outline", None, replace=True)
+
+    def _ipc_list_graphics(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._outline_command("list_graphics", params)
+
+    def _ipc_update_graphic(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._outline_command("update_graphic", params)
+
+    def _ipc_delete_graphic(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._outline_command("delete_graphic", params)
 
     def _ipc_add_mounting_hole(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for add_mounting_hole - adds mounting hole with real-time UI update"""
-        try:
-            from kipy.board_types import BoardCircle
-            from kipy.geometry import Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
+        return self._outline_command("add_mounting_hole", params)
 
-            # Both schemas send position {x, y, unit}; flat x/y still works.
-            position = requested_position(params)
-            if position is None:
-                return {"success": False, "message": "position (x, y) is required"}
-            mm_per_unit = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
-            if mm_per_unit is None:
+    def _ipc_get_stackup(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.stackup import read_live_stackup
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
                 return {
                     "success": False,
-                    "message": f"Unknown unit {position['unit']!r}; use mm, mil or inch",
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
                 }
-            x = position["x"] * mm_per_unit
-            y = position["y"] * mm_per_unit
-            diameter = params.get("diameter", 3.2)  # M3 hole default
-
             board = self.ipc_board_api._get_board()
-
-            commit = board.begin_commit()
-
-            # Create circle on Edge.Cuts layer for the hole
-            circle = BoardCircle()
-            circle.center = Vector2.from_xy(from_mm(x), from_mm(y))
-            circle.radius = from_mm(diameter / 2)  # type: ignore[assignment,method-assign]
-            circle.layer = BoardLayer.BL_Edge_Cuts
-            circle.attributes.stroke.width = from_mm(0.1)
-
-            board.create_items(circle)
-            board.push_commit(commit, f"Added mounting hole at ({x}, {y})")
-
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return read_live_stackup(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
             return {
-                "success": True,
-                "message": f"Added mounting hole at ({x}, {y}) mm (visible in KiCAD UI)",
-                "hole": {"position": {"x": x, "y": y}, "diameter": diameter},
+                "success": False,
+                "message": "Failed to get stackup",
+                "errorDetails": str(exc),
             }
-        except Exception as e:
-            logger.error(f"IPC add_mounting_hole error: {e}")
-            return {"success": False, "message": str(e)}
 
     def _ipc_get_layer_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """IPC handler for get_layer_list - gets enabled layers"""
+        """Read enabled layer names without consulting a saved copy of a live board."""
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        if self.ipc_board_api is None or not self._ipc_has_open_board():
+            return {"success": False, "message": "No IPC board", "_no_open_document": True}
         try:
             layers = self.ipc_board_api.get_enabled_layers()
 
             return {"success": True, "layers": layers, "count": len(layers)}
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
         except Exception as e:
             logger.error(f"IPC get_layer_list error: {e}")
             return {"success": False, "message": str(e)}
@@ -7323,20 +7600,11 @@ print("ok")
         try:
             reference = params.get("reference", params.get("componentId", ""))
 
-            components = self.ipc_board_api.list_components()
-            target = None
-            for comp in components:
-                if comp.get("reference") == reference:
-                    target = comp
-                    break
-
-            if not target:
-                # Distinguish "no board open in the live KiCad" from "this component
-                # is genuinely absent". An empty component list with no open document
-                # means IPC simply had nothing loaded — signal _no_open_document so the
-                # dispatcher falls back to the SWIG/file backend instead of reporting a
-                # misleading "not found".
-                if not components and not self._ipc_has_open_board():
+            if self.ipc_board_api is None:
+                return {"success": False, "message": "No IPC board", "_no_open_document": True}
+            target = self.ipc_board_api.get_component_properties(reference)
+            if target is None:
+                if not self._ipc_has_open_board():
                     return {
                         "success": False,
                         "message": "No board open in the live KiCad",
@@ -7344,21 +7612,88 @@ print("ok")
                     }
                 return {"success": False, "message": f"Component {reference} not found"}
 
-            # If IPC didn't provide bounding box, try SWIG backend as fallback
-            if not target.get("boundingBox") and self.board:
-                try:
-                    swig_result = self.component_commands.get_component_properties(params)
-                    if swig_result.get("success"):
-                        swig_comp = swig_result.get("component", {})
-                        target["boundingBox"] = swig_comp.get("boundingBox")
-                        target["courtyard"] = swig_comp.get("courtyard")
-                except Exception:
-                    pass
-
             return {"success": True, "component": target}
         except Exception as e:
             logger.error(f"IPC get_component_properties error: {e}")
-            return {"success": False, "message": str(e), "_no_open_document": True}
+            return {
+                "success": False,
+                "message": str(e),
+                "_no_open_document": not self._ipc_has_open_board(),
+            }
+
+    def _ipc_pad_query(self, command: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_pad_queries import query_pads
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            doc = self.ipc_board_api._get_board().document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return query_pads(self.ipc_board_api, command, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": f"Failed to read {command}",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_get_net_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_pad_query("get_net_pads", params)
+
+    def _ipc_get_pad_position(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_pad_query("get_pad_position", params)
+
+    def _ipc_get_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_pad_query("get_pads", params)
+
+    def _ipc_get_component_geometry(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_geometry import component_geometry
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            board = self.ipc_board_api._get_board()
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return component_geometry(board, params)
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to get component geometry",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_get_component_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_component_pads - reads pads from the live KiCad board (#597)."""
@@ -7638,6 +7973,7 @@ print("ok")
                 layer=params.get("layer", "F.SilkS"),
                 size=params.get("size", 1.0),
                 rotation=params.get("rotation", 0),
+                thickness=params.get("thickness", 0.15),
             )
             return {
                 "success": success,

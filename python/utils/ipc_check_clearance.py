@@ -2,17 +2,14 @@
 
 import json
 import math
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Dict
 
 from kicad_api.ipc_backend import IPCBoardAPI
+from utils.ipc_snapshot import board_snapshot
 
 
 def _minimum(board: Any) -> float:
-    with TemporaryDirectory(prefix="kicad-gap-") as folder:
-        copy = Path(folder) / "snapshot.kicad_pcb"
-        board.save_as(str(copy), include_project=True)
+    with board_snapshot(board, include_project=True) as copy:
         project = json.loads(copy.with_suffix(".kicad_pro").read_text(encoding="utf-8-sig"))
     value = project["board"]["design_settings"]["rules"]["min_clearance"]
     if (

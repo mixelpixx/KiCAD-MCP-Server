@@ -10,7 +10,7 @@ from kicad_api.ipc_backend import IPCBoardAPI
 
 
 @pytest.fixture
-def iface():
+def iface(monkeypatch):
     from kicad_interface import KiCADInterface
 
     obj = KiCADInterface.__new__(KiCADInterface)
@@ -19,7 +19,12 @@ def iface():
     obj.ipc_board_api = IPCBoardAPI(None, lambda *_: None)
     board = MagicMock()
     board.document = NS(project=NS(path="/"), board_filename="board.kicad_pcb")
+    snapshot_board = MagicMock()
+    monkeypatch.setattr(
+        "utils.ipc_snapshot._snapshot_board", lambda source: (MagicMock(), snapshot_board)
+    )
     obj.ipc_board_api._board = board
+    board.snapshot_board = snapshot_board
     obj.use_ipc = True
     obj.board = None
     obj._try_enable_ipc_backend = lambda force=False: False
@@ -27,11 +32,12 @@ def iface():
 
     def snapshot(filename, include_project):
         assert include_project
+        Path(filename).write_bytes(b"live")
         Path(filename).with_suffix(".kicad_pro").write_text(
             json.dumps(dict(board=dict(design_settings=dict(rules=dict(min_clearance=0.5)))))
         )
 
-    board.save_as.side_effect = snapshot
+    board.snapshot_board.save_as.side_effect = snapshot
     board.get_footprints.return_value = [
         NS(
             reference_field=NS(text=NS(value="R1")),
@@ -82,13 +88,13 @@ def test_duplicate_component_references(iface, identifiers, error):
         assert not result["success"] and result["message"] == "Could not resolve item1"
         assert error in result["errorDetails"]
         board.get_item_bounding_box.assert_not_called()
-        board.save_as.assert_not_called()
+        board.snapshot_board.save_as.assert_not_called()
 
 
 def test_connection_error_saving_snapshot_does_not_fall_back(iface):
     from kicad_api.base import ConnectionError as IPCConnectionError
 
-    save_as = iface.ipc_board_api._board.save_as
+    save_as = iface.ipc_board_api._board.snapshot_board.save_as
     save_as.side_effect = IPCConnectionError("snapshot failed")
     result = iface.handle_command("check_clearance", PAIR)
     save_as.assert_called_once()
@@ -110,14 +116,14 @@ def test_routing(iface, mode):
     elif mode == "changed":
         board.document.board_filename = "other.kicad_pcb"
     else:
-        board.save_as.side_effect = RuntimeError("read failed")
+        board.snapshot_board.save_as.side_effect = RuntimeError("read failed")
     result = iface.handle_command("check_clearance", PAIR)
     if mode in ("closed", "lost"):
         assert result["source"] == "file" and not result["_realtime"]
     else:
         assert not result["success"]
     if mode != "error":
-        board.save_as.assert_not_called()
+        board.snapshot_board.save_as.assert_not_called()
 
 
 @pytest.mark.parametrize("kind", ["via", "track"])
@@ -142,7 +148,7 @@ def test_overlap(iface, kind):
 def test_invalid_item(iface, spec):
     r = iface.handle_command("check_clearance", dict(PAIR, item2=spec))
     assert not r["success"] and r["message"] == "Could not resolve item2"
-    iface.ipc_board_api._board.save_as.assert_not_called()
+    iface.ipc_board_api._board.snapshot_board.save_as.assert_not_called()
 
 
 def test_empty_zone(iface):
@@ -162,16 +168,17 @@ def test_pinned_other_board(iface):
     iface.session_board_path = "/pinned.kicad_pcb"
     r = iface.handle_command("check_clearance", PAIR)
     assert r.get("source") == "file" and not r["_realtime"], r
-    iface.ipc_board_api._board.save_as.assert_not_called()
+    iface.ipc_board_api._board.snapshot_board.save_as.assert_not_called()
 
 
 @pytest.mark.parametrize("bad", [True, -1, None, float("nan")])
 def test_bad_minimum(iface, bad):
     def save(filename, include_project):
+        Path(filename).write_bytes(b"live")
         Path(filename).with_suffix(".kicad_pro").write_text(
             json.dumps(dict(board=dict(design_settings=dict(rules=dict(min_clearance=bad)))))
         )
 
-    iface.ipc_board_api._board.save_as.side_effect = save
+    iface.ipc_board_api._board.snapshot_board.save_as.side_effect = save
     r = iface.handle_command("check_clearance", PAIR)
     assert not r["success"] and "min_clearance" in r["errorDetails"]

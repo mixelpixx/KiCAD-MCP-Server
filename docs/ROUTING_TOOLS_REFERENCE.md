@@ -67,6 +67,22 @@ Route a trace segment between two XY points on a fixed layer.
 }
 ```
 
+The standalone Python JSON-RPC server also accepts `points`, an ordered list of two or more `[x, y]` pairs in mm, and an optional `netName`. Each consecutive pair creates a segment on the same layer. A named net must already exist on the board. In a live editor one Undo removes the entire route.
+
+```json
+{
+  "points": [
+    [105, 106],
+    [112, 106],
+    [119, 113],
+    [127, 113]
+  ],
+  "layer": "F.Cu",
+  "width": 0.3,
+  "netName": "SENSE"
+}
+```
+
 ---
 
 ### route_pad_to_pad

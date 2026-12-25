@@ -5,12 +5,7 @@ Board-related command implementations for KiCAD interface
 import logging
 from typing import Any, Dict, Optional
 
-from .layers import BoardLayerCommands
-from .outline import BoardOutlineCommands
-
-# Import specialized modules
 from .size import BoardSizeCommands
-from .view import BoardViewCommands
 
 logger = logging.getLogger("kicad_interface")
 
@@ -20,6 +15,11 @@ class BoardCommands:
 
     def __init__(self, board: Optional[Any] = None):
         """Initialize with optional board instance (the board the backend loaded)"""
+        # Import SWIG-dependent modules only when constructing the legacy board handler.
+        from .layers import BoardLayerCommands
+        from .outline import BoardOutlineCommands
+        from .view import BoardViewCommands
+
         self.board = board
 
         # Initialize specialized command classes

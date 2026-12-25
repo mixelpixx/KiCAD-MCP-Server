@@ -5,11 +5,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import express from "express";
-import { spawn, exec, execSync, ChildProcess } from "child_process";
+import { spawn, execFile, execSync, ChildProcess } from "child_process";
 import { existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { logger } from "./logger.js";
 import { computeCommandTimeout, DEFAULT_COMMAND_TIMEOUT_MS } from "./command-timeout.js";
+import { computePythonPath } from "./python-env.js";
 
 // Import tool registration functions
 import { registerProjectTools } from "./tools/project.js";
@@ -452,8 +453,9 @@ export class KiCADMcpServer {
           stdout: string;
           stderr: string;
         }>((resolve, reject) => {
-          exec(
-            `"${pythonExe}" --version`,
+          execFile(
+            pythonExe,
+            ["--version"],
             {
               timeout: 3000,
               env: { ...process.env },
@@ -501,15 +503,14 @@ export class KiCADMcpServer {
     if (pythonExecutableAvailable && existsSync(this.kicadScriptPath)) {
       logger.info("Validating pcbnew module access...");
 
-      const testCommand = `"${pythonExe}" -c "import pcbnew; print('OK')"`;
-
       try {
         const { stdout, stderr } = await new Promise<{
           stdout: string;
           stderr: string;
         }>((resolve, reject) => {
-          exec(
-            testCommand,
+          execFile(
+            pythonExe,
+            ["-c", "import pcbnew; print('OK')"],
             {
               timeout: 5000,
               env: { ...process.env },
@@ -628,13 +629,12 @@ export class KiCADMcpServer {
         logger.info(`Using KiCAD site-packages: ${derivedSitePackages}`);
       }
       this.pythonExecutable = pythonExe;
-      this.pythonEnv = {
-        ...process.env,
-        PYTHONPATH:
-          process.env.PYTHONPATH ||
-          derivedSitePackages ||
-          "C:/Program Files/KiCad/9.0/lib/python3/dist-packages",
-      };
+      const pythonPath = computePythonPath(
+        process.platform,
+        process.env.PYTHONPATH,
+        derivedSitePackages,
+      );
+      this.pythonEnv = pythonPath ? { ...process.env, PYTHONPATH: pythonPath } : { ...process.env };
 
       this.spawnPythonProcess();
       // A worker exists now; queued calls run once it reports READY.

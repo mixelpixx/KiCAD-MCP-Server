@@ -44,6 +44,9 @@ class _FakeBoardAPI:
     def list_components(self) -> List[Dict[str, Any]]:
         return list(self._components)
 
+    def get_component_properties(self, reference: str) -> Optional[Dict[str, Any]]:
+        return next((c for c in self._components if c.get("reference") == reference), None)
+
     def get_tracks(self) -> List[Dict[str, Any]]:
         return []
 
