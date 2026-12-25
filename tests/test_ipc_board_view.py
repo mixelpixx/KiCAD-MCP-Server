@@ -171,7 +171,11 @@ def test_preview_snapshot_and_destination(tmp_path, monkeypatch, explicit):
         Path(args[args.index("--output") + 1]).write_bytes(b"<svg/>")
         return SimpleNamespace(returncode=0)
 
-    board.save_as.side_effect = save
+    snapshot_board = MagicMock()
+    monkeypatch.setattr(
+        "utils.ipc_snapshot._snapshot_board", lambda source: (MagicMock(), snapshot_board)
+    )
+    snapshot_board.save_as.side_effect = save
     monkeypatch.setattr("commands.board.view.resolve_kicad_cli", lambda: "kicad-cli")
     monkeypatch.setattr(subprocess, "run", render)
     params = {"format": "svg", "responseMode": "file"}
@@ -184,7 +188,7 @@ def test_preview_snapshot_and_destination(tmp_path, monkeypatch, explicit):
     assert original.read_bytes() == b"saved"
     assert not snapshots[0].exists()
     assert snapshots[0].name == original.name
-    board.save_as.side_effect = RuntimeError("snapshot failed")
+    snapshot_board.save_as.side_effect = RuntimeError("snapshot failed")
     result = iface._ipc_get_board_2d_view({})
     assert not result["success"] and not result.get("_no_open_document")
     assert "snapshot failed" in result["message"]

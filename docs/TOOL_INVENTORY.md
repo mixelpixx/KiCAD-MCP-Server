@@ -7,7 +7,7 @@
 **Version:** 2.10.0
 **Tools registered on the server:** 264
 **Tools indexed for keyword discovery:** 264 in 21 categories
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-24
 
 ## How to read this document
 
@@ -65,7 +65,7 @@ _Source: `src/tools/board.ts`_
 | `set_active_layer`      | Change the active working layer                                                                                                     | `board`   |
 | `get_board_info`        | Get board metadata and properties                                                                                                   | Essential |
 | `get_layer_list`        | List all layers on the board                                                                                                        | `board`   |
-| `get_stackup`           | Read the stackup from the saved board file, including a locked thickness.                                                           | `board`   |
+| `get_stackup`           | Read the stackup from the board open in KiCad, including unsaved changes, or from the saved board file otherwise.                   | `board`   |
 | `set_stackup_layer`     | Set the thickness of one stackup row in the board file, and for a dielectric its material, relative permittivity, and loss tangent. | `board`   |
 | `add_board_outline`     | Add board outline (rectangle, circle, polygon, rounded_rectangle)                                                                   | Essential |
 | `clear_board_outline`   | Delete all Edge.Cuts graphics from the current PCB board.                                                                           | Essential |

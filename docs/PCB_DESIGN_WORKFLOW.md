@@ -118,6 +118,17 @@ Align all resistors horizontally.
 
 **Tools:** `move_component`, `align_components`
 
+For `align_components`, supply at least two distinct `references`. Use
+`alignmentType` (`direction` and `alignment` are aliases). Horizontal and
+vertical alignment use the mean cross-axis position unless `referenceComponent`
+names a selected anchor to keep fixed. `distribution: equal` distributes along
+the existing span; a positive `spacing` in mm selects fixed pitch by default.
+`grid` snaps to that pitch relative to the origin or selected anchor. For `edge`,
+choose `left`, `right`, `top` or `bottom` in `edge` (2 mm inside the Edge.Cuts
+bounding box). This aligns anchors, not courtyards; check clearance separately.
+Live IPC edits are one undo step, not saved automatically. Inspect changed
+footprints before saving because of KiCad IPC limitations (#569).
+
 ### Route Traces
 
 **Preferred approach -- pad-to-pad routing:**
@@ -214,6 +225,12 @@ Export BOM as CSV.
 ```
 
 **Tool:** `export_bom` (supports CSV, XML, HTML, JSON)
+
+In a live IPC session the BOM includes unsaved footprint edits. Footprints marked
+“Exclude from bill of materials” are omitted; DNP alone does not exclude a part.
+For per-part columns, set `groupByValue` to `false`. IPC supports `Reference`,
+`Value`, `Description`, `Keywords`, `DNP`, `OrientationDegrees`, `X` and `Y`
+in `includeAttributes` (coordinates in nanometres). Unknown names are skipped.
 
 ### Pick and Place
 

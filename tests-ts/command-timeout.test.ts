@@ -15,6 +15,14 @@ describe("computeCommandTimeout", () => {
     expect(JLCPCB_DOWNLOAD_TIMEOUT_MS).toBeGreaterThan(LONG_COMMAND_TIMEOUT_MS);
   });
 
+  it("allows a full board snapshot plus parsing for get_stackup", () => {
+    expect(computeCommandTimeout("get_stackup", {})).toBeGreaterThan(60_000);
+  });
+
+  it("allows time for the get_board_2d_view snapshot", () => {
+    expect(computeCommandTimeout("get_board_2d_view", {})).toBeGreaterThan(60_000);
+  });
+
   it("gives ordinary commands the short default", () => {
     expect(computeCommandTimeout("get_board_info", {})).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     expect(computeCommandTimeout("place_component", { x: 1 })).toBe(DEFAULT_COMMAND_TIMEOUT_MS);

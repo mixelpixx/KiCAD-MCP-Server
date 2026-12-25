@@ -126,7 +126,7 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
 
   server.tool(
     "batch_move_components",
-    "Move multiple PCB components transactionally. If one reference/spec is invalid, no components are moved. Saves by default unless save=false.",
+    "Move multiple PCB components transactionally. Invalid requests move nothing. Live IPC edits stay unsaved unless save=true; file mode saves by default.",
     {
       moves: z
         .record(
@@ -156,7 +156,9 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       save: z
         .boolean()
         .optional()
-        .describe("Save the board after all moves succeed (default true)"),
+        .describe(
+          "Save after moving. IPC may lose footprint attributes (#569); true saves all editor changes.",
+        ),
       dryRun: z.boolean().optional().describe("Validate the batch without changing the board"),
     },
     async (args) => {
@@ -652,52 +654,43 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   // Place Component Array Tool
   // ------------------------------------------------------
+  const copyPoint = z.object({
+    x: z.number(),
+    y: z.number(),
+    unit: z.enum(["mm", "inch", "mil"]).optional(),
+  });
+  const copyCount = z.number().int().min(1).max(1000);
   server.tool(
     "place_component_array",
-    "Place a rectangular grid array of identical components on the PCB with configurable row/column spacing.",
+    "Place a grid or circular array. Supply componentId or footprint (Library:Footprint), grid dimensions and pitch or circular center, count and radius. IPC requires KiCad 11 api-server and a local library.",
     {
-      componentId: z.string().describe("Component identifier"),
-      startPosition: z
-        .object({
-          x: z.number(),
-          y: z.number(),
-          unit: z.enum(["mm", "inch", "mil"]),
-        })
-        .describe("Starting position"),
-      rows: z.number().describe("Number of rows"),
-      columns: z.number().describe("Number of columns"),
-      rowSpacing: z.number().describe("Spacing between rows"),
-      columnSpacing: z.number().describe("Spacing between columns"),
+      componentId: z.string().min(1).optional(),
+      footprint: z.string().min(1).optional().describe("Alias of componentId"),
+      pattern: z.enum(["grid", "circular"]).optional(),
+      startPosition: copyPoint.optional(),
+      center: copyPoint.optional(),
+      startX: z.number().optional().describe("Flat origin X in mm"),
+      startY: z.number().optional().describe("Flat origin Y in mm"),
+      rows: copyCount.optional(),
+      columns: copyCount.optional(),
+      count: copyCount.optional(),
+      rowSpacing: z.number().optional().describe("Row pitch in the origin unit"),
+      columnSpacing: z.number().optional().describe("Column pitch in the origin unit"),
+      spacingX: z.number().optional().describe("Alias of columnSpacing"),
+      spacingY: z.number().optional().describe("Alias of rowSpacing"),
+      radius: z.number().positive().optional(),
+      angleStart: z.number().optional(),
+      angleStep: z.number().optional(),
+      rotationOffset: z.number().optional(),
+      layer: z.string().optional(),
+      referencePrefix: z.string().min(1).optional(),
+      startNumber: z.number().int().positive().optional(),
       startReference: z.string().optional().describe("Starting reference (e.g., 'R1')"),
-      footprint: z.string().optional().describe("Footprint name"),
       value: z.string().optional().describe("Component value"),
       rotation: z.number().optional().describe("Rotation in degrees"),
     },
-    async ({
-      componentId,
-      startPosition,
-      rows,
-      columns,
-      rowSpacing,
-      columnSpacing,
-      startReference,
-      footprint,
-      value,
-      rotation,
-    }) => {
-      logger.debug(`Placing component array: ${rows}x${columns} of ${componentId}`);
-      const result = await callKicadScript("place_component_array", {
-        componentId,
-        startPosition,
-        rows,
-        columns,
-        rowSpacing,
-        columnSpacing,
-        startReference,
-        footprint,
-        value,
-        rotation,
-      });
+    async (args) => {
+      const result = await callKicadScript("place_component_array", args);
 
       return {
         content: [
@@ -715,21 +708,43 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "align_components",
-    "Align multiple PCB components horizontally, vertically or on a grid with optional spacing.",
+    "Align footprint anchors horizontally, vertically, on a grid or 2 mm inside a board edge. Live edits are not saved.",
     {
-      references: z.array(z.string()).describe("Array of component references to align"),
-      alignmentType: z.enum(["horizontal", "vertical", "grid"]).describe("Type of alignment"),
-      spacing: z.number().optional().describe("Spacing between components in mm"),
-      referenceComponent: z.string().optional().describe("Reference component for alignment"),
+      references: z.array(z.string().min(1)).min(2).describe("Distinct footprint references"),
+      alignmentType: z
+        .enum(["horizontal", "vertical", "grid", "edge"])
+        .optional()
+        .describe("Default: horizontal"),
+      direction: z
+        .enum(["horizontal", "vertical", "grid", "edge"])
+        .optional()
+        .describe("Alias of alignmentType"),
+      alignment: z
+        .enum(["horizontal", "vertical", "grid", "edge"])
+        .optional()
+        .describe("Alias of alignmentType"),
+      distribution: z
+        .enum(["none", "equal", "spacing"])
+        .optional()
+        .describe("Defaults to spacing when spacing is supplied, otherwise none"),
+      edge: z
+        .enum(["left", "right", "top", "bottom"])
+        .optional()
+        .describe("Required for edge alignment"),
+      spacing: z
+        .number()
+        .positive()
+        .optional()
+        .describe("Pitch in mm; required for grid or fixed spacing"),
+      referenceComponent: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Selected anchor to keep fixed; not applicable to edge alignment"),
     },
-    async ({ references, alignmentType, spacing, referenceComponent }) => {
-      logger.debug(`Aligning components: ${references.join(", ")}`);
-      const result = await callKicadScript("align_components", {
-        references,
-        alignmentType,
-        spacing,
-        referenceComponent,
-      });
+    async (args) => {
+      logger.debug(`Aligning components: ${args.references.join(", ")}`);
+      const result = await callKicadScript("align_components", args);
 
       return {
         content: [
@@ -916,27 +931,20 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "duplicate_component",
-    "Duplicate an existing PCB component at an offset position, optionally with a new reference designator.",
+    "Duplicate reference (alias sourceReference) with fresh IDs and no schematic link. Default offset is 5 mm along X. Live changes are not saved.",
     {
-      reference: z.string().describe("Reference of component to duplicate"),
-      offset: z
-        .object({
-          x: z.number(),
-          y: z.number(),
-          unit: z.enum(["mm", "inch", "mil"]).optional(),
-        })
-        .describe("Offset from original position"),
+      reference: z.string().min(1).optional(),
+      sourceReference: z.string().min(1).optional(),
+      offset: copyPoint.optional(),
+      offsetX: z.number().optional().describe("X offset in mm"),
+      offsetY: z.number().optional().describe("Y offset in mm"),
+      position: copyPoint.optional().describe("Absolute position for a single copy"),
+      rotation: z.number().optional(),
       newReference: z.string().optional().describe("New reference designator"),
-      count: z.number().optional().describe("Number of duplicates (default: 1)"),
+      count: copyCount.optional().describe("Number of duplicates (default: 1)"),
     },
-    async ({ reference, offset, newReference, count }) => {
-      logger.debug(`Duplicating component: ${reference}`);
-      const result = await callKicadScript("duplicate_component", {
-        reference,
-        offset,
-        newReference,
-        count,
-      });
+    async (args) => {
+      const result = await callKicadScript("duplicate_component", args);
 
       return {
         content: [
