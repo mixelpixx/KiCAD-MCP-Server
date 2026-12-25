@@ -113,6 +113,19 @@ def test_the_read_list_names_ipc_capable_commands():
     assert not KiCADInterface._IPC_BOARD_READS & KiCADInterface._BOARD_MUTATING_COMMANDS
 
 
+@pytest.mark.parametrize(
+    "command", sorted(KiCADInterface.FILE_ANSWERABLE_READS - {"set_board_origin"})
+)
+def test_read_can_fall_back_after_confirmed_absence(iface, command):
+    iface.ipc_backend.open_board = None
+    handler = MagicMock(return_value=iface._ipc_no_open_board())
+    setattr(iface, iface.IPC_CAPABLE_COMMANDS[command], handler)
+    result = iface.handle_command(command, {})
+    handler.assert_called_once()
+    assert result["success"] and result["_backend"] == "swig", result
+    assert iface.file_calls == [command]
+
+
 @pytest.mark.parametrize("command", LIVE)
 def test_busy_kicad_stops_the_command(iface, command):
     iface.ipc_backend.connected = False

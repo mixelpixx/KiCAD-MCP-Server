@@ -62,7 +62,7 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "get_design_rules",
-    "Return the current PCB design rules (clearance, track width, via sizes, courtyard settings).",
+    "Return PCB design limits in mm. Over IPC, trackWidth, viaDiameter and viaDrill come from the Default netclass, not temporary router selections.",
     {},
     async () => {
       logger.debug("Getting design rules");

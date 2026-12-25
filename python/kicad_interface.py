@@ -922,6 +922,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
         "summarize_net_copper": "_ipc_summarize_net_copper",
+        "get_design_rules": "_ipc_get_design_rules",
         # Zone commands
         "query_zones": "_ipc_query_zones",
         "add_copper_pour": "_ipc_add_copper_pour",
@@ -982,6 +983,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_component_list",
         "get_component_pads",
         "get_component_properties",
+        "get_design_rules",
         "get_layer_list",
         "get_net_pads",
         "get_nets_list",
@@ -1047,6 +1049,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_origin",
         "summarize_vias",
         "summarize_net_copper",
+        "get_design_rules",
     }
 
     def _warn_footprint_update_loss(
@@ -1805,7 +1808,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_svg",
         "get_board_2d_view",
         "get_board_extents",
-        "get_design_rules",
         "get_drc_violations",
         "run_drc",
     }
@@ -7421,6 +7423,40 @@ print("ok")
         if board is None:
             return self._ipc_no_open_board()
         return summarize_net_copper_ipc(board, params)
+
+    def _ipc_get_design_rules(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_design_rules import live_design_rules
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_design_rules(board)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to get design rules",
+                "errorDetails": str(exc),
+            }
 
     @staticmethod
     def _ipc_origin_unavailable() -> Dict[str, Any]:
