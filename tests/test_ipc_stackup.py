@@ -64,7 +64,7 @@ def test_snapshot_client_is_isolated(iface):
     assert iface._ipc_get_stackup({})["success"]
     board.snapshot_client.assert_called_once_with(
         socket_path="ipc://active",
-        client_name="kicad-mcp-stackup",
+        client_name="kicad-mcp-snapshot",
         kicad_token="session",
         timeout_ms=60000,
     )

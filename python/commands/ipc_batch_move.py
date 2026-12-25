@@ -2,7 +2,6 @@
 
 import math
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Dict
 
 from kicad_api.ipc_backend import (
@@ -11,6 +10,7 @@ from kicad_api.ipc_backend import (
     _set_orientation_keep_models,
     ipc_layer_name,
 )
+from utils.ipc_snapshot import board_snapshot
 
 
 def _prepare(board, moves):
@@ -141,11 +141,7 @@ def _save_verified(board):
     path = Path(doc.project.path) / doc.board_filename
     if not path.is_absolute() or path.suffix != ".kicad_pcb" or not path.is_file():
         raise RuntimeError("Cannot verify the open board path")
-    with TemporaryDirectory() as directory:
-        copy = Path(directory) / path.name
-        board.save_as(str(copy), include_project=False)
-        if not copy.is_file() or not copy.stat().st_size:
-            raise RuntimeError("No verification snapshot")
+    with board_snapshot(board, include_project=False) as copy:
         if board.save() is False or path.read_bytes() != copy.read_bytes():
             raise RuntimeError("Board file does not match the live PCB snapshot")
 
