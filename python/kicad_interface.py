@@ -20,7 +20,7 @@ import traceback
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Fix cairo DLL loading on Windows before any cairocffi import.
 # cairocffi uses cffi's ffi.dlopen('cairo-2') which needs the DLL on PATH.
@@ -590,6 +590,7 @@ class KiCADInterface(SchematicHandlersMixin):
         # as they operate directly on schematic files
 
         # Command routing dictionary
+        self.command_routes: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]]
         self.command_routes = {
             # Project commands
             "create_project": self._handle_create_project,
@@ -959,6 +960,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_pads": "_ipc_get_pads",
         "set_footprint_type": "_ipc_set_footprint_type",
         "add_component_3d_model": "_ipc_add_component_3d_model",
+        "export_bom": "_ipc_export_bom",
         # Save command
         "save_project": "_ipc_save_project",
     }
@@ -1002,6 +1004,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_info",
         "find_component",
         "get_component_properties",
+        "export_bom",
         "get_component_pads",
         "query_zones",
         # Not reads, but answered from the file the same way when KiCad does not
@@ -1685,7 +1688,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "check_placement_clearance",
         "export_3d",
         "export_3d_cli",
-        "export_bom",
         "export_drill",
         "export_dsn",
         "export_gencad",
@@ -7189,6 +7191,31 @@ print("ok")
             "message": "No board open in the live KiCad",
             "_no_open_document": True,
         }
+
+    def _ipc_export_bom(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.export import ExportCommands
+
+        try:
+            board = self.ipc_board_api._get_board()
+        except Exception as exc:
+            # _get_board wraps both missing documents and transport errors.
+            # Only a confirmed empty document list permits a file export.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {
+                "success": False,
+                "message": "Failed to read live BOM",
+                "errorDetails": str(exc),
+            }
+        if board is None:
+            return self._ipc_no_open_board()
+        return ExportCommands().export_bom(params, ipc_board=board)
 
     def _ipc_summarize_vias(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for summarize_vias: via census of the board open in KiCad."""

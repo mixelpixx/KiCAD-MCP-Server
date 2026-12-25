@@ -215,6 +215,12 @@ Export BOM as CSV.
 
 **Tool:** `export_bom` (supports CSV, XML, HTML, JSON)
 
+In a live IPC session the BOM includes unsaved footprint edits. Footprints marked
+“Exclude from bill of materials” are omitted; DNP alone does not exclude a part.
+For per-part columns, set `groupByValue` to `false`. IPC supports `Reference`,
+`Value`, `Description`, `Keywords`, `DNP`, `OrientationDegrees`, `X` and `Y`
+in `includeAttributes` (coordinates in nanometres). Unknown names are skipped.
+
 ### Pick and Place
 
 ```
