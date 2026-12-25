@@ -118,6 +118,16 @@ def _geometry(item):
     )
 
 
+def _copper_key(item):
+    # Ignore direction only for duplicate detection, not commit verification.
+    geometry = _geometry(item)
+    if geometry[0] == "via":
+        return geometry
+    kind, x1, y1, mid, x2, y2, layer, width, net = geometry
+    ends = tuple(sorted(((x1, y1), (x2, y2))))
+    return kind, ends, mid, layer, width, net
+
+
 def _create(board, copies, existing):
     expected = Counter(map(_geometry, copies))
     commit = board.begin_commit()
@@ -173,7 +183,18 @@ def copy_live(board, params):
 
         tracks = board.get_tracks()
         vias = board.get_vias() if params.get("includeVias", True) else []
+        existing = {_copper_key(item) for item in [*tracks, *vias]}
+        skipped = 0
         copies = []
+
+        def add_if_missing(item):
+            nonlocal skipped
+            key = _copper_key(item)
+            if key in existing:
+                skipped += 1
+            else:
+                copies.append(item)
+
         for track in tracks:
             if track.net.name not in mapping:
                 continue
@@ -184,15 +205,17 @@ def copy_live(board, params):
                 new.mid = translated(track.mid)
             if width is not None:
                 new.width = width
-            copies.append(new)
+            add_if_missing(new)
         ntracks = len(copies)
         for via in vias:
             if via.net.name in mapping:
                 new = clone(via)
                 new.position = translated(via.position)
-                copies.append(new)
+                add_if_missing(new)
         nvias = len(copies) - ntracks
         warnings = []
+        if skipped:
+            warnings.append(f"Skipped {skipped} matching routing items already on the target nets.")
         net_counts = {}
         drc = None
         if copies:
@@ -236,6 +259,7 @@ def copy_live(board, params):
             "message": f"Copied routing pattern: {ntracks} traces, {nvias} vias",
             "filterMethod": "net-based",
             "offset": {"x": dx / 1e6, "y": dy / 1e6, "unit": "mm"},
+            "skippedExisting": skipped,
             "createdTraces": ntracks,
             "createdVias": nvias,
             "sourceComponents": sources,

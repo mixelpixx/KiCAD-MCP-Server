@@ -67,6 +67,22 @@ Route a trace segment between two XY points on a fixed layer.
 }
 ```
 
+The standalone Python JSON-RPC server also accepts `points`, an ordered list of two or more `[x, y]` pairs in mm, and an optional `netName`. Each consecutive pair creates a segment on the same layer. A named net must already exist on the board. In a live editor one Undo removes the entire route.
+
+```json
+{
+  "points": [
+    [105, 106],
+    [112, 106],
+    [119, 113],
+    [127, 113]
+  ],
+  "layer": "F.Cu",
+  "width": 0.3,
+  "netName": "SENSE"
+}
+```
+
 ---
 
 ### route_pad_to_pad
@@ -208,6 +224,7 @@ Copy routing pattern (traces and vias) from a group of source components to a ma
 - Useful for replicating routing between identical circuit blocks
 - Component arrays must be in matching order (sourceRefs[0] maps to targetRefs[0], etc.)
 - The live IPC path requires matching numbered pads at the same relative positions and on the same layers. It maps source nets one-to-one onto target nets. It rejects ambiguous mappings and sources with no connected pads.
+- Live IPC skips exact matches on the target nets and returns their count in `skippedExisting`. If all items match, no commit is made.
 - Selection is by **entire net**, not a local rectangle. Both backends refuse nets with pads outside the source group unless `allowSharedNets` is explicitly true. This can include power rails.
 - KiCad 11 IPC uses `kicad-cli api-server` and two DRC runs on temporary copies with zone refill. New error-level findings, including unconnected items, block the edit. Existing errors may remain. Inspect `drc`, `netMapping` and `resultingNetCounts`; run DRC on the final board before saving. A result with `committed: true` must not be retried blindly.
 - The legacy SWIG file path does not run this preflight or map target nets. It still supports geometric selection for source pads without nets.

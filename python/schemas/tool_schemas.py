@@ -489,14 +489,12 @@ BOARD_TOOLS = [
         "name": "get_stackup",
         "title": "Get Board Stackup",
         "description": (
-            "Read the stackup from the saved board file, not the board open in memory. "
+            "Read the stackup from the board open in KiCad, including unsaved changes, or from the saved board file otherwise. "
             "Returns each copper, dielectric, mask, and silk entry with its thickness in "
             "millimetres. A thickness the stackup editor has locked is returned as "
             "thicknessMm plus thicknessLocked. Layer names are the names stored on the "
             "board, so a renamed layer such as 'Top Side' is returned beside the canonical "
-            "F.Cu name. pcbnew does not expose the stackup, so this reads the "
-            "(stackup ...) section of the .kicad_pcb file. If an earlier save was refused, "
-            "the file can be older than the session. Pass expected to compare those rows "
+            "F.Cu name. Pass expected to compare those rows "
             "with a recipe in the same call."
         ),
         "inputSchema": {
@@ -778,6 +776,16 @@ BOARD_TOOLS = [
 # COMPONENT TOOLS
 # =============================================================================
 
+_COPY_POINT = {
+    "type": "object",
+    "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "unit": {"type": "string", "enum": ["mm", "inch", "mil"]},
+    },
+    "required": ["x", "y"],
+}
+
 COMPONENT_TOOLS = [
     {
         "name": "place_component",
@@ -839,12 +847,15 @@ COMPONENT_TOOLS = [
     {
         "name": "batch_move_components",
         "title": "Batch Move Components",
-        "description": "Moves multiple PCB components transactionally and saves by default.",
+        "description": "Moves components transactionally. IPC saves only on explicit request; file mode saves by default.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "moves": {"type": "object"},
-                "save": {"type": "boolean", "default": True},
+                "save": {
+                    "type": "boolean",
+                    "description": "IPC may lose footprint attributes (#569). Saving includes all live edits.",
+                },
                 "dryRun": {"type": "boolean", "default": False},
             },
             "required": ["moves"],
@@ -1113,22 +1124,35 @@ COMPONENT_TOOLS = [
     {
         "name": "place_component_array",
         "title": "Place Component Array",
-        "description": "Places multiple copies of a component in a grid or circular pattern.",
+        "description": "Place a grid or circular array. IPC requires a local Library:Footprint and KiCad 11 api-server.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "componentId": {"type": "string", "minLength": 1},
+                "startPosition": _COPY_POINT,
+                "center": _COPY_POINT,
+                "startReference": {"type": "string"},
+                "rowSpacing": {"type": "number"},
+                "columnSpacing": {"type": "number"},
+                "value": {"type": "string"},
+                "rotation": {"type": "number"},
+                "layer": {"type": "string"},
+                "angleStart": {"type": "number"},
+                "angleStep": {"type": "number"},
+                "rotationOffset": {"type": "number"},
                 "referencePrefix": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "Reference prefix (e.g., 'R' for R1, R2, R3...)",
                 },
                 "startNumber": {
                     "type": "integer",
                     "description": "Starting number for references",
                     "minimum": 1,
-                    "default": 1,
                 },
                 "footprint": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "Footprint library:name",
                 },
                 "pattern": {
@@ -1140,6 +1164,7 @@ COMPONENT_TOOLS = [
                     "type": "integer",
                     "description": "Total number of components to place",
                     "minimum": 1,
+                    "maximum": 1000,
                 },
                 "startX": {
                     "type": "number",
@@ -1151,61 +1176,83 @@ COMPONENT_TOOLS = [
                 },
                 "spacingX": {
                     "type": "number",
-                    "description": "Horizontal spacing in mm (for grid pattern)",
+                    "description": "Horizontal spacing in the origin unit",
                 },
                 "spacingY": {
                     "type": "number",
-                    "description": "Vertical spacing in mm (for grid pattern)",
+                    "description": "Vertical spacing in the origin unit",
                 },
                 "radius": {
                     "type": "number",
-                    "description": "Circle radius in mm (for circular pattern)",
+                    "description": "Circle radius in the center unit",
+                    "exclusiveMinimum": 0,
                 },
                 "rows": {
                     "type": "integer",
                     "description": "Number of rows (for grid pattern)",
                     "minimum": 1,
+                    "maximum": 1000,
                 },
                 "columns": {
                     "type": "integer",
                     "description": "Number of columns (for grid pattern)",
                     "minimum": 1,
+                    "maximum": 1000,
                 },
             },
-            "required": [
-                "referencePrefix",
-                "footprint",
-                "pattern",
-                "count",
-                "startX",
-                "startY",
-            ],
+            "anyOf": [{"required": ["componentId"]}, {"required": ["footprint"]}],
         },
     },
     {
         "name": "align_components",
         "title": "Align Components",
-        "description": "Aligns multiple components horizontally or vertically.",
+        "description": "Align footprint anchors horizontally, vertically, on a grid or 2 mm inside a board edge. Live edits are not saved.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "references": {
                     "type": "array",
                     "description": "Array of component reference designators to align",
-                    "items": {"type": "string"},
+                    "items": {"type": "string", "minLength": 1},
                     "minItems": 2,
+                },
+                "alignmentType": {
+                    "type": "string",
+                    "enum": ["horizontal", "vertical", "grid", "edge"],
+                    "description": "Default: horizontal",
+                },
+                "alignment": {
+                    "type": "string",
+                    "enum": ["horizontal", "vertical", "grid", "edge"],
+                    "description": "Alias of alignmentType",
                 },
                 "direction": {
                     "type": "string",
-                    "enum": ["horizontal", "vertical"],
-                    "description": "Alignment direction",
+                    "enum": ["horizontal", "vertical", "grid", "edge"],
+                    "description": "Alias of alignmentType",
+                },
+                "distribution": {
+                    "type": "string",
+                    "enum": ["none", "equal", "spacing"],
+                    "description": "Defaults to spacing when spacing is supplied, otherwise none",
+                },
+                "edge": {
+                    "type": "string",
+                    "enum": ["left", "right", "top", "bottom"],
+                    "description": "Required for edge alignment",
+                },
+                "referenceComponent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Selected anchor to keep fixed; not applicable to edge alignment",
                 },
                 "spacing": {
                     "type": "number",
-                    "description": "Spacing between components in mm (optional, for even distribution)",
+                    "exclusiveMinimum": 0,
+                    "description": "Pitch in mm; required for grid or fixed spacing",
                 },
             },
-            "required": ["references", "direction"],
+            "required": ["references"],
         },
     },
     {
@@ -1467,12 +1514,18 @@ COMPONENT_TOOLS = [
     {
         "name": "duplicate_component",
         "title": "Duplicate Component",
-        "description": "Creates a copy of an existing component with new reference designator.",
+        "description": "Duplicate a footprint without schematic linkage. Default offset is 5 mm along X. Live changes are not saved.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "reference": {"type": "string", "minLength": 1},
+                "offset": _COPY_POINT,
+                "position": _COPY_POINT,
+                "rotation": {"type": "number"},
+                "count": {"type": "integer", "minimum": 1, "maximum": 1000},
                 "sourceReference": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "Reference of component to duplicate",
                 },
                 "newReference": {
@@ -1482,15 +1535,13 @@ COMPONENT_TOOLS = [
                 "offsetX": {
                     "type": "number",
                     "description": "X offset from original position in mm",
-                    "default": 0,
                 },
                 "offsetY": {
                     "type": "number",
                     "description": "Y offset from original position in mm",
-                    "default": 0,
                 },
             },
-            "required": ["sourceReference", "newReference"],
+            "anyOf": [{"required": ["reference"]}, {"required": ["sourceReference"]}],
         },
     },
 ]
@@ -1523,7 +1574,7 @@ ROUTING_TOOLS = [
     {
         "name": "route_trace",
         "title": "Route PCB Trace",
-        "description": "Routes a copper trace between two points or pads on a specified layer.",
+        "description": "Routes a copper trace through the given waypoints on a single layer.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1854,7 +1905,7 @@ ROUTING_TOOLS = [
     {
         "name": "copy_routing_pattern",
         "title": "Copy Routing Pattern",
-        "description": "Translate entire source nets. Live IPC matches numbered pads and checks DRC on a copy; file mode does not remap nets or run DRC.",
+        "description": "Translate entire source nets. Live IPC matches numbered pads, skips matching target copper and checks DRC on a copy; file mode does not remap nets or run DRC.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2136,7 +2187,12 @@ LIBRARY_TOOLS = [
                     "type": "string",
                     "enum": ["F.SilkS", "B.SilkS"],
                     "default": "F.SilkS",
-                    "description": "B.SilkS is mirrored for reading from the back.",
+                    "description": (
+                        "B.SilkS is mirrored for a footprint placed unflipped on the front "
+                        "side. To put an F.SilkS logo on the back, flip it instead (place "
+                        "on B.Cu). Do not do both: flipping a B.SilkS logo moves it to "
+                        "the front silkscreen."
+                    ),
                 },
                 "overwrite": {"type": "boolean", "default": False},
             },

@@ -3,11 +3,12 @@
 import json
 import shutil
 import subprocess
-import tempfile
 import time
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 
+from utils.ipc_snapshot import board_snapshot
 from utils.kicad_cli import resolve_kicad_cli
 from utils.subprocess_flags import windows_no_console_flags
 
@@ -39,6 +40,15 @@ def _check(cli, path):
     errors = Counter()
     for group in ("violations", "unconnected_items"):
         for entry in data[group]:
+            # KiCad can move the closest endpoint from a pad to a new track
+            # without opening a connection. Keep nested brackets in bus nets.
+            if entry["type"] == "unconnected_items" and entry["items"]:
+                description = entry["items"][0].get("description", "")
+                net = description.partition("[")[2].rpartition("]")[0]
+                if net:
+                    errors[(entry["type"], net)] += 1
+                    continue
+            # Unknown nets fall back to the strict item identity check.
             # Count individual findings, not just totals: a removed error must
             # not mask a newly introduced short elsewhere on the board.
             items = tuple(sorted(item["uuid"] for item in entry["items"]))
@@ -47,11 +57,8 @@ def _check(cli, path):
     return errors
 
 
-def _snapshot(board, root, name):
-    root.mkdir()
-    path = root / name
-    if board.save_as(str(path), include_project=True) is False or not path.is_file():
-        raise RuntimeError("KiCad did not create a PCB snapshot")
+def _snapshot(board, stack):
+    path = stack.enter_context(board_snapshot(board))
     if not path.with_suffix(".kicad_pro").is_file():
         raise RuntimeError("Missing project settings for routing DRC")
     doc = board.document
@@ -65,10 +72,10 @@ def _copper(board, geometry):
     return {i.id.value: geometry(i) for i in [*board.get_tracks(), *board.get_vias()]}
 
 
-def _candidate(cli, root, before, copies, geometry):
+def _candidate(cli, stack, before, copies, geometry):
     from kipy import KiCad
 
-    socket = root / "routing.sock"
+    socket = before.parent / "routing.sock"
     proc = subprocess.Popen(
         [cli, "api-server", "--socket", str(socket), str(before)],
         stdin=subprocess.DEVNULL,
@@ -103,7 +110,7 @@ def _candidate(cli, root, before, copies, geometry):
             and Counter(added.values()) == Counter(map(geometry, copies))
             and all(actual.get(key) == value for key, value in original.items())
         )
-        after = _snapshot(trial, root / "after", before.name)
+        after = _snapshot(trial, stack)
         return after, verified
     finally:
         if proc.poll() is None:
@@ -122,11 +129,10 @@ def preflight(board, copies, geometry):
     name = Path(board.document.board_filename).name
     if not name.endswith(".kicad_pcb"):
         raise ValueError("A named board is required for routing DRC")
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        before = _snapshot(board, root / "before", name)
+    with ExitStack() as stack:
+        before = _snapshot(board, stack)
         baseline = _check(cli, before)
-        after, verified = _candidate(cli, root, before, copies, geometry)
+        after, verified = _candidate(cli, stack, before, copies, geometry)
         candidate = _check(cli, after)
         added = Counter()
         for key, count in (candidate - baseline).items():
@@ -138,7 +144,7 @@ def preflight(board, copies, geometry):
             "newErrors": dict(added),
         }
         if not added:
-            current = _snapshot(board, root / "current", name)
+            current = _snapshot(board, stack)
             for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
                 a, b = before.with_suffix(ext), current.with_suffix(ext)
                 if a.exists() != b.exists() or (a.exists() and a.read_bytes() != b.read_bytes()):

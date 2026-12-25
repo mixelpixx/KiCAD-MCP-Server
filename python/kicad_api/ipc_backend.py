@@ -93,6 +93,8 @@ def _lookup_board_layer(board: Any, layer_name: str) -> int:
             return int(layer)
     except Exception:
         pass
+    # Older kipy has no board lookup. KiCad displays SilkS as Silkscreen.
+    name = {"F.Silkscreen": "F.SilkS", "B.Silkscreen": "B.SilkS"}.get(name, name)
     enum_name = "BL_" + name.replace(".", "_")
     if enum_name in BoardLayer.keys():
         return int(BoardLayer.Value(enum_name))
@@ -143,6 +145,42 @@ def _open_board_path_from_kicad(kicad: Any) -> Optional[str]:
     return None
 
 
+def find_components(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """Search one live footprint collection without per-item geometry requests."""
+    patterns = {key: params.get(key, "").lower() for key in ("reference", "value", "footprint")}
+    if not any(patterns.values()):
+        return {
+            "success": False,
+            "message": "Missing search criteria",
+            "errorDetails": "At least one of reference, value, or footprint pattern is required",
+        }
+    matches = []
+    layers: Dict[int, str] = {}
+    lookup = getattr(board, "get_layer_name", ipc_layer_name)
+    for fp in board.get_footprints():
+        definition = fp.definition
+        link = getattr(definition, "library_link", None) or getattr(definition, "id", "")
+        fields = {
+            "reference": fp.reference_field.text.value if fp.reference_field else "",
+            "value": fp.value_field.text.value if fp.value_field else "",
+            "footprint": str(link),
+        }
+        if not all(pattern in fields[key].lower() for key, pattern in patterns.items()):
+            continue
+        if fp.layer not in layers:
+            layers[fp.layer] = lookup(fp.layer)
+        pos = fp.position
+        matches.append(
+            {
+                **fields,
+                "position": {"x": pos.x / 1_000_000, "y": pos.y / 1_000_000, "unit": "mm"},
+                "rotation": fp.orientation.degrees if fp.orientation else 0,
+                "layer": layers[fp.layer],
+            }
+        )
+    return {"success": True, "matchCount": len(matches), "components": matches}
+
+
 def ipc_layer_name(layer: Any) -> str:
     """Canonical KiCad layer name for an IPC layer value.
 
@@ -185,49 +223,9 @@ def _keepout_polygon_mm(points: List[Dict[str, float]]) -> List[tuple[float, flo
             raise ValueError(f"Vertex {index} must contain finite numeric x and y")
         vertices.append((float(x), float(y)))
 
-    if len(set(vertices)) != len(vertices):
-        raise ValueError("Keepout vertices must be distinct; omit the closing vertex")
-    area_twice = sum(
-        x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(vertices, vertices[1:] + vertices[:1])
-    )
-    if abs(area_twice) < 1e-12:
-        raise ValueError("Keepout polygon has zero area")
+    from utils.geometry import validate_polygon
 
-    def crosses(
-        a: tuple[float, float],
-        b: tuple[float, float],
-        c: tuple[float, float],
-        d: tuple[float, float],
-    ) -> bool:
-        def orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
-            return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
-
-        def on_segment(
-            p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]
-        ) -> bool:
-            return min(p[0], q[0]) <= r[0] <= max(p[0], q[0]) and min(p[1], q[1]) <= r[1] <= max(
-                p[1], q[1]
-            )
-
-        o1, o2, o3, o4 = orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b)
-        if o1 == 0 and on_segment(a, b, c) or o2 == 0 and on_segment(a, b, d):
-            return True
-        if o3 == 0 and on_segment(c, d, a) or o4 == 0 and on_segment(c, d, b):
-            return True
-        return (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0)
-
-    count = len(vertices)
-    for index in range(count):
-        for other in range(index + 1, count):
-            if other == index + 1 or (index == 0 and other == count - 1):
-                continue
-            if crosses(
-                vertices[index],
-                vertices[(index + 1) % count],
-                vertices[other],
-                vertices[(other + 1) % count],
-            ):
-                raise ValueError("Keepout polygon must not cross itself")
+    validate_polygon(vertices, "Keepout")
     return vertices
 
 
@@ -352,8 +350,8 @@ class IPCBackend(KiCADBackend):
         Connect to running KiCAD instance via IPC.
 
         Args:
-            socket_path: Optional socket path. If not provided, will try common locations.
-                        Use format: ipc:///tmp/kicad/api.sock
+            socket_path: IPC address such as ipc:///tmp/kicad/api.sock. Defaults to
+                        KICAD_API_SOCKET, then auto-detection if neither is set.
 
         Returns:
             True if connection successful
@@ -367,7 +365,8 @@ class IPCBackend(KiCADBackend):
 
             logger.info("Connecting to KiCAD via IPC...")
 
-            # Try to connect with provided path or auto-detect
+            # A default socket may belong to a different open board.
+            socket_path = socket_path or os.environ.get("KICAD_API_SOCKET")
             socket_paths_to_try = []
             if socket_path:
                 socket_paths_to_try.append(socket_path)
@@ -825,14 +824,15 @@ class IPCBoardAPI(BoardAPI):
         return False
 
     def get_enabled_layers(self) -> List[str]:
-        """Get list of enabled layers."""
-        try:
-            board = self._get_board()
-            layers = board.get_enabled_layers()
-            return [str(layer) for layer in layers]
-        except Exception as e:
-            logger.error(f"Failed to get enabled layers: {e}")
-            return []
+        """Return user-visible names in board order. Propagate incomplete reads."""
+        board = self._get_board()
+        layers = board.get_enabled_layers()
+        if not hasattr(board, "get_layer_name"):
+            # kicad-python 0.5 only exposes canonical layer tokens.
+            from kipy.proto.board.board_types_pb2 import BoardLayer
+
+            return [ipc_layer_name(BoardLayer.Name(layer)) for layer in layers]
+        return [board.get_layer_name(layer) for layer in layers]
 
     def set_active_layer(self, layer_name: str) -> Dict[str, Any]:
         """Make a layer the PCB editor's active layer.
@@ -1654,48 +1654,62 @@ class IPCBoardAPI(BoardAPI):
 
         The track appears immediately in the KiCAD UI. Raises InvalidLayerError,
         before anything is added, for a layer that is not enabled copper.
+        An unknown net name raises IPCRequestError.
         """
-        track_layer = _copper_layer(self._get_board(), layer)
+        return self.add_track_path([(start_x, start_y), (end_x, end_y)], width, layer, net_name)
+
+    def add_track_path(
+        self,
+        points: List[Tuple[float, float]],
+        width: float,
+        layer: str,
+        net_name: Optional[str],
+    ) -> bool:
+        """Add all segments of a trace in a single undo step."""
+        board = self._get_board()
+        track_layer = _copper_layer(board, layer)
+        net = None
+        if net_name:
+            net = next((n for n in board.get_nets() if n.name == net_name), None)
+            if net is None:
+                raise IPCRequestError(f"No net named {net_name!r} on the board")
+
         try:
             from kipy.board_types import Track
             from kipy.geometry import Vector2
             from kipy.util.units import from_mm
 
-            board = self._get_board()
+            vertices = [Vector2.from_xy(from_mm(x), from_mm(y)) for x, y in points]
+            tracks = []
+            for start, end in zip(vertices, vertices[1:]):
+                track = Track()
+                track.start = start
+                track.end = end
+                track.width = from_mm(width)
+                track.layer = track_layer  # type: ignore[assignment]  # a BoardLayer value
+                if net is not None:
+                    track.net = net
+                tracks.append(track)
 
-            # Create track
-            track = Track()
-            track.start = Vector2.from_xy(from_mm(start_x), from_mm(start_y))
-            track.end = Vector2.from_xy(from_mm(end_x), from_mm(end_y))
-            track.width = from_mm(width)
-
-            track.layer = track_layer  # type: ignore[assignment]  # a BoardLayer value
-
-            # Set net if specified
-            if net_name:
-                nets = board.get_nets()
-                for net in nets:
-                    if net.name == net_name:
-                        track.net = net
-                        break
-
-            # Add track with transaction
             commit = board.begin_commit()
-            board.create_items(track)
-            board.push_commit(commit, "Added track")
+            try:
+                board.create_items(tracks[0] if len(tracks) == 1 else tracks)
+                board.push_commit(commit, "Added track")
+            except Exception:
+                board.drop_commit(commit)
+                raise
 
             self._notify(
                 "track_added",
                 {
-                    "start": {"x": start_x, "y": start_y},
-                    "end": {"x": end_x, "y": end_y},
+                    "start": {"x": points[0][0], "y": points[0][1]},
+                    "end": {"x": points[-1][0], "y": points[-1][1]},
                     "width": width,
                     "layer": layer,
                     "net": net_name,
                 },
             )
-
-            logger.info(f"Added track from ({start_x}, {start_y}) to ({end_x}, {end_y}) mm")
+            logger.info(f"Added {len(tracks)} track segment(s) from {points[0]} to {points[-1]} mm")
             return True
 
         except Exception as e:
@@ -2156,45 +2170,47 @@ class IPCBoardAPI(BoardAPI):
         rotation: float = 0,
         bold: bool = False,
         italic: bool = False,
+        thickness: float = 0.15,
+        mirror: bool = False,
     ) -> bool:
-        """Add text to the board."""
-        try:
-            from kipy.board_types import BoardText
-            from kipy.geometry import Angle, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
+        """Add board text in millimeters. Raise if KiCad cannot honor the request."""
+        from kicad_api.outline import enabled_layer, transaction
+        from kipy.board_types import BoardText
+        from kipy.geometry import Vector2
+        from kipy.util.units import from_mm
+        from utils.geometry import nm
 
-            board = self._get_board()
+        board = self._get_board()
 
-            # Create text
-            board_text = BoardText()
-            board_text.value = text
-            board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
-            board_text.angle = Angle.from_degrees(rotation)
-            board_text.attributes.bold = bold
-            board_text.attributes.italic = italic
+        # Create text
+        board_text = BoardText()
+        board_text.value = text
+        board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
+        if not math.isfinite(rotation):
+            raise ValueError("Invalid text angle")
+        board_text.attributes.angle = rotation
+        side = nm(size, MM_TO_NM, positive=True)
+        board_text.attributes.size = Vector2.from_xy(side, side)
+        board_text.attributes.stroke_width = nm(thickness, MM_TO_NM, positive=True)
+        board_text.attributes.mirrored = mirror
+        board_text.attributes.bold = bold
+        board_text.attributes.italic = italic
 
-            # Set layer
-            layer_map = {
-                "F.SilkS": BoardLayer.BL_F_SilkS,
-                "B.SilkS": BoardLayer.BL_B_SilkS,
-                "F.Cu": BoardLayer.BL_F_Cu,
-                "B.Cu": BoardLayer.BL_B_Cu,
-            }
-            board_text.layer = layer_map.get(layer, BoardLayer.BL_F_SilkS)
+        board_text.layer = enabled_layer(board, layer)
 
-            # Add text with transaction
-            commit = board.begin_commit()
-            board.create_items(board_text)
-            board.push_commit(commit, f"Added text: {text}")
+        # Add text with transaction
+        with transaction(board, f"Added text: {text}"):
+            (created,) = board.create_items(board_text)
+            if (
+                not created.id.value
+                or created.layer != board_text.layer
+                or created.position != board_text.position
+            ):
+                raise RuntimeError("KiCad returned a different text item")
 
-            self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
+        self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
 
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to add text: {e}")
-            return False
+        return True
 
     def get_tracks(self) -> List[Dict[str, Any]]:
         """Get all tracks on the board."""

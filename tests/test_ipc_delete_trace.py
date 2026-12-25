@@ -108,13 +108,19 @@ def test_dispatcher_keeps_a_swig_tag_from_an_ipc_handler():
     assert "not over IPC" in result["_backend_note"]
 
 
-def test_rectangle_board_outline_fallback_is_not_reported_as_realtime():
+def test_incomplete_rectangle_never_falls_back_to_swig(tmp_path):
     iface = _make_iface()
     iface.board_commands = MagicMock()
-    iface.board_commands.add_board_outline.return_value = {"success": True}
+    iface.ipc_backend = MagicMock()
+    path = str(tmp_path / "test.kicad_pcb")
+    iface.ipc_board_api._board_file_path.return_value = path
+    iface.ipc_board_api.get_open_board_path.return_value = path
+    iface._try_enable_ipc_backend = lambda: None
     result = _dispatch(iface, "add_board_outline", {"shape": "rectangle"})
-    assert result["_backend"] == "swig"
-    assert result["_realtime"] is False
+    assert not result["success"]
+    assert result["_backend"] == "ipc"
+    iface.board_commands.add_board_outline.assert_not_called()
+    iface.ipc_board_api._get_board.return_value.begin_commit.assert_not_called()
 
 
 def test_run_drc_in_a_realtime_session_warns_that_it_checked_the_file():

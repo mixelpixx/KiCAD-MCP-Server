@@ -320,7 +320,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
           y1: z.number(),
           x2: z.number(),
           y2: z.number(),
-          unit: z.enum(["mm", "inch"]).optional(),
+          unit: z.enum(["mm", "mil", "inch"]).optional(),
         })
         .optional()
         .describe("Filter to zones whose bounding box overlaps this region"),
@@ -635,7 +635,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Copy routing pattern tool
   server.tool(
     "copy_routing_pattern",
-    "Translate routing between matching component groups. Live IPC matches numbered pads, checks DRC on a copy, and rejects unmapped copper. Selection covers entire source nets. File mode does not remap nets or run DRC.",
+    "Translate routing between matching component groups. Live IPC matches numbered pads, checks DRC on a copy, and rejects unmapped copper. Matching tracks and vias already on the target nets are skipped. Selection covers entire source nets. File mode does not remap nets or run DRC.",
     {
       sourceRefs: z
         .array(z.string())

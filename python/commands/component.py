@@ -10,29 +10,18 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
+from commands.alignment import plan_alignment
+from commands.ipc_component_copies import normalize_copy_params
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
+from utils.airwires import estimate_airwires
 from utils.board_items import delete_board_item
 from utils.component_query import _pad_number_key, _point_inside, _query_box
 from utils.component_query import row_inside_query as row_inside_query
+from utils.geometry import requested_position
+from utils.placement_clearance import placement_clearance
 
 logger = logging.getLogger("kicad_interface")
-
-
-def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The ``{x, y, unit}`` a move asks for, or None when it gives no position.
-
-    The zod schema sends ``position: {x, y, unit}``; the JSON-RPC schema in
-    ``tool_schemas.py`` declares flat ``x`` and ``y`` in millimetres. Accept
-    both, and default the unit to mm.
-    """
-    position = params.get("position")
-    if not isinstance(position, dict) or not position:
-        position = params
-    x, y = position.get("x"), position.get("y")
-    if x is None or y is None:
-        return None
-    return {"x": x, "y": y, "unit": position.get("unit", "mm")}
 
 
 def _payload_in_unit(payload: Any, unit: str) -> Any:
@@ -1398,52 +1387,12 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "message": "No board is loaded",
                     "errorDetails": "Load or create a board first",
                 }
-            nets_filter = params.get("nets")
-            if nets_filter:
-                nets_filter = set(nets_filter)
-            max_pads_per_net = int(params.get("maxPadsPerNet", 128))
-            grouped: Dict[str, List[Dict[str, Any]]] = {}
-            for fp in self.board.GetFootprints():
-                for pad in fp.Pads():
-                    net = pad.GetNetname()
-                    if not net or (nets_filter is not None and net not in nets_filter):
-                        continue
-                    grouped.setdefault(net, []).append(self._pad_payload(fp, pad))
-
-            nets = []
-            total_length = 0.0
-            total_segments = 0
-            for net, pads in sorted(grouped.items()):
-                if len(pads) > max_pads_per_net:
-                    nets.append(
-                        {
-                            "net": net,
-                            "padCount": len(pads),
-                            "skipped": True,
-                            "reason": f"pad count exceeds maxPadsPerNet={max_pads_per_net}",
-                        }
-                    )
-                    continue
-                segments = self._mst_airwires(pads)
-                length = sum(seg["length_mm"] for seg in segments)
-                total_length += length
-                total_segments += len(segments)
-                nets.append(
-                    {
-                        "net": net,
-                        "padCount": len(pads),
-                        "segmentCount": len(segments),
-                        "estimatedLengthMm": round(length, 3),
-                        "segments": segments,
-                    }
-                )
-            return {
-                "success": True,
-                "netCount": len(nets),
-                "segmentCount": total_segments,
-                "estimatedLengthMm": round(total_length, 3),
-                "nets": nets,
-            }
+            pads = (
+                (pad.GetNetname(), fp.GetReference(), pad.GetNumber(), pad.GetPosition())
+                for fp in self.board.GetFootprints()
+                for pad in fp.Pads()
+            )
+            return estimate_airwires(pads, params)
         except Exception as e:
             logger.error(f"Error estimating ratsnest: {str(e)}")
             return {
@@ -1468,46 +1417,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             geom_result = self.get_component_geometry({"refs": params.get("refs")})
             if not geom_result.get("success"):
                 return geom_result
-            geometries = geom_result.get("geometries", [])
-            margin = float(params.get("margin", 0.0))
-            pad_clearance = float(params.get("padClearance", params.get("pad_clearance", 0.0)))
-            violations = []
-            checks = [
-                ("body_overlap", "body_bbox", "body_bbox", margin),
-                ("courtyard_overlap", "courtyard_bbox", "courtyard_bbox", margin),
-                ("keepout_violation", "keepout_bbox", "body_bbox", margin),
-                ("silk_overlap", "silk_bbox", "silk_bbox", margin),
-                ("text_overlap", "text_bbox", "text_bbox", margin),
-                ("pad_clearance", "pads_bbox", "pads_bbox", pad_clearance),
-            ]
-            for i in range(len(geometries)):
-                for j in range(i + 1, len(geometries)):
-                    a = geometries[i]
-                    b = geometries[j]
-                    for vtype, a_key, b_key, clearance in checks:
-                        for left, right in ((a, b), (b, a)) if a_key != b_key else ((a, b),):
-                            abox = left.get(a_key)
-                            bbox = right.get(b_key)
-                            overlap = self._bbox_overlap(abox, bbox, clearance)
-                            if overlap:
-                                violations.append(
-                                    {
-                                        "type": vtype,
-                                        "a": left["reference"],
-                                        "b": right["reference"],
-                                        "bbox": overlap,
-                                    }
-                                )
-            summary: Dict[str, int] = {}
-            for violation in violations:
-                summary[violation["type"]] = summary.get(violation["type"], 0) + 1
-            return {
-                "success": True,
-                "clear": len(violations) == 0,
-                "violationCount": len(violations),
-                "summary": summary,
-                "violations": violations,
-            }
+            return placement_clearance(geom_result["geometries"], params)
         except Exception as e:
             logger.error(f"Error checking placement clearance: {str(e)}")
             return {
@@ -1652,6 +1562,7 @@ class ComponentCommands(PlacementOptimizerCommands):
 
     def place_component_array(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Place an array of components in a grid or circular pattern"""
+        before = None
         try:
             if not self.board:
                 return {
@@ -1660,18 +1571,10 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
+            params = normalize_copy_params(params, array=True)
             component_id = params.get("componentId")
             pattern = params.get("pattern", "grid")  # grid or circular
-            # The tool schema publishes rows/columns/rowSpacing/columnSpacing/
-            # startReference; the original names (count, spacingX/Y,
-            # referencePrefix) are still accepted.
-            if params.get("spacingX") is None and params.get("columnSpacing") is not None:
-                params["spacingX"] = params["columnSpacing"]
-            if params.get("spacingY") is None and params.get("rowSpacing") is not None:
-                params["spacingY"] = params["rowSpacing"]
-            count = params.get("count")
-            if not count and pattern == "grid" and params.get("rows") and params.get("columns"):
-                count = int(params["rows"]) * int(params["columns"])
+            count = params["count"]
             start_index = 1
             start_ref = params.get("startReference")
             if start_ref:
@@ -1682,12 +1585,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                 reference_prefix = params.get("referencePrefix", "U")
             value = params.get("value")
 
-            if not component_id or not count:
-                return {
-                    "success": False,
-                    "message": "Missing parameters",
-                    "errorDetails": "componentId and count are required",
-                }
+            for index in range(start_index, start_index + count):
+                ref = f"{reference_prefix}{index}"
+                if self.board.FindFootprintByReference(ref):
+                    raise ValueError(f"Reference already exists: {ref}")
+            before = {fp.m_Uuid.AsString() for fp in self.board.GetFootprints()}
 
             if pattern == "grid":
                 start_position = params.get("startPosition")
@@ -1752,6 +1654,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     value,
                     rotation_offset,
                     layer,
+                    start_index,
                 )
 
             else:
@@ -1769,11 +1672,25 @@ class ComponentCommands(PlacementOptimizerCommands):
 
         except Exception as e:
             logger.error(f"Error placing component array: {str(e)}")
+            rollback = self._rollback_copies(before)
             return {
                 "success": False,
                 "message": "Failed to place component array",
-                "errorDetails": str(e),
+                "errorDetails": str(e) + rollback,
             }
+
+    def _rollback_copies(self, before):
+        if before is None:
+            return ""
+        failures = []
+        for fp in list(self.board.GetFootprints()):
+            uid = fp.m_Uuid.AsString()
+            if uid not in before:
+                try:
+                    delete_board_item(self.board, fp)
+                except Exception:
+                    failures.append(uid)
+        return f"; rollback unconfirmed for {failures}" if failures else ""
 
     def align_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Align multiple components along a line or distribute them evenly"""
@@ -1786,11 +1703,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
 
             references = params.get("references", [])
-            alignment = params.get("alignment", "horizontal")  # horizontal, vertical, or edge
-            distribution = params.get("distribution", "none")  # none, equal, or spacing
-            spacing = params.get("spacing")
-
-            if not references or len(references) < 2:
+            if (
+                not isinstance(references, list)
+                or len(set(references)) != len(references)
+                or len(references) < 2
+            ):
                 return {
                     "success": False,
                     "message": "Missing references",
@@ -1809,26 +1726,38 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 components.append(module)
 
-            # Perform alignment based on selected option
-            if alignment == "horizontal":
-                self._align_components_horizontally(components, distribution, spacing)
-            elif alignment == "vertical":
-                self._align_components_vertically(components, distribution, spacing)
-            elif alignment == "edge":
-                edge = params.get("edge")
-                if not edge:
-                    return {
-                        "success": False,
-                        "message": "Missing edge parameter",
-                        "errorDetails": "Edge parameter is required for edge alignment",
-                    }
-                self._align_components_to_edge(components, edge)
-            else:
-                return {
-                    "success": False,
-                    "message": "Invalid alignment option",
-                    "errorDetails": "Alignment must be 'horizontal', 'vertical', or 'edge'",
-                }
+            def bounds():
+                box = self.board.GetBoardEdgesBoundingBox()
+                return box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom()
+
+            by_ref = dict(zip(references, components))
+            original = {ref: fp.GetPosition() for ref, fp in by_ref.items()}
+            points = {ref: (pos.x, pos.y) for ref, pos in original.items()}
+            alignment, distribution, targets = plan_alignment(points, params, bounds)
+            changes = {}
+            for ref, target in targets.items():
+                if target != points[ref]:
+                    if by_ref[ref].IsLocked():
+                        raise ValueError(f"Component is locked: {ref}")
+                    changes[ref] = pcbnew.VECTOR2I(*target)
+            applied = []
+            try:
+                for ref, position in changes.items():
+                    applied.append(ref)
+                    by_ref[ref].SetPosition(position)
+            except Exception as exc:
+                unconfirmed = []
+                for ref in reversed(applied):
+                    try:
+                        by_ref[ref].SetPosition(original[ref])
+                    except Exception:
+                        unconfirmed.append(ref)
+                if unconfirmed:
+                    raise RuntimeError(
+                        f"{exc}; rollback unconfirmed for {', '.join(unconfirmed)}"
+                    ) from exc
+                raise
+            components = [by_ref[ref] for ref in targets]
 
             # Prepare result data
             aligned_components = []
@@ -1867,6 +1796,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         later copies (and unnamed ones) take the next free number with the
         source's prefix. Copies get fresh UUIDs and no schematic link.
         """
+        before = None
         try:
             if not self.board:
                 return {
@@ -1875,6 +1805,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
+            params = normalize_copy_params(params, array=False)
             reference = params.get("reference")
             new_reference = params.get("newReference")
             position = params.get("position")
@@ -1930,6 +1861,7 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             created = []
             src_pos = source.GetPosition()
+            before = {fp.m_Uuid.AsString() for fp in self.board.GetFootprints()}
             for i in range(count):
                 ref = new_reference if (i == 0 and new_reference) else _next_ref()
                 used.add(ref)
@@ -1973,7 +1905,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             return {
                 "success": False,
                 "message": "Failed to duplicate component",
-                "errorDetails": str(e),
+                "errorDetails": str(e) + self._rollback_copies(before),
             }
 
     def _place_grid_array(
@@ -2026,8 +1958,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 )
 
-                if result["success"]:
-                    placed.append(result["component"])
+                if not result["success"]:
+                    raise RuntimeError(result.get("errorDetails") or result["message"])
+                placed.append(result["component"])
 
         return placed
 
@@ -2043,6 +1976,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         value: str,
         rotation_offset: float,
         layer: str,
+        start_index: int = 1,
     ) -> List[Dict[str, Any]]:
         """Place components in a circular pattern and return the list of placed components"""
         placed = []
@@ -2060,7 +1994,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             y = center["y"] + (radius * math.sin(angle_rad))
 
             # Generate reference
-            component_reference = f"{reference_prefix}{i+1}"
+            component_reference = f"{reference_prefix}{i + start_index}"
 
             # Calculate rotation (pointing outward from center)
             component_rotation = angle + rotation_offset
@@ -2077,8 +2011,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
             )
 
-            if result["success"]:
-                placed.append(result["component"])
+            if not result["success"]:
+                raise RuntimeError(result.get("errorDetails") or result["message"])
+            placed.append(result["component"])
 
         return placed
 
@@ -2664,73 +2599,6 @@ class ComponentCommands(PlacementOptimizerCommands):
             except Exception:
                 continue
         return None
-
-    @staticmethod
-    def _bbox_overlap(
-        a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]], margin: float = 0.0
-    ) -> Optional[Dict[str, Any]]:
-        if not a or not b:
-            return None
-        ax1 = a["min_x"] - margin
-        ay1 = a["min_y"] - margin
-        ax2 = a["max_x"] + margin
-        ay2 = a["max_y"] + margin
-        bx1 = b["min_x"] - margin
-        by1 = b["min_y"] - margin
-        bx2 = b["max_x"] + margin
-        by2 = b["max_y"] + margin
-        if ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1:
-            x1 = max(ax1, bx1)
-            y1 = max(ay1, by1)
-            x2 = min(ax2, bx2)
-            y2 = min(ay2, by2)
-            return {
-                "min_x": round(x1, 3),
-                "min_y": round(y1, 3),
-                "max_x": round(x2, 3),
-                "max_y": round(y2, 3),
-                "width": round(x2 - x1, 3),
-                "height": round(y2 - y1, 3),
-                "unit": "mm",
-            }
-        return None
-
-    @staticmethod
-    def _mst_airwires(pads: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        if len(pads) < 2:
-            return []
-        remaining = set(range(1, len(pads)))
-        connected = {0}
-        segments = []
-        while remaining:
-            best = None
-            for i in connected:
-                pi = pads[i]["position"]
-                for j in remaining:
-                    pj = pads[j]["position"]
-                    dx = pj["x"] - pi["x"]
-                    dy = pj["y"] - pi["y"]
-                    length = math.hypot(dx, dy)
-                    if best is None or length < best[0]:
-                        best = (length, i, j, dx, dy)
-            if best is None:
-                break
-            length, i, j, dx, dy = best
-            remaining.remove(j)
-            connected.add(j)
-            segments.append(
-                {
-                    "from": {"reference": pads[i]["reference"], "pad": pads[i]["number"]},
-                    "to": {"reference": pads[j]["reference"], "pad": pads[j]["number"]},
-                    "start": pads[i]["position"],
-                    "end": pads[j]["position"],
-                    "dx_mm": round(dx, 3),
-                    "dy_mm": round(dy, 3),
-                    "length_mm": round(length, 3),
-                    "angle_deg": round(math.degrees(math.atan2(dy, dx)), 2),
-                }
-            )
-        return segments
 
     def _resolve_outline_bbox(self, override):
         """Return (x1, y1, x2, y2) in mm for the board outline, or None.

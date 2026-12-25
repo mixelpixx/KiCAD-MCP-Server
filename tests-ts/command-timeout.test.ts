@@ -15,6 +15,17 @@ describe("computeCommandTimeout", () => {
     expect(JLCPCB_DOWNLOAD_TIMEOUT_MS).toBeGreaterThan(LONG_COMMAND_TIMEOUT_MS);
   });
 
+  it("allows a full board snapshot plus parsing for get_stackup", () => {
+    expect(computeCommandTimeout("get_stackup", {})).toBeGreaterThan(60_000);
+  });
+
+  it("reserves time for the live routing commit after preflight", () => {
+    const preflightMs = 3 * 60_000 + 2 * 210_000 + 12_000 + 3_000;
+    expect(computeCommandTimeout("copy_routing_pattern", {}, {})).toBeGreaterThanOrEqual(
+      preflightMs + 120_000,
+    );
+  });
+
   it("gives ordinary commands the short default", () => {
     expect(computeCommandTimeout("get_board_info", {})).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     expect(computeCommandTimeout("place_component", { x: 1 })).toBe(DEFAULT_COMMAND_TIMEOUT_MS);

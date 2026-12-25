@@ -71,6 +71,49 @@ def test_arc_preserves_midpoint_and_maps_target_net(board):
     board.save.assert_not_called()
 
 
+def test_repeat_copy_skips_existing_copper(board):
+    assert copy_live(board, PARAMS)["createdTraces"] == 1
+    result = copy_live(board, PARAMS)
+    assert result["success"] and result["createdTraces"] == 0, result
+    assert result["skippedExisting"] == 1 and result["warnings"]
+    board.create_items.assert_called_once()
+    board.push_commit.assert_called_once()
+
+
+@pytest.mark.parametrize("straight", [True, False])
+def test_reversed_target_is_existing_copper(board, straight):
+    from kipy.board_types import Track
+
+    if straight:
+        arc = board.get_tracks.return_value[0]
+        track = Track()
+        track.proto.id.value = "old"
+        track.start, track.end = arc.start, arc.end
+        track.net, track.width, track.layer = arc.net, arc.width, arc.layer
+        board.get_tracks.return_value = [track]
+    assert copy_live(board, PARAMS)["createdTraces"] == 1
+    target = board.get_tracks.return_value[-1]
+    original = target.clone()
+    target.start, target.end = original.end, original.start
+    result = copy_live(board, PARAMS)
+    assert result["success"] and result["skippedExisting"] == 1, result
+    assert result["createdTraces"] == 0
+    board.create_items.assert_called_once()
+
+
+def test_partial_copy_keeps_missing_tracks(board):
+    assert copy_live(board, PARAMS)["success"]
+    extra = board.get_tracks.return_value[0].clone()
+    extra.proto.id.value = "extra"
+    extra.width = 200000
+    board.get_tracks.return_value.append(extra)
+    board.get_tracks.return_value[1].proto.id.value = "previous"
+    result = copy_live(board, PARAMS)
+    assert result["success"] and result["createdTraces"] == 1, result
+    assert result["skippedExisting"] == 1
+    assert board.get_tracks.return_value[-1].width == 200000
+
+
 def test_unmapped_copper_not_copied(board):
     board.get_footprints.return_value[0].definition.pads[0].net.name = ""
     result = copy_live(board, PARAMS)
@@ -145,6 +188,75 @@ def test_failed_post_commit_read_is_not_a_failed_copy(board):
     board.drop_commit.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "net, count, expected",
+    [("OUT[1]", 1, 0), ("OUT[1]", 3, 1), ("OUT[2]", 1, 1), (None, 1, 1)],
+)
+def test_drc_compares_open_connections_per_net(monkeypatch, tmp_path, net, count, expected):
+    import json
+
+    from commands import routing_preflight as check
+
+    monkeypatch.setattr(check.subprocess, "run", lambda *a, **kw: NS(returncode=0))
+
+    def report(kind, name, size):
+        path = tmp_path / "board.kicad_pcb"
+        entries = []
+        for i in range(size):
+            desc = f"{kind} [{name}] on F.Cu" if name else kind
+            entries.append(
+                {
+                    "type": "unconnected_items",
+                    "items": [{"uuid": f"{kind}-{i}", "description": desc}, {"uuid": "fixed"}],
+                    "pos": {"x": size},
+                }
+            )
+        path.with_suffix(".json").write_text(
+            json.dumps({"violations": [], "unconnected_items": entries})
+        )
+        return check._check("cli", path)
+
+    before = report("Pad 1", "OUT[1]" if net else None, 2)
+    after = report("Track", net, count)
+    assert sum((after - before).values()) == expected
+
+
+def test_preflight_uses_snapshot_client_and_checks_rules(monkeypatch, tmp_path):
+    from collections import Counter
+    from pathlib import Path
+
+    from commands import routing_preflight as check
+
+    api = MagicMock()
+    api.document = NS(board_filename="mix.kicad_pcb", project=NS(path=tmp_path, name="mix"))
+    rules = tmp_path / "mix.kicad_dru"
+    rules.write_text("original")
+    source = MagicMock()
+    paths = []
+
+    def save(filename, include_project):
+        assert include_project
+        path = Path(filename)
+        paths.append(path)
+        path.write_text("pcb")
+        path.with_suffix(".kicad_pro").write_text("project")
+
+    def trial(*args):
+        assert paths[0].with_suffix(".kicad_dru").read_text() == "original"
+        rules.write_text("changed")
+        return tmp_path / "after.kicad_pcb", True
+
+    source.save_as.side_effect = save
+    monkeypatch.setattr("utils.ipc_snapshot._snapshot_board", lambda board: (MagicMock(), source))
+    monkeypatch.setattr(check, "resolve_kicad_cli", lambda: "kicad-cli")
+    monkeypatch.setattr(check, "_candidate", trial)
+    monkeypatch.setattr(check, "_check", lambda *_: Counter())
+    with pytest.raises(RuntimeError, match="project changed"):
+        check.preflight(api, [], None)
+    api.save_as.assert_not_called()
+    assert len(paths) == 2 and not any(path.exists() for path in paths)
+
+
 def test_drc_does_not_hide_new_error_when_total_is_unchanged(monkeypatch, tmp_path):
     from collections import Counter
 
@@ -183,7 +295,9 @@ def test_trial_checks_reread_net_instead_of_creation_reply(board, monkeypatch, t
         return result
 
     board.create_items.side_effect = reassign
-    _, verified = check._candidate("cli", tmp_path, tmp_path / "test.kicad_pcb", [copy], _geometry)
+    _, verified = check._candidate(
+        "cli", MagicMock(), tmp_path / "test.kicad_pcb", [copy], _geometry
+    )
     assert not verified
     proc.terminate.assert_called_once()
 

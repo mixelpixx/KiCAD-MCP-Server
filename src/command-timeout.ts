@@ -27,7 +27,7 @@ export const LONG_COMMAND_TIMEOUT_MS = 600_000;
  */
 export const LONG_RUNNING_COMMANDS = [
   "run_drc",
-  "copy_routing_pattern",
+  "get_stackup",
   "export_gerber",
   "export_variant_bom",
   "export_pdf",
@@ -97,6 +97,11 @@ export function computeCommandTimeout(
 }
 
 function policyTimeout(command: string, params?: unknown): number {
+  if (command === "copy_routing_pattern") {
+    // Three snapshots, two DRC runs and the trial server can exceed ten
+    // minutes before the live commit and verification even begin.
+    return 900_000;
+  }
   if (command === "autoroute") {
     const p = (params ?? {}) as Record<string, unknown>;
 
