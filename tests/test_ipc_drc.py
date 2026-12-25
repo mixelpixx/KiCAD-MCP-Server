@@ -206,6 +206,8 @@ def test_pinned_drc_fallback(setup, monkeypatch, command, mode, target):
     live.document.board_filename = other.name
     obj.ipc_backend.get_open_board_path.return_value = str(other) if mode == "changed" else None
     if mode == "disconnected":
+        # Simulate a closed editor without sending the process probe to the DRC stub.
+        monkeypatch.setattr("kicad_interface.KiCADProcessManager.is_running", lambda: False)
         obj.ipc_backend.is_connected.return_value = False
         obj._safe_load_board = lambda _: obj.board
         obj._update_command_handlers = lambda: None
