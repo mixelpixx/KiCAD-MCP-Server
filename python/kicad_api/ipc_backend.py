@@ -102,7 +102,7 @@ def _lookup_board_layer(board: Any, layer_name: str) -> int:
     return int(BoardLayer.BL_UNDEFINED)
 
 
-def _copper_layer(board: Any, layer_name: str) -> int:
+def _copper_layer(board: Any, layer_name: str, *, require_enabled: bool = False) -> int:
     """BoardLayer value of an enabled copper layer, or raise InvalidLayerError."""
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
@@ -115,8 +115,10 @@ def _copper_layer(board: Any, layer_name: str) -> int:
     try:
         enabled = {int(lid) for lid in board.get_enabled_layers()}
     except Exception:
+        if require_enabled:
+            raise
         enabled = set()
-    if enabled and layer not in enabled:
+    if (enabled or require_enabled) and layer not in enabled:
         raise InvalidLayerError(f"Layer '{layer_name}' is not enabled on this board")
     return layer
 
@@ -1656,6 +1658,114 @@ class IPCBoardAPI(BoardAPI):
         except Exception as e:
             logger.error(f"Failed to delete component: {e}")
             return False
+
+    def add_differential_pair(
+        self,
+        positive: str,
+        negative: str,
+        start: Any,
+        end: Any,
+        layer: str,
+        width: Optional[float],
+        gap: Optional[float],
+    ) -> Dict[str, Any]:
+        """Create both members together, including net assignments, or drop the edit."""
+        from kipy.board_types import Track
+        from kipy.geometry import Vector2
+        from utils.differential_pair import pair_offset
+        from utils.geometry import nm, point_nm, unit_scale
+
+        board = self._get_board()
+        layer_id = _copper_layer(board, layer, require_enabled=True)
+        if positive == negative:
+            raise ValueError("positiveNet and negativeNet must be different")
+        nets = {net.name: net for net in board.get_nets()}
+        for name in (positive, negative):
+            if name not in nets:
+                raise ValueError(f"Net '{name}' not found")
+
+        def point(spec: Any) -> Tuple[int, int]:
+            if isinstance(spec, dict):
+                if "x" in spec and "y" in spec:
+                    return point_nm(spec, unit_scale(spec.get("unit", "mm")))
+                if "componentRef" in spec and "pad" in spec:
+                    ref = spec["componentRef"]
+                    for fp in board.get_footprints():
+                        if not fp.reference_field or fp.reference_field.text.value != ref:
+                            continue
+                        for pad in fp.definition.pads:
+                            if pad.number == str(spec["pad"]):
+                                return pad.position.x, pad.position.y
+                    raise ValueError(f"Pad {spec['pad']} not found on {ref}")
+            raise ValueError("startPos and endPos require x and y or componentRef and pad")
+
+        x, y = point(start)
+        u, v = point(end)
+        width_nm = nm(0.25 if width is None else width, MM_TO_NM, positive=True)
+        gap_nm = nm(0.2 if gap is None else gap, MM_TO_NM, positive=True)
+        ox, oy, length = pair_offset(u - x, v - y, width_nm, gap_nm)
+        # Both signs occur at each endpoint. Check the outermost coordinate
+        # on each axis before KiCad can narrow it to a signed 32-bit integer.
+        if max(max(abs(x), abs(u)) + abs(ox), max(abs(y), abs(v)) + abs(oy)) > 2_147_483_647:
+            raise ValueError(
+                "Differential pair offset puts a track outside KiCad's coordinate range"
+            )
+
+        tracks = []
+        for name, sign in ((positive, 1), (negative, -1)):
+            track = Track()
+            track.start = Vector2.from_xy(x + sign * ox, y + sign * oy)
+            track.end = Vector2.from_xy(u + sign * ox, v + sign * oy)
+            track.width = width_nm
+            track.layer = layer_id  # type: ignore[assignment]
+            track.net = nets[name]
+            tracks.append(track)
+
+        def endpoints(track: Track) -> Tuple[str, int, int, int, int]:
+            return track.net.name, track.start.x, track.start.y, track.end.x, track.end.y
+
+        expected = {endpoints(track) for track in tracks}
+        commit = board.begin_commit()
+        try:
+            created = board.create_items(tracks)
+            if len(created) != 2 or {endpoints(item) for item in created} != expected:
+                raise RuntimeError(
+                    "KiCad did not create both tracks with the requested endpoints and nets"
+                )
+            assigned = [(item.id, item.net.name) for item in created]
+            board.push_commit(commit, "Added differential pair traces")
+        except Exception:
+            board.drop_commit(commit)
+            raise
+
+        pair: Dict[str, Any] = {
+            "posNet": positive,
+            "negNet": negative,
+            "layer": layer,
+            "width": width_nm / MM_TO_NM,
+            "gap": gap_nm / MM_TO_NM,
+            "length": length / MM_TO_NM,
+        }
+
+        # Connectivity can change at push time. A read failure after a successful
+        # push must not look like a failed edit that the caller should repeat.
+        if hasattr(board, "get_items_by_id"):  # kicad-python >= 0.7
+            try:
+                saved = board.get_items_by_id([uid for uid, _ in assigned])
+                nets_by_id = {item.id.value: item.net.name for item in saved}
+                for uid, requested in assigned:
+                    actual = nets_by_id[uid.value]
+                    if actual != requested:
+                        pair.setdefault("warnings", []).append(
+                            f"KiCad changed the track net from {requested!r} to {actual!r} at commit. "
+                            "Check for overlapping copper."
+                        )
+            except Exception as e:
+                logger.warning("Could not verify committed differential pair nets: %s", e)
+                pair["warnings"] = [
+                    "Tracks were committed but their final nets could not be verified."
+                ]
+        return pair
 
     def add_track(
         self,

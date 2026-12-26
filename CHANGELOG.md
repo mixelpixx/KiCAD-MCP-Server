@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`route_differential_pair` now supports live IPC (#708).** Both tracks
+  are created in one undo step. A busy editor leaves the board file untouched.
+  The tool rejects out-of-range endpoints after applying the pair offset.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so

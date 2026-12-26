@@ -130,13 +130,23 @@ def test_edit_without_ipc_route_is_refused(tmp_path, session):
     iface._auto_save_board.assert_not_called()
 
 
-def test_refusal_names_the_ipc_alternative(tmp_path):
+def test_differential_pair_uses_the_live_board(tmp_path):
     iface = _iface(tmp_path, session="ipc")
-    result = iface.handle_command("route_differential_pair", {})
-
-    _refused(result, "route_differential_pair")
-    assert "route_trace" in result["errorDetails"]
-    assert iface.calls == []
+    iface.command_routes["route_differential_pair"] = MagicMock()
+    iface.ipc_board_api.add_differential_pair.return_value = {"posNet": "P", "negNet": "N"}
+    result = iface.handle_command(
+        "route_differential_pair",
+        {
+            "positiveNet": "P",
+            "negativeNet": "N",
+            "startPos": {"x": 0, "y": 0},
+            "endPos": {"x": 5, "y": 0},
+        },
+    )
+    assert result["success"] and result["_backend"] == "ipc"
+    iface.ipc_board_api.add_differential_pair.assert_called_once()
+    iface.command_routes["route_differential_pair"].assert_not_called()
+    iface._auto_save_board.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -532,9 +542,6 @@ def test_auto_saved_board_mutations_are_guarded():
     }
 
 
-def test_alternatives_and_previews_belong_to_guarded_edits():
+def test_previews_belong_to_guarded_edits():
     edits = KiCADInterface._BOARD_EDITS_WITHOUT_IPC
     assert set(KiCADInterface._BOARD_WRITE_CONDITIONS) <= edits
-    assert set(KiCADInterface._IPC_ALTERNATIVES) <= edits
-    for hint in KiCADInterface._IPC_ALTERNATIVES.values():
-        assert hint.split()[0] in KiCADInterface.IPC_CAPABLE_COMMANDS

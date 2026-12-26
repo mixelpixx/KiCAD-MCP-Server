@@ -35,6 +35,7 @@ The following MCP commands have IPC handlers:
 
 | Command                    | IPC Handler                     | Status               |
 | -------------------------- | ------------------------------- | -------------------- |
+| `route_differential_pair`  | `_ipc_route_differential_pair`  | Implemented          |
 | `route_trace`              | `_ipc_route_trace`              | Implemented          |
 | `route_pad_to_pad`         | `_ipc_route_pad_to_pad`         | Implemented          |
 | `add_via`                  | `_ipc_add_via`                  | Implemented          |
@@ -169,6 +170,16 @@ library, which produces two library warnings for the generated footprints.
 - Commit transaction (with description for undo)
 - Rollback transaction
 
+`route_differential_pair` creates two straight tracks in one IPC commit. Both
+nets must already exist. The Python handler defaults to F.Cu and a 0.2 mm
+edge gap. IPC cannot read the editor's current track width, so an omitted
+width uses 0.25 mm as in `route_trace`. SWIG uses the board setting.
+The tool rejects coordinates outside KiCad's range, including the offsets.
+With kicad-python 0.7 or newer it checks the two track IDs after commit.
+The reply keeps the requested nets in `diffPair` and adds `warnings` if KiCad
+reassigned a net or the check failed. The tracks have already been committed.
+The tool does not tune lengths, avoid obstacles or check clearance rules.
+
 ## Usage
 
 ### Prerequisites
@@ -277,9 +288,9 @@ KiCad has the board open without an `open_project`):
   SWIG, these commands and `is_dirty` connect to it first, as IPC-capable
   commands do.
 - a board **edit** with no IPC route is refused before it runs, so neither the
-  server's copy nor the file changes. The reply names the IPC-capable tool
-  that does the same job where there is one (`route_trace` for `route_differential_pair`); otherwise, to work on the
-  file, save the board, close it in KiCad and call `open_project`. A preview
+  server's copy nor the file changes.
+  To work on the file, save the board, close it in KiCad and call
+  `open_project`. A preview
   (`dryRun`, or `suggest_placement` without `apply`) still runs, as a read.
 - a board **read** with no IPC route, exports included, still answers, and its
   `_backend_note` says it reflects the board file (or the server's copy of

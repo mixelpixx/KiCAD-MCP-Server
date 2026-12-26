@@ -525,6 +525,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 get_board_origin=self.board_origin_commands.get_board_origin,
                 get_component_list=self._ipc_get_component_list,
                 get_component_pads=self._ipc_get_component_pads,
+                route_differential_pair=self._ipc_route_differential_pair,
             )
             for name in self.OUTLINE_COMMANDS:
                 self.command_routes[name] = getattr(self, self.IPC_CAPABLE_COMMANDS[name])
@@ -911,6 +912,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "estimate_airwire_lengths": "_ipc_get_ratsnest",
         # Routing commands
         "route_trace": "_ipc_route_trace",
+        "route_differential_pair": "_ipc_route_differential_pair",
         "route_arc_trace": "_ipc_route_arc_trace",
         "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
@@ -1779,6 +1781,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "group_components",
         "edit_component",
         "route_trace",
+        "route_differential_pair",
         "route_arc_trace",
         "route_pad_to_pad",
         "add_via",
@@ -1819,7 +1822,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "import_ses",
         "import_svg_logo",
         "move_footprint_text",
-        "route_differential_pair",
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
@@ -1833,11 +1835,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
         "suggest_placement": lambda p: bool(p.get("apply", False)),
         "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
-    }
-
-    # The IPC-capable way to do what a refused edit does, named in the refusal.
-    _IPC_ALTERNATIVES = {
-        "route_differential_pair": "route_trace for each trace of the pair",
     }
 
     # Board reads with no IPC route: they answer from the server's SWIG copy or
@@ -1888,13 +1885,6 @@ class KiCADInterface(SchematicHandlersMixin):
 
     def _live_board_refusal(self, command: str) -> Dict[str, Any]:
         """Reply for a board edit that has no IPC route while IPC owns the live board."""
-        alternative = self._IPC_ALTERNATIVES.get(command)
-        remedy = (
-            f"Use {alternative} instead; it edits the board in KiCad."
-            if alternative
-            else "To edit the file instead, save the board (save_board), close it in "
-            "KiCad, then call open_project."
-        )
         return {
             "success": False,
             "message": (
@@ -1904,7 +1894,8 @@ class KiCADInterface(SchematicHandlersMixin):
             "errorDetails": (
                 "It would change only the server's copy of the board, or the board file "
                 "underneath KiCad: the editor would not show it, and KiCad's next save "
-                "would overwrite it. " + remedy
+                "would overwrite it. To edit the file instead, save the board (save_board), "
+                "close it in KiCad, then call open_project."
             ),
             "boardOpenInKicad": True,
         }
@@ -6387,6 +6378,46 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC route_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_route_differential_pair(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Add both traces to the live board in one undo step."""
+        from kicad_api.ipc_backend import InvalidLayerError
+
+        positive = params.get("positiveNet") or params.get("netPos")
+        negative = params.get("negativeNet") or params.get("netNeg")
+        if not all(isinstance(n, str) and n.strip() for n in (positive, negative)):
+            return {
+                "success": False,
+                "message": "Missing parameters",
+                "errorDetails": "positiveNet and negativeNet are required",
+            }
+        try:
+            pair = self.ipc_board_api.add_differential_pair(
+                positive,
+                negative,
+                params.get("startPos"),
+                params.get("endPos"),
+                params.get("layer", "F.Cu"),
+                params.get("width"),
+                params.get("gap"),
+            )
+            result = {
+                "success": True,
+                "message": "Added differential pair traces",
+                "diffPair": pair,
+            }
+            if "warnings" in pair:
+                result["warnings"] = pair.pop("warnings")
+            return result
+        except InvalidLayerError as e:
+            return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
+        except Exception as e:
+            logger.error("IPC differential pair failed: %s", e)
+            return {
+                "success": False,
+                "message": "Failed to route differential pair",
+                "errorDetails": str(e),
+            }
 
     def _ipc_route_arc_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_arc_trace - adds copper arc with real-time UI update"""

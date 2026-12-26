@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
 from utils.board_items import delete_board_item
+from utils.differential_pair import pair_offset
 from utils.project_netclasses import load_project_net_classes, netclass_pattern_for_net
 from utils.subprocess_flags import windows_no_console_flags
 from utils.trace import LENGTH_UNITS_MM, length_unit_error, trace_waypoints
@@ -2380,13 +2381,20 @@ class RoutingCommands:
                     "errorDetails": "startPos, endPos, positiveNet, and negativeNet are required",
                 }
 
+            if net_pos == net_neg:
+                return {
+                    "success": False,
+                    "message": "Invalid nets",
+                    "errorDetails": "positiveNet and negativeNet must be different",
+                }
+
             # Get layer ID
             layer_id = self.board.GetLayerID(layer)
-            if layer_id < 0:
+            if layer_id < 0 or not pcbnew.IsCopperLayer(layer_id):
                 return {
                     "success": False,
                     "message": "Invalid layer",
-                    "errorDetails": f"Layer '{layer}' does not exist",
+                    "errorDetails": f"Layer '{layer}' is not a copper layer",
                 }
             if not self.board.IsLayerEnabled(layer_id):
                 # GetLayerID knows every layer KiCad supports, In30.Cu included;
@@ -2415,47 +2423,26 @@ class RoutingCommands:
             start_point = self._get_point(start_pos)
             end_point = self._get_point(end_pos)
 
-            # Calculate offset vectors for the two traces
-            # First, get the direction vector from start to end
-            dx = end_point.x - start_point.x
-            dy = end_point.y - start_point.y
-            length = math.sqrt(dx * dx + dy * dy)
-
-            if length <= 0:
+            if gap is None:
+                gap = 0.2
+            trace_width_nm = (
+                self.board.GetDesignSettings().GetCurrentTrackWidth()
+                if width is None
+                else int(width * 1000000)
+            )
+            try:
+                offset_x, offset_y, length = pair_offset(
+                    end_point.x - start_point.x,
+                    end_point.y - start_point.y,
+                    trace_width_nm,
+                    int(gap * 1000000),
+                )
+            except ValueError as e:
                 return {
                     "success": False,
                     "message": "Invalid points",
-                    "errorDetails": "Start and end points must be different",
+                    "errorDetails": str(e),
                 }
-
-            # Normalize direction vector
-            dx /= length
-            dy /= length
-
-            # Get perpendicular vector
-            px = -dy
-            py = dx
-
-            # Set default gap if not provided
-            if gap is None:
-                gap = 0.2  # mm
-
-            # Convert to nm
-            gap_nm = int(gap * 1000000)
-
-            if width:
-                trace_width_nm = int(width * 1000000)
-            else:
-                # Get default width from design rules or net class
-                trace_width_nm = self.board.GetDesignSettings().GetCurrentTrackWidth()
-
-            # `gap` is the edge-to-edge spacing, as KiCad's differential pair
-            # rules define it, so the centrelines sit (gap + width) / 2 either
-            # side of the path. Offsetting by gap / 2 left only gap - width of
-            # copper between the traces, and overlapped them when width >= gap.
-            offset_nm = (gap_nm + trace_width_nm) / 2
-            offset_x = int(px * offset_nm)
-            offset_y = int(py * offset_nm)
 
             # Create positive and negative trace points
             pos_start = pcbnew.VECTOR2I(
