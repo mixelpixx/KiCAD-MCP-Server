@@ -6,6 +6,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **`get_board_extents` and `get_board_2d_view` follow the board open in
+  KiCad.** With KiCad running and the board open, extents are read over IPC
+  and the preview renders a temporary copy of the board and its project, so
+  unsaved edits and project text variables appear. The board file on disk is
+  not touched; a `pcbPath` other than the open board still renders that file
+  (#692).
+
+- **Live courtyard checks (#703).** `check_courtyard_overlaps` includes unsaved
+  placements and Edge.Cuts inside footprints. Live courtyard bounds are approximate.
+
 - **More tools work on the board open in KiCad (#681).** With KiCad running and
   the board open, these now read or edit it over IPC, unsaved changes included:
   - `get_component_list`, `get_component_properties`, `get_component_geometry`
@@ -15,10 +25,21 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - `get_pad_position`, `get_pads` and `get_net_pads` read pads. KiCad may not
     send net codes, so filter by net name.
   - `get_ratsnest` and `estimate_airwire_lengths` use live pad positions.
+  - `export_3d` exports unsaved board edits to STEP, VRML and, with a compatible
+    KiCad CLI, STL. STL is also available for saved boards.
   - `get_layer_list` returns the layer names defined on the board.
   - `query_zones` reads outlines, priority and fill, and accepts `mil`.
   - `check_placement_clearance` checks live footprints.
+  - `check_clearance` measures between live items. The live answer is an estimate
+    from bounding boxes.
+  - `get_design_rules` reads the rules of the project open in KiCad.
+  - `run_drc` and `get_drc_violations` check the open board, unsaved edits and
+    custom rules included. If KiCad does not answer, they return an error instead
+    of checking the saved file.
   - `export_bom` exports live footprints.
+  - `export_gerber` requires a new or empty directory for live exports.
+    `export_pdf` and `export_svg` use the exact requested filename without
+    a board-name prefix. Live PDFs scale to fit the board's paper by default.
   - `batch_move_components`, `align_components`, `duplicate_component` and
     `place_component_array` edit the open board and roll back if a step fails.
     The edits stay unsaved until the board is saved; `batch_move_components`
@@ -27,7 +48,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`route_trace` accepts `points`.** The standalone JSON-RPC schema advertised a
   list of waypoints and `netName`, but both were ignored. A route through several
   points now adds connected tracks, over IPC and in file mode. An unknown net is
-  refused instead of leaving copper without a net.
+  refused instead of leaving copper without a net. Out-of-range coordinates
+  and consecutive waypoints that would create a zero-length track are
+  rejected before any part of the route is drawn.
 
 - **Live stackup (#697).** `get_stackup` reads unsaved changes from the open
   board over IPC and uses the saved file otherwise. Disabled non-copper layers
@@ -98,6 +121,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
+  The board size used to include every drawing; it now uses Edge.Cuts shapes
+  at board level and inside footprints, as KiCad does (#692).
 - **Live edits no longer go to the file while KiCad is busy.** When KiCad
   stopped answering for a few seconds, for example behind a dialog, `route_trace`
   and other live-board tools edited the file on disk and reported success. KiCad's
@@ -116,7 +142,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
   sent no size or line width over IPC, so KiCad drew nothing.
 - **`KICAD_API_SOCKET` is respected on Linux and macOS.** The server tried the
   default sockets first and could connect to another open KiCad. If the selected
-  socket cannot be reached, it no longer falls back to a different one.
+  socket cannot be reached, it no longer falls back to a different one. The
+  error names the address and whether it came from `KICAD_API_SOCKET` or
+  the `socket_path` argument.
 
 - **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
   `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages
@@ -479,6 +507,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `z`.** Without an `M` after `z`, the next subpath starts where the closed one
   did. The import left that point out, so an open subpath lost a corner, and
   one made of a single line was dropped.
+
+- **`import_svg_logo` no longer hangs on a number after `z`, and accepts an arc
+  that ends where it starts.** A path such as `M0 0L1 1z5 5` is invalid, but the
+  parser looped on it forever and blocked the server. The import now fails with
+  a message that names the number. An arc such as `a5 5 0 0 1 0 0` failed the
+  import with "division by zero". It is now left out, as the SVG specification
+  says.
 
 - **Project footprint libraries are found after `open_project`,
   `create_project` and `open_board`.** Only symbol libraries were refreshed,
