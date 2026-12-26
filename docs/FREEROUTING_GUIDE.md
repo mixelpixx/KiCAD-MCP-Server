@@ -145,13 +145,22 @@ Autoroute the current board using Freerouting with a 5-minute timeout.
 
 Export the PCB to Specctra DSN format for manual routing workflows.
 
+On KiCad 11, the live route exports a temporary copy of the board and project
+with `kicad-cli pcb export specctra`. Unsaved placement and net-class changes
+are included. `boardPath` must match the open board in an IPC-pinned session.
+Use a `.dsn` destination. The CLI result reports the classes actually emitted;
+unused project classes may not appear. A failed live export is not retried on
+stale data. An explicit saved board can also be exported without SWIG when no
+board is open. This does not add SES import or run FreeRouting.
+
 **Parameters:**
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `boardPath` | string | No | Path to .kicad_pcb file (default: current board) |
 | `outputPath` | string | No | Output DSN file path (default: same directory as board) |
 
-Round holes and cut-outs on Edge.Cuts are written as keepouts enlarged to the board's
+The KiCad 11 CLI supplies its own edge keepouts. On the KiCad 10 SWIG path,
+round holes and cut-outs on Edge.Cuts are written as keepouts enlarged to the board's
 copper-to-edge clearance. Freerouting otherwise keeps tracks away from them by the ordinary
 track clearance only, which puts routes inside the edge clearance around mounting holes.
 `autoroute` exports the DSN the same way.
