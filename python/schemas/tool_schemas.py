@@ -1265,7 +1265,9 @@ COMPONENT_TOOLS = [
             "boundary violations, both in mm. Accepts a 'positions' dict to "
             "evaluate a HYPOTHETICAL placement without modifying the board — "
             "use this before committing a move_component / place_component call "
-            "to know if it will trigger DRC. "
+            "to screen for overlaps, not as a substitute for DRC. Live IPC estimates "
+            "courtyards from drawing bounds (courtyardApproximate). For open or invalid "
+            "outlines the file reader may use the footprint bounds instead. "
             "Approach ported from morningfire-pcb-automation "
             "(https://github.com/NiNjA-CodE/morningfire-pcb-automation, "
             "scripts/placement/check_overlaps.py); this version reads real "
@@ -2465,8 +2467,11 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "get_drc_violations",
         "title": "Get DRC Violations",
-        "description": "Returns a list of design rule violations from the most recent DRC run.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Run a fresh DRC and return violations, optionally filtered by severity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"severity": {"type": "string", "enum": ["error", "warning", "all"]}},
+        },
     },
     {
         "name": "assign_net_to_class",
@@ -2618,7 +2623,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_gerber",
         "title": "Export Gerber Files",
-        "description": "Generates Gerber files for PCB fabrication (industry standard format).",
+        "description": "Generates Gerber files for PCB fabrication (industry standard format). Live exports include unsaved edits and require a new or empty output directory.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2643,7 +2648,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_pdf",
         "title": "Export PDF",
-        "description": "Exports the board layout as a PDF document for documentation or review.",
+        "description": "Exports the board layout as a PDF document for documentation or review. Live exports include unsaved edits and scale to fit the selected paper (default: the board's paper).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2655,6 +2660,11 @@ EXPORT_TOOLS = [
                     "type": "array",
                     "description": "Layers to include in PDF",
                     "items": {"type": "string"},
+                },
+                "pageSize": {
+                    "type": "string",
+                    "enum": ["A4", "A3", "A2", "A1", "A0", "Letter", "Legal", "Tabloid"],
+                    "description": "Paper size for the PDF. Live exports default to the board's paper.",
                 },
                 "colorMode": {
                     "type": "string",
@@ -2669,7 +2679,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_svg",
         "title": "Export SVG",
-        "description": "Exports the board as Scalable Vector Graphics for documentation or web display.",
+        "description": "Exports the board as Scalable Vector Graphics for documentation or web display. Live exports include unsaved edits.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2689,7 +2699,7 @@ EXPORT_TOOLS = [
     {
         "name": "export_3d",
         "title": "Export 3D Model",
-        "description": "Exports a 3D model of the board in STEP or VRML format for mechanical CAD integration.",
+        "description": "Exports a 3D model of the board in STEP, STL or VRML format for mechanical CAD integration.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2699,7 +2709,7 @@ EXPORT_TOOLS = [
                 },
                 "format": {
                     "type": "string",
-                    "enum": ["step", "vrml"],
+                    "enum": ["step", "stl", "vrml"],
                     "description": "3D model format",
                     "default": "step",
                 },

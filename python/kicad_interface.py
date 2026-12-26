@@ -922,6 +922,14 @@ class KiCADInterface(SchematicHandlersMixin):
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
         "summarize_net_copper": "_ipc_summarize_net_copper",
+        "get_design_rules": "_ipc_get_design_rules",
+        "get_drc_violations": "_ipc_get_drc_violations",
+        "run_drc": "_ipc_run_drc",
+        "export_gerber": "_ipc_export_gerber",
+        "export_pdf": "_ipc_export_pdf",
+        "export_svg": "_ipc_export_svg",
+        "check_courtyard_overlaps": "_ipc_check_courtyard_overlaps",
+        "check_clearance": "_ipc_check_clearance",
         # Zone commands
         "query_zones": "_ipc_query_zones",
         "add_copper_pour": "_ipc_add_copper_pour",
@@ -932,6 +940,8 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_board_text": "_ipc_add_text",
         "set_board_size": "_ipc_set_board_size",
         "get_board_info": "_ipc_get_board_info",
+        "get_board_extents": "_ipc_get_board_extents",
+        "get_board_2d_view": "_ipc_get_board_2d_view",
         "add_board_outline": "_ipc_add_board_outline",
         "delete_graphic": "_ipc_delete_graphic",
         "update_graphic": "_ipc_update_graphic",
@@ -944,6 +954,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_active_layer": "_ipc_set_active_layer",
         "set_board_origin": "_ipc_set_board_origin",
         "get_board_origin": "_ipc_get_board_origin",
+        "export_3d": "_ipc_export_3d",
         # Component commands
         "place_component": "_ipc_place_component",
         "batch_move_components": "_ipc_batch_move_components",
@@ -972,16 +983,26 @@ class KiCADInterface(SchematicHandlersMixin):
     # IPC-capable commands that only read. Every other one counts as an edit, so a
     # new command gets the stricter check of _refuse_if_live_board_unavailable.
     _IPC_BOARD_READS = {
+        "check_courtyard_overlaps",
+        "check_clearance",
         "check_placement_clearance",
         "estimate_airwire_lengths",
+        "export_3d",
         "export_bom",
+        "export_gerber",
+        "export_pdf",
+        "export_svg",
         "find_component",
+        "get_board_2d_view",
+        "get_board_extents",
         "get_board_info",
         "get_board_origin",
         "get_component_geometry",
         "get_component_list",
         "get_component_pads",
         "get_component_properties",
+        "get_design_rules",
+        "get_drc_violations",
         "get_layer_list",
         "get_net_pads",
         "get_nets_list",
@@ -992,6 +1013,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "list_graphics",
         "query_traces",
         "query_zones",
+        "run_drc",
         "summarize_net_copper",
         "summarize_vias",
     }
@@ -1035,11 +1057,16 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_layer_list",
         "get_stackup",
         "get_board_info",
+        "get_board_2d_view",
+        "get_board_extents",
         "find_component",
         "check_placement_clearance",
         "get_component_properties",
         "export_bom",
         "get_component_pads",
+        "export_gerber",
+        "export_pdf",
+        "export_svg",
         "query_zones",
         # Not reads, but answered from the file the same way when KiCad does not
         # hold the board: the file path edits the .kicad_pcb directly.
@@ -1047,6 +1074,12 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_origin",
         "summarize_vias",
         "summarize_net_copper",
+        "get_design_rules",
+        "get_drc_violations",
+        "run_drc",
+        "export_3d",
+        "check_courtyard_overlaps",
+        "check_clearance",
     }
 
     def _warn_footprint_update_loss(
@@ -1417,6 +1450,19 @@ class KiCADInterface(SchematicHandlersMixin):
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
+            # Capture the IPC pin before a downgrade can change the session identity.
+            # Keep implicit targets implicit for IPC, but constrain any file retry.
+            drc_pin = None
+            if (
+                command in ("run_drc", "get_drc_violations")
+                and getattr(self, "session_backend", None) == "ipc"
+            ):
+                from utils.drc import drc_target_matches
+
+                drc_pin = self._authoritative_board_path()
+                if drc_pin and not drc_target_matches(drc_pin, params):
+                    return dict(success=False, message="DRC target does not match the pinned board")
+
             if command in self.OUTLINE_COMMANDS:
                 target = self._normalize_board_path(self._authoritative_board_path())
                 refusal = self._check_outline_target(params, target)
@@ -1431,9 +1477,17 @@ class KiCADInterface(SchematicHandlersMixin):
                     live_board_access = "read"
             elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
-                refusal = self._refuse_if_live_board_unavailable(command)
-                if refusal:
-                    return refusal
+                # A preview of another board file does not need KiCad.
+                other_file = (
+                    command == "get_board_2d_view"
+                    and params.get("pcbPath")
+                    and self._normalize_board_path(params["pcbPath"])
+                    != self._normalize_board_path(getattr(self, "session_board_path", None))
+                )
+                if not other_file:
+                    refusal = self._refuse_if_live_board_unavailable(command)
+                    if refusal:
+                        return refusal
 
             # Check if we can use IPC for this command (real-time UI sync).
             # A session pinned to SWIG never routes board commands over IPC,
@@ -1446,6 +1500,10 @@ class KiCADInterface(SchematicHandlersMixin):
                 and command in self.IPC_CAPABLE_COMMANDS
                 and self._session_allows_ipc()
             )
+
+            # An explicit unrelated PCB is a CLI file read, not a live preview.
+            if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
+                ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
             if command == "add_copper_keepout" and not ipc_can_serve:
                 return {
@@ -1498,6 +1556,8 @@ class KiCADInterface(SchematicHandlersMixin):
                         return result
 
             # Fall back to SWIG-based handler
+            if drc_pin:
+                params = {**params, "boardPath": drc_pin}
             if self.use_ipc and command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 logger.warning(
                     f"IPC handler not available for {command}, falling back to SWIG (deprecated)"
@@ -1551,11 +1611,11 @@ class KiCADInterface(SchematicHandlersMixin):
                         result["_backend_note"] = swig_fallback_note
                     if live_board_access == "read" and result.get("success"):
                         result["_backend_note"] = self._LIVE_BOARD_READ_NOTE
-                    # run_drc runs kicad-cli on the board file. In a realtime
+                    # File fallback runs kicad-cli on the board file. In a realtime
                     # session the live board can differ from that file, and a
                     # clean report said nothing about it (#553).
                     if (
-                        command == "run_drc"
+                        command in ("run_drc", "get_drc_violations")
                         and result.get("success")
                         and getattr(self, "session_backend", None) == "ipc"
                         and self._ipc_session_alive()
@@ -1784,14 +1844,10 @@ class KiCADInterface(SchematicHandlersMixin):
     # the board file. While IPC owns the live board the reply says so (#606).
     _BOARD_READS_WITHOUT_IPC = {
         "audit_via_nets",
-        "check_clearance",
-        "check_courtyard_overlaps",
-        "export_3d",
         "export_3d_cli",
         "export_drill",
         "export_dsn",
         "export_gencad",
-        "export_gerber",
         "export_gerber_single",
         "export_gerbers",
         "export_ipc2581",
@@ -1800,14 +1856,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "export_pcb_dxf",
         "export_pcb_pdf",
         "export_pcb_svg",
-        "export_pdf",
         "export_pos",
-        "export_svg",
-        "get_board_2d_view",
-        "get_board_extents",
-        "get_design_rules",
-        "get_drc_violations",
-        "run_drc",
     }
 
     # Parameters naming the board file a command works on, in lookup order.
@@ -6797,6 +6846,58 @@ print("ok")
             logger.error(f"IPC set_board_size error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_get_board_extents(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+
+        if self.ipc_board_api is None or not self._ipc_has_open_board():
+            return {"success": False, "message": "No IPC board", "_no_open_document": True}
+        try:
+            return {
+                "success": True,
+                "extents": self.ipc_board_api.get_extents(params.get("unit", "mm")),
+            }
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {"success": False, "message": f"Failed to get board extents: {exc}"}
+
+    def _ipc_get_board_2d_view(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Render a copy of the unsaved board without changing the open document."""
+        from commands.board.view import BoardViewCommands
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_snapshot import board_snapshot
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            if not path or self.ipc_board_api is None:
+                return {"success": False, "message": "No IPC board", "_no_open_document": True}
+            # The editor may have switched boards since dispatch, and _get_board can be cached.
+            board = self.ipc_board_api._get_board()
+        except IPCConnectionError as exc:
+            return {"success": False, "message": str(exc), "_no_open_document": True}
+        except Exception as exc:
+            return {"success": False, "message": f"Failed to access live board: {exc}"}
+        try:
+            doc = board.document
+            document_path = os.path.join(doc.project.path, doc.board_filename)
+            destination = params.get("pcbPath") or path
+            target = self._normalize_board_path(destination)
+            if (
+                self._normalize_board_path(path) != target
+                or self._normalize_board_path(document_path) != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Live board does not match the preview target",
+                    "_no_open_document": True,
+                }
+            with board_snapshot(board, include_project=True) as snapshot:
+                return BoardViewCommands().get_board_2d_view(
+                    {**params, "pcbPath": destination}, snapshot=str(snapshot)
+                )
+        except Exception as exc:
+            return {"success": False, "message": f"Failed to render live board: {exc}"}
+
     def _ipc_get_board_info(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_board_info"""
         try:
@@ -6808,6 +6909,11 @@ print("ok")
             # violation). Signal _no_open_document so the dispatcher can fall back
             # to the SWIG/file backend.
             if isinstance(size, dict) and size.get("error"):
+                if size.get("_geometry_error") and self._ipc_has_open_board():
+                    return {
+                        "success": False,
+                        "message": f"Failed to read board size: {size['error']}",
+                    }
                 return {
                     "success": False,
                     "message": f"No board open in the live KiCad: {size['error']}",
@@ -7326,6 +7432,26 @@ print("ok")
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_export_3d(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.export import ExportCommands
+
+        try:
+            board = self.ipc_board_api._get_board()
+            if board is None:
+                raise ConnectionError("KiCad returned no board")
+        except Exception as exc:
+            # A transport failure is not evidence that the file copy is current.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {"success": False, "message": "Cannot read live PCB", "errorDetails": str(exc)}
+        return ExportCommands().export_3d(params, ipc_board=board)
+
     def _ipc_get_ratsnest(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from kicad_api.base import ConnectionError as IPCConnectionError
         from utils.airwires import live_airwires
@@ -7413,6 +7539,35 @@ print("ok")
             return self._ipc_no_open_board()
         return summarize_vias_ipc(board, params)
 
+    def _ipc_plot(self, kind: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_plots import plot_live
+
+        try:
+            board = self.ipc_board_api._get_board()
+            if board is None:
+                raise ConnectionError("KiCad returned no board")
+        except Exception as exc:
+            # A failed connection is not proof that there is no open document.
+            try:
+                from kipy.proto.common.types import DocumentType
+
+                docs = self.ipc_board_api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)
+                if len(docs) == 0:
+                    return self._ipc_no_open_board()
+            except Exception as probe_error:
+                logger.warning(f"Cannot confirm open PCB documents: {probe_error}")
+            return {"success": False, "message": "Cannot read live PCB", "errorDetails": str(exc)}
+        return plot_live(board, kind, params)
+
+    def _ipc_export_gerber(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_plot("gerber", params)
+
+    def _ipc_export_pdf(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_plot("pdf", params)
+
+    def _ipc_export_svg(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_plot("svg", params)
+
     def _ipc_summarize_net_copper(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for summarize_net_copper: one net's copper on the board open in KiCad."""
         from commands.net_copper import summarize_net_copper_ipc
@@ -7421,6 +7576,160 @@ print("ok")
         if board is None:
             return self._ipc_no_open_board()
         return summarize_net_copper_ipc(board, params)
+
+    def _ipc_get_design_rules(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_design_rules import live_design_rules
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_design_rules(board)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to get design rules",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_run_drc(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_drc(params, False)
+
+    def _ipc_get_drc_violations(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self._ipc_drc(params, True)
+
+    def _ipc_drc(self, params: Dict[str, Any], list_violations: bool) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.drc import drc_target_matches, live_drc
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            if isinstance(path, str) and path and not drc_target_matches(path, params):
+                return dict(success=False, message="DRC target does not match the active board")
+            target = self._normalize_board_path(
+                params.get("boardPath")
+                or params.get("pcbPath")
+                or self._authoritative_board_path()
+                or path
+            )
+            if (
+                self.ipc_board_api is None
+                or not isinstance(path, str)
+                or not path
+                or self._normalize_board_path(path) != target
+            ):
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_drc(board, Path(path), params, list_violations)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to run DRC",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_check_courtyard_overlaps(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_courtyard import live_courtyards
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_courtyards(board, params)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to check courtyard overlaps",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_check_clearance(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from kicad_api.base import ConnectionError as IPCConnectionError
+        from utils.ipc_check_clearance import live_check_clearance
+
+        try:
+            path = self.ipc_backend.get_open_board_path() if self.ipc_backend else None
+            target = self._normalize_board_path(self._authoritative_board_path() or path)
+            if self.ipc_board_api is None or not path or self._normalize_board_path(path) != target:
+                return {
+                    "success": False,
+                    "message": "No matching IPC board",
+                    "_no_open_document": True,
+                }
+            try:
+                board = self.ipc_board_api._get_board()
+            except IPCConnectionError as exc:
+                return {"success": False, "message": str(exc), "_no_open_document": True}
+            doc = board.document
+            if (
+                self._normalize_board_path(os.path.join(doc.project.path, doc.board_filename))
+                != target
+            ):
+                return {
+                    "success": False,
+                    "message": "Cached IPC board differs from the active document",
+                }
+            return live_check_clearance(board, params)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to check clearance",
+                "errorDetails": str(exc),
+            }
 
     @staticmethod
     def _ipc_origin_unavailable() -> Dict[str, Any]:
