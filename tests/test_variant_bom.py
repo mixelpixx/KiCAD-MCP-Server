@@ -33,7 +33,15 @@ def design(tmp_path):
 def test_native_variant_bom(design, tmp_path, monkeypatch):
     monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "config"))
     cli = resolve_kicad_cli()
-    if not cli or int(subprocess.check_output([cli, "version"], text=True).split(".")[0]) < 10:
+    if (
+        not cli
+        or int(
+            subprocess.check_output(
+                [cli, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            ).split(".")[0]
+        )
+        < 10
+    ):
         pytest.skip("requires KiCad CLI 10 or later")
     project = Path(design["projectPath"])
     inputs = {path: path.read_bytes() for path in (project, project.with_suffix(".kicad_sch"))}
