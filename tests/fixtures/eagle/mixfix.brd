@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE eagle SYSTEM "eagle.dtd">
+<!-- Board for mixfix.sch (see the comment there).  C1 is rotated, IC1 is on the
+     bottom side, and GND has a via and a zone on the bottom layer. -->
+<eagle version="9.6.2">
+  <drawing>
+    <settings>
+      <setting alwaysvectorfont="no"/>
+    </settings>
+    <grid distance="0.5" unitdist="mm" unit="mm" style="lines" multiple="1" display="no" altdistance="0.1" altunitdist="mm" altunit="mm"/>
+    <layers>
+      <layer number="1" name="Top" color="4" fill="1" visible="yes" active="yes"/>
+      <layer number="16" name="Bottom" color="1" fill="1" visible="yes" active="yes"/>
+      <layer number="17" name="Pads" color="2" fill="1" visible="yes" active="yes"/>
+      <layer number="18" name="Vias" color="2" fill="1" visible="yes" active="yes"/>
+      <layer number="19" name="Unrouted" color="6" fill="1" visible="yes" active="yes"/>
+      <layer number="20" name="Dimension" color="24" fill="1" visible="yes" active="yes"/>
+      <layer number="21" name="tPlace" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="22" name="bPlace" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="25" name="tNames" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="26" name="bNames" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="27" name="tValues" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="28" name="bValues" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="29" name="tStop" color="7" fill="3" visible="no" active="yes"/>
+      <layer number="30" name="bStop" color="7" fill="6" visible="no" active="yes"/>
+      <layer number="31" name="tCream" color="7" fill="4" visible="no" active="yes"/>
+      <layer number="32" name="bCream" color="7" fill="5" visible="no" active="yes"/>
+      <layer number="51" name="tDocu" color="7" fill="1" visible="yes" active="yes"/>
+      <layer number="52" name="bDocu" color="7" fill="1" visible="yes" active="yes"/>
+    </layers>
+    <board>
+      <plain>
+        <wire x1="0" y1="0" x2="25" y2="0" width="0" layer="20"/>
+        <wire x1="25" y1="0" x2="25" y2="15" width="0" layer="20"/>
+        <wire x1="25" y1="15" x2="0" y2="15" width="0" layer="20"/>
+        <wire x1="0" y1="15" x2="0" y2="0" width="0" layer="20"/>
+      </plain>
+      <libraries>
+        <library name="mylib">
+          <packages>
+            <package name="QFN3">
+              <smd name="1" x="-0.8" y="0.5" dx="0.6" dy="0.4" layer="1"/>
+              <smd name="1_B" x="-0.8" y="-0.5" dx="0.6" dy="0.4" layer="1"/>
+              <smd name="2" x="0.8" y="0" dx="0.6" dy="0.4" layer="1"/>
+              <text x="-1" y="1" size="1.27" layer="25">&gt;NAME</text>
+            </package>
+          </packages>
+        </library>
+        <library name="rcl">
+          <packages>
+            <package name="0603">
+              <smd name="1" x="-0.85" y="0" dx="1.1" dy="1" layer="1"/>
+              <smd name="2" x="0.85" y="0" dx="1.1" dy="1" layer="1"/>
+              <text x="-1" y="0.8" size="1.27" layer="25">&gt;NAME</text>
+            </package>
+          </packages>
+        </library>
+        <library name="alt">
+          <packages>
+            <package name="0603">
+              <smd name="1" x="-0.75" y="0" dx="0.8" dy="0.8" layer="1"/>
+              <smd name="2" x="0.75" y="0" dx="0.8" dy="0.8" layer="1"/>
+              <text x="-1" y="0.8" size="1.27" layer="25">&gt;NAME</text>
+            </package>
+          </packages>
+        </library>
+        <library name="74xx">
+          <packages>
+            <package name="SOT3">
+              <smd name="1" x="-0.95" y="-1" dx="0.6" dy="0.7" layer="1"/>
+              <smd name="2" x="0.95" y="-1" dx="0.6" dy="0.7" layer="1"/>
+              <smd name="3" x="0" y="1" dx="0.6" dy="0.7" layer="1"/>
+              <text x="-1" y="1.6" size="1.27" layer="25">&gt;NAME</text>
+            </package>
+          </packages>
+        </library>
+      </libraries>
+      <attributes>
+      </attributes>
+      <variantdefs>
+      </variantdefs>
+      <classes>
+        <class number="0" name="default" width="0" drill="0">
+        </class>
+      </classes>
+      <designrules name="default">
+        <param name="layerSetup" value="(1*16)"/>
+        <param name="mtCopper" value="0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm 0.035mm"/>
+        <param name="mtIsolate" value="1.5mm 0.15mm 0.2mm 0.15mm 0.2mm 0.15mm 0.2mm 0.15mm 0.2mm 0.15mm 0.2mm 0.15mm 0.2mm 0.15mm 0.2mm"/>
+        <param name="mdWireWire" value="8mil"/>
+        <param name="mdWirePad" value="8mil"/>
+        <param name="mdWireVia" value="8mil"/>
+        <param name="mdPadPad" value="8mil"/>
+        <param name="mdPadVia" value="8mil"/>
+        <param name="mdViaVia" value="8mil"/>
+        <param name="mdCopperDimension" value="0.3mm"/>
+        <param name="msWidth" value="6mil"/>
+        <param name="msDrill" value="0.3mm"/>
+        <param name="rvViaOuter" value="0.25"/>
+        <param name="rvViaInner" value="0.25"/>
+        <param name="rlMinViaOuter" value="8mil"/>
+        <param name="rlMaxViaOuter" value="20mil"/>
+      </designrules>
+      <autorouter>
+      </autorouter>
+      <elements>
+        <element name="U1" library="mylib" package="QFN3" value="CHIP" x="5" y="10"/>
+        <element name="R1" library="rcl" package="0603" value="10k" x="12" y="10"/>
+        <element name="C1" library="alt" package="0603" value="100n" x="12" y="5" rot="R90"/>
+        <element name="IC1" library="74xx" package="SOT3" value="74LS00N" x="20" y="10" rot="MR0"/>
+      </elements>
+      <signals>
+        <signal name="N$1">
+          <contactref element="U1" pad="2"/>
+          <contactref element="R1" pad="1"/>
+          <wire x1="5.8" y1="10" x2="11.15" y2="10" width="0.25" layer="1"/>
+        </signal>
+        <signal name="GND">
+          <contactref element="R1" pad="2"/>
+          <contactref element="C1" pad="2"/>
+          <wire x1="12.85" y1="10" x2="14" y2="10" width="0.25" layer="1"/>
+          <wire x1="14" y1="10" x2="14" y2="5.75" width="0.25" layer="1"/>
+          <wire x1="14" y1="5.75" x2="12" y2="5.75" width="0.25" layer="1"/>
+          <via x="14" y="7.5" extent="1-16" drill="0.3"/>
+          <polygon width="0.2" layer="16">
+            <vertex x="12.5" y="6.5"/>
+            <vertex x="16.5" y="6.5"/>
+            <vertex x="16.5" y="8.5"/>
+            <vertex x="12.5" y="8.5"/>
+          </polygon>
+        </signal>
+        <signal name="VIN">
+          <contactref element="U1" pad="1"/>
+          <contactref element="U1" pad="1_B"/>
+          <contactref element="C1" pad="1"/>
+          <wire x1="4.2" y1="10.5" x2="4.2" y2="9.5" width="0.25" layer="1"/>
+          <wire x1="4.2" y1="9.5" x2="4.2" y2="4.25" width="0.25" layer="1"/>
+          <wire x1="4.2" y1="4.25" x2="12" y2="4.25" width="0.25" layer="1"/>
+        </signal>
+        <signal name="N$2">
+          <contactref element="IC1" pad="1"/>
+          <contactref element="IC1" pad="2"/>
+          <wire x1="19.05" y1="9" x2="20.95" y2="9" width="0.25" layer="16"/>
+        </signal>
+      </signals>
+    </board>
+  </drawing>
+</eagle>

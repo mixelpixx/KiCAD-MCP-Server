@@ -8,7 +8,6 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-import pcbnew
 from PIL import Image
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.subprocess_flags import windows_no_console_flags
@@ -85,7 +84,7 @@ def _svg_to_png(svg_path: str, width: int, height: int) -> Optional[bytes]:
 class BoardViewCommands:
     """Handles board viewing operations"""
 
-    def __init__(self, board: Optional[pcbnew.BOARD] = None):
+    def __init__(self, board: Any = None):
         """Initialize with optional board instance"""
         self.board = board
 
@@ -110,7 +109,7 @@ class BoardViewCommands:
 
             # Get layer information
             layers = []
-            for layer_id in range(pcbnew.PCB_LAYER_ID_COUNT):
+            for layer_id in self.board.GetEnabledLayers().Seq():
                 if self.board.IsLayerEnabled(layer_id):
                     layers.append(
                         {
@@ -140,7 +139,9 @@ class BoardViewCommands:
                 "errorDetails": str(e),
             }
 
-    def get_board_2d_view(self, params: Dict[str, Any]) -> Dict[str, Any]:
+    def get_board_2d_view(
+        self, params: Dict[str, Any], *, snapshot: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Render PCB to PNG/JPG/SVG via kicad-cli (no pcbnew/cffi dependency).
 
         responseMode controls how the image is returned:
@@ -163,7 +164,7 @@ class BoardViewCommands:
                         "errorDetails": "Provide pcbPath or load a board first",
                     }
 
-            if not os.path.exists(pcb_path):
+            if not os.path.exists(snapshot or pcb_path):
                 return {
                     "success": False,
                     "message": f"PCB file not found: {pcb_path}",
@@ -227,7 +228,7 @@ class BoardViewCommands:
                 ]
                 if layers:
                     cmd += ["--layers", ",".join(layers)]
-                cmd.append(pcb_path)
+                cmd.append(snapshot or pcb_path)
 
                 try:
                     result = subprocess.run(
@@ -324,13 +325,8 @@ class BoardViewCommands:
 
     def _get_layer_type_name(self, type_id: int) -> str:
         """Convert KiCAD layer type constant to name"""
-        type_map = {
-            pcbnew.LT_SIGNAL: "signal",
-            pcbnew.LT_POWER: "power",
-            pcbnew.LT_MIXED: "mixed",
-            pcbnew.LT_JUMPER: "jumper",
-        }
-        # Note: LT_USER was removed in KiCAD 9.0
+        # KiCad LAYER_T values on the legacy file backend.
+        type_map = {0: "signal", 1: "power", 2: "mixed", 3: "jumper"}
         return type_map.get(type_id, "unknown")
 
     def get_board_extents(self, params: Dict[str, Any]) -> Dict[str, Any]:

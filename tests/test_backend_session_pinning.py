@@ -635,9 +635,7 @@ class TestNewBoardLifecycleRouting:
         assert iface.session_backend is None
         assert iface.session_board_path is None
 
-    def test_batch_move_refuses_instead_of_mutating_swig_for_ipc_session(
-        self, tmp_path, monkeypatch
-    ):
+    def test_batch_move_never_mutates_swig_for_ipc_session(self, tmp_path, monkeypatch):
         board_path = tmp_path / "proj" / "proj.kicad_pcb"
         iface, _, _, _, _ = _loaded_iface(
             tmp_path, gui_board_path=board_path, monkeypatch=monkeypatch
@@ -648,17 +646,17 @@ class TestNewBoardLifecycleRouting:
         result = iface.handle_command("batch_move_components", {"moves": {"R1": {"x": 1, "y": 2}}})
 
         assert result["success"] is False
-        assert "move_component" in result["errorDetails"]
+        assert result["_backend"] == "ipc"
         iface.component_commands.batch_move_components.assert_not_called()
 
-    def test_batch_move_downgrades_and_uses_reloaded_swig_when_ipc_disconnected(
-        self, tmp_path, monkeypatch
-    ):
+    def test_batch_move_does_not_downgrade_on_ipc_timeout(self, tmp_path, monkeypatch):
         board_path = tmp_path / "proj" / "proj.kicad_pcb"
         iface, backend, _, _, _ = _loaded_iface(
             tmp_path, gui_board_path=board_path, monkeypatch=monkeypatch
         )
         backend.connected = False
+        monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: True))
+        iface._try_enable_ipc_backend = lambda *a, **k: False
         reloaded_board = _FakeBoard(board_path)
         iface._safe_load_board = lambda path: reloaded_board
         iface.component_commands = MagicMock()
@@ -670,10 +668,10 @@ class TestNewBoardLifecycleRouting:
             {"moves": {"R1": {"x": 1, "y": 2}}, "save": False},
         )
 
-        assert result["success"] is True
-        assert iface.session_backend == "swig"
-        assert iface.board is reloaded_board
-        iface.component_commands.batch_move_components.assert_called_once()
+        assert result["success"] is False
+        assert iface.session_backend == "ipc"
+        assert iface.board is not reloaded_board
+        iface.component_commands.batch_move_components.assert_not_called()
 
 
 class _FileContentBoard(_FakeBoard):

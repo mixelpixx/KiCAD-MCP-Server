@@ -25,13 +25,20 @@ def _iface() -> Any:
 
     iface = KiCADInterface.__new__(KiCADInterface)
     iface.ipc_board_api = MagicMock(name="ipc_board_api")
+    board = iface.ipc_board_api._get_board.return_value
+
+    def create(fp):
+        fp.proto.id.value = "new-hole"
+        return [fp]
+
+    board.create_items.side_effect = create
     return iface
 
 
-def _drawn_circle(iface):
+def _footprint(iface):
     board = iface.ipc_board_api._get_board.return_value
-    (circle,), _ = board.create_items.call_args
-    return circle
+    (fp,), _ = board.create_items.call_args
+    return fp
 
 
 @pytest.mark.parametrize(
@@ -49,8 +56,11 @@ def test_hole_is_drawn_at_the_requested_position(position, expected_mm) -> None:
     result = iface._ipc_add_mounting_hole({"position": position, "diameter": 3.2})
 
     assert result["success"] is True, result
-    center = _drawn_circle(iface).center
+    center = _footprint(iface).position
     assert (center.x, center.y) == (from_mm(expected_mm[0]), from_mm(expected_mm[1]))
+    (pad,) = _footprint(iface).definition.pads
+    assert pad.position == center
+    assert pad.padstack.drill.diameter.x == 3_200_000
     assert result["hole"]["position"] == pytest.approx({"x": expected_mm[0], "y": expected_mm[1]})
 
 
@@ -59,7 +69,7 @@ def test_flat_xy_still_works() -> None:
 
     iface._ipc_add_mounting_hole({"x": 10, "y": 20, "diameter": 3.2})
 
-    center = _drawn_circle(iface).center
+    center = _footprint(iface).position
     assert (center.x, center.y) == (from_mm(10), from_mm(20))
 
 

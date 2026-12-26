@@ -19,26 +19,9 @@ from utils.board_items import delete_board_item
 from utils.differential_pair import pair_offset
 from utils.project_netclasses import load_project_net_classes, netclass_pattern_for_net
 from utils.subprocess_flags import windows_no_console_flags
+from utils.trace import LENGTH_UNITS_MM, length_unit_error, trace_waypoints
 
 logger = logging.getLogger("kicad_interface")
-
-
-# --- Length units for query results (#407) --------------------------------
-#
-# Millimetres per unit. Shared by the SWIG and IPC handlers of get_nets_list so
-# both report statistics the same way.
-LENGTH_UNITS_MM = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}
-
-
-def length_unit_error(unit: Any) -> Optional[Dict[str, Any]]:
-    """Error payload for an unsupported unit, or None when the unit is valid."""
-    if unit in LENGTH_UNITS_MM:
-        return None
-    return {
-        "success": False,
-        "message": "Invalid unit",
-        "errorDetails": f"unit must be one of {sorted(LENGTH_UNITS_MM)}, got {unit!r}",
-    }
 
 
 def net_stats(
@@ -872,7 +855,7 @@ class RoutingCommands:
             }
 
     def route_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Route a trace between two points or pads"""
+        """Route a trace through waypoints or between two points or pads"""
         try:
             if not self.board:
                 return {
@@ -885,10 +868,10 @@ class RoutingCommands:
             end = params.get("end")
             layer = params.get("layer", "F.Cu")
             width = params.get("width")
-            net = params.get("net")
+            net = params.get("net") or params.get("netName")
             via = params.get("via", False)
 
-            if not start or not end:
+            if "points" not in params and (not start or not end):
                 return {
                     "success": False,
                     "message": "Missing parameters",
@@ -912,33 +895,38 @@ class RoutingCommands:
                     "errorDetails": f"Layer '{layer}' is not enabled on this board",
                 }
 
-            # Get start point
-            start_point = self._get_point(start)
-            end_point = self._get_point(end)
-
-            # Create track segment
-            track = pcbnew.PCB_TRACK(self.board)
-            track.SetStart(start_point)
-            track.SetEnd(end_point)
-            track.SetLayer(layer_id)
-
-            # Set width (default to board's current track width)
-            if width:
-                track.SetWidth(int(width * 1000000))  # Convert mm to nm
+            if "points" in params:
+                points = [self._get_point({"x": x, "y": y}) for x, y in trace_waypoints(params)]
             else:
-                track.SetWidth(self.board.GetDesignSettings().GetCurrentTrackWidth())
+                points = [self._get_point(start), self._get_point(end)]
 
-            # Set net if provided
+            width_nm = (
+                int(width * 1000000)
+                if width
+                else self.board.GetDesignSettings().GetCurrentTrackWidth()
+            )
+            net_obj = None
             if net:
-                netinfo = self.board.GetNetInfo()
-                nets_map = netinfo.NetsByName()
-                if nets_map.has_key(net):
-                    net_obj = nets_map[net]
+                nets_map = self.board.GetNetInfo().NetsByName()
+                if not nets_map.has_key(net):
+                    return {
+                        "success": False,
+                        "message": "Net not found",
+                        "errorDetails": f"no net named {net!r} on the board",
+                    }
+                net_obj = nets_map[net]
+
+            for first, last in zip(points, points[1:]):
+                track = pcbnew.PCB_TRACK(self.board)
+                track.SetStart(first)
+                track.SetEnd(last)
+                track.SetLayer(layer_id)
+                track.SetWidth(width_nm)
+                if net_obj is not None:
                     track.SetNet(net_obj)
+                self.board.Add(track)
 
-            # Add track to board
-            self.board.Add(track)
-
+            start_point, end_point = points[0], points[-1]
             # Add via if requested and net is specified
             if via and net:
                 via_point = end_point
@@ -968,7 +956,7 @@ class RoutingCommands:
                         "unit": "mm",
                     },
                     "layer": layer,
-                    "width": track.GetWidth() / 1000000,
+                    "width": width_nm / 1000000,
                     "net": net,
                 },
             }

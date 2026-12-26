@@ -15,6 +15,28 @@ describe("computeCommandTimeout", () => {
     expect(JLCPCB_DOWNLOAD_TIMEOUT_MS).toBeGreaterThan(LONG_COMMAND_TIMEOUT_MS);
   });
 
+  it("allows a full board snapshot plus parsing for get_stackup", () => {
+    expect(computeCommandTimeout("get_stackup", {})).toBeGreaterThan(60_000);
+  });
+
+  it("allows time for the get_design_rules snapshot", () => {
+    expect(computeCommandTimeout("get_design_rules", {})).toBeGreaterThan(60_000);
+  });
+
+  it("allows a live snapshot and slow plots on large boards", () => {
+    for (const command of ["export_svg", "export_pdf", "export_gerber"]) {
+      expect(computeCommandTimeout(command, {}, {})).toBe(LONG_COMMAND_TIMEOUT_MS);
+    }
+  });
+
+  it("allows time for the get_board_2d_view snapshot", () => {
+    expect(computeCommandTimeout("get_board_2d_view", {})).toBeGreaterThan(60_000);
+  });
+
+  it("allows time for the check_clearance snapshot", () => {
+    expect(computeCommandTimeout("check_clearance", {})).toBeGreaterThan(60_000);
+  });
+
   it("gives ordinary commands the short default", () => {
     expect(computeCommandTimeout("get_board_info", {})).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     expect(computeCommandTimeout("place_component", { x: 1 })).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
@@ -128,6 +150,7 @@ describe("KICAD_MCP_COMMAND_TIMEOUT_MS", () => {
     const env = { KICAD_MCP_COMMAND_TIMEOUT_MS: "1000" };
     expect(computeCommandTimeout("get_board_info", {}, env)).toBe(DEFAULT_COMMAND_TIMEOUT_MS);
     expect(computeCommandTimeout("run_drc", {}, env)).toBe(LONG_COMMAND_TIMEOUT_MS);
+    expect(computeCommandTimeout("get_drc_violations", {}, env)).toBe(LONG_COMMAND_TIMEOUT_MS);
   });
 
   it("ignores values that are not positive numbers", () => {
