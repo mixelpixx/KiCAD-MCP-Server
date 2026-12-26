@@ -121,6 +121,8 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`get_jlcpcb_part` suggests the right footprint for SOT-23-5 and SOT-23-6.**
+  Both matched the `SOT-23` entry first and got the 3-pin footprints.
 - **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
   The board size used to include every drawing; it now uses Edge.Cuts shapes
   at board level and inside footprints, as KiCad does (#692).
