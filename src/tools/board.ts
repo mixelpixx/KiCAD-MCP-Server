@@ -495,12 +495,13 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
         })
         .describe("Position of the text"),
       layer: z.string().describe("Layer to place the text on"),
-      size: z.number().describe("Text size"),
-      thickness: z.number().optional().describe("Line thickness"),
+      size: z.number().positive().describe("Text width and height in position units"),
+      thickness: z.number().positive().optional().describe("Stroke width in position units"),
+      mirror: z.boolean().optional().describe("Mirror the text"),
       rotation: z.number().optional().describe("Rotation angle in degrees"),
       style: z.enum(["normal", "italic", "bold"]).optional().describe("Text style"),
     },
-    async ({ text, position, layer, size, thickness, rotation, style }) => {
+    async ({ text, position, layer, size, thickness, rotation, style, mirror }) => {
       logger.debug(`Adding text "${text}" at (${position.x},${position.y}) ${position.unit}`);
       const result = await callKicadScript("add_board_text", {
         text,
@@ -510,6 +511,7 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
         thickness,
         rotation,
         style,
+        mirror,
       });
 
       return {

@@ -96,6 +96,11 @@ inspect the board before retrying.
   `F.Silkscreen` and `B.Silkscreen` as aliases for `F.SilkS` and `B.SilkS`.
   Custom layer names require board layer lookup support in kipy and KiCad.
   Unknown or disabled layers return an error before editing.
+- Text size and thickness use the position unit. For rotated text, the
+  handler verifies the serialized angle after commit using a separate
+  client with a 60-second timeout. Some KiCad builds report the requested
+  angle but save zero. If verification fails, the handler attempts to remove
+  the new text by UUID in a second undoable operation and reports the error.
   The drawing API requires the corresponding item types and transaction
   support in both kipy and KiCad. Older IPC versions may lack these.
 

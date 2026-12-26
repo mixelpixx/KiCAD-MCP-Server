@@ -76,3 +76,20 @@ def test_error_in_the_caller_still_cleans_up(board):
         with board_snapshot(board) as path:
             raise ValueError("caller failed")
     assert not path.parent.exists()
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_board_as_string_uses_dedicated_client(board, timeout):
+    if timeout:
+        board.copy.get_as_string.side_effect = TimeoutError
+        with pytest.raises(TimeoutError):
+            ipc_snapshot.board_as_string(board)
+    else:
+        board.copy.get_as_string.return_value = "(kicad_pcb)"
+        assert ipc_snapshot.board_as_string(board) == "(kicad_pcb)"
+    kwargs = board.client.call_args.kwargs
+    assert kwargs["socket_path"] == "ipc://active" and kwargs["kicad_token"] == "session"
+    assert kwargs["timeout_ms"] == 60000
+    assert board._kicad._timeout_ms == 2000
+    board.get_as_string.assert_not_called()
+    board.client.return_value._conn.close.assert_called_once_with()

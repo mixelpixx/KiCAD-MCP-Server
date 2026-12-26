@@ -665,6 +665,33 @@ class IPCBackend(KiCADBackend):
         return IPCBoardAPI(self._kicad, self._notify_change)
 
 
+def _check_text_rotation(board, uid: str, rotation: float) -> None:
+    # Some nightlies echo the requested angle over IPC but serialize it as zero.
+    import sexpdata
+    from utils.ipc_snapshot import board_as_string
+    from utils.sexpr_format import iter_child_offsets, match_paren
+
+    # Avoid constructing a Python tree for the whole board just to read one label.
+    data = board_as_string(board)
+    for start in iter_child_offsets(data):
+        if not data.startswith("(gr_text ", start):
+            continue
+        end = match_paren(data, start)
+        if end == -1:
+            break
+        if data.find(uid, start, end) == -1:
+            continue
+        item = sexpdata.loads(data[start : end + 1])
+        fields = {str(v[0]): v[1:] for v in item if isinstance(v, list)}
+        if fields.get("uuid") == [uid]:
+            at = fields["at"]
+            angle = at[2] if len(at) == 3 else 0
+            if math.remainder(angle - rotation, 360) != 0:
+                raise ValueError(f"KiCad serialized text rotation as {angle} instead of {rotation}")
+            return
+    raise RuntimeError("Cannot verify text rotation in the serialized board")
+
+
 class IPCBoardAPI(BoardAPI):
     """
     Board API implementation for IPC backend.
@@ -2197,21 +2224,24 @@ class IPCBoardAPI(BoardAPI):
         from kicad_api.outline import enabled_layer, transaction
         from kipy.board_types import BoardText
         from kipy.geometry import Vector2
-        from kipy.util.units import from_mm
         from utils.geometry import nm
 
         board = self._get_board()
 
-        # Create text
+        if not isinstance(text, str) or not text:
+            raise ValueError("Expected nonempty board text")
+        if not all(isinstance(flag, bool) for flag in (bold, italic, mirror)):
+            raise ValueError("bold, italic and mirror must be boolean")
         board_text = BoardText()
         board_text.value = text
-        board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
-        if not math.isfinite(rotation):
+        board_text.position = Vector2.from_xy(nm(x, MM_TO_NM), nm(y, MM_TO_NM))
+        if type(rotation) not in (int, float) or not math.isfinite(rotation):
             raise ValueError("Invalid text angle")
         board_text.attributes.angle = rotation
         side = nm(size, MM_TO_NM, positive=True)
         board_text.attributes.size = Vector2.from_xy(side, side)
-        board_text.attributes.stroke_width = nm(thickness, MM_TO_NM, positive=True)
+        stroke = nm(thickness, MM_TO_NM, positive=True)
+        board_text.attributes.stroke_width = stroke
         board_text.attributes.mirrored = mirror
         board_text.attributes.bold = bold
         board_text.attributes.italic = italic
@@ -2221,12 +2251,33 @@ class IPCBoardAPI(BoardAPI):
         # Add text with transaction
         with transaction(board, f"Added text: {text}"):
             (created,) = board.create_items(board_text)
+            attrs = created.attributes
             if (
                 not created.id.value
+                or created.value != text
                 or created.layer != board_text.layer
                 or created.position != board_text.position
+                or (attrs.size.x, attrs.size.y) != (side, side)
+                or attrs.stroke_width != stroke
+                or math.remainder(attrs.angle - rotation, 360) != 0
+                or (attrs.bold, attrs.italic, attrs.mirrored) != (bold, italic, mirror)
             ):
                 raise RuntimeError("KiCad returned a different text item")
+
+        # The serialized board only includes committed items.
+        if rotation % 360:
+            try:
+                _check_text_rotation(board, created.id.value, rotation)
+            except Exception as error:
+                from kicad_api.outline import delete_graphic
+
+                try:
+                    delete_graphic(board, {"uuid": created.id.value})
+                except Exception as cleanup:
+                    raise RuntimeError(
+                        f"{error}. Could not confirm removal of {created.id.value}: {cleanup}"
+                    ) from error
+                raise
 
         self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
 

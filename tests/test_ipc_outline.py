@@ -93,6 +93,7 @@ with patch("kicad_api.ipc_backend.IPCBackend") as backend:
         ("F.Silkscreen", BoardLayer.BL_F_SilkS),
         ("B.Silkscreen", BoardLayer.BL_B_SilkS),
         ("F.Fab", BoardLayer.BL_F_Fab),
+        ("User.Drawings", BoardLayer.BL_Dwgs_User),
         ("Custom", BoardLayer.BL_B_Fab),
     ],
 )
@@ -101,7 +102,7 @@ def test_text_layer_names(name, layer):
 
     client = MagicMock()
     board = client.get_board.return_value
-    if name == "Custom":
+    if name in ("Custom", "User.Drawings"):
         board.get_layer_by_name.return_value = layer
     else:
         del board.get_layer_by_name
@@ -371,3 +372,73 @@ def test_no_file_fallback_or_wrong_board_edit(failure, tmp_path):
     iface.command_routes["clear_board_outline"].assert_not_called()
     iface.ipc_board_api._get_board.assert_not_called()
     iface._auto_save_board.assert_not_called()
+
+
+@pytest.mark.parametrize("mismatch", [None, "size", "stroke_width", "bold", "angle"])
+def test_board_text_checks_created_attributes(mismatch, monkeypatch):
+    from kicad_api.ipc_backend import IPCBoardAPI
+    from kipy.board_types import BoardText
+
+    client, notify = MagicMock(), MagicMock()
+    board = client.get_board.return_value
+    board.get_enabled_layers.return_value = [BoardLayer.BL_F_SilkS]
+    del board.get_layer_by_name
+    snapshot = MagicMock()
+    monkeypatch.setattr("utils.ipc_snapshot._snapshot_board", lambda _: (MagicMock(), snapshot))
+    snapshot.get_as_string.return_value = (
+        '(kicad_pcb (gr_text "abc (" (at 1 2 0) (uuid "other"))'
+        ' (gr_text "A" (at 1 2 30) (uuid "abc")))'
+    )
+
+    def create(item):
+        assert (item.position.x, item.position.y) == (1000000, 2000000)
+        assert (item.attributes.size.x, item.attributes.size.y) == (1250000, 1250000)
+        assert item.attributes.stroke_width == 175000
+        assert item.attributes.bold and item.attributes.angle == 30
+        created = BoardText(item.proto)
+        created.id.value = "abc"
+        if mismatch:
+            value = Vector2.from_xy(1250000, 0) if mismatch == "size" else 0
+            setattr(created.attributes, mismatch, value)
+        return [created]
+
+    board.create_items.side_effect = create
+    api = IPCBoardAPI(client, notify)
+    params = dict(text="A", x=1, y=2, size=1.25, thickness=0.175, rotation=30, bold=True)
+    if mismatch:
+        with pytest.raises(RuntimeError, match="different text"):
+            api.add_text(**params)
+        board.drop_commit.assert_called_once()
+        board.push_commit.assert_not_called()
+        notify.assert_not_called()
+    else:
+        assert api.add_text(**params)
+        board.push_commit.assert_called_once()
+        notify.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"size": 0},
+        {"size": True},
+        {"thickness": -1},
+        {"thickness": 1e-9},
+        {"x": float("inf")},
+        {"rotation": float("nan")},
+        {"mirror": "false"},
+        {"layer": "B.SilkS"},
+        {"layer": "Unknown"},
+    ],
+)
+def test_invalid_board_text_does_not_start_commit(invalid):
+    from kicad_api.ipc_backend import IPCBoardAPI
+
+    client = MagicMock()
+    board = client.get_board.return_value
+    board.get_enabled_layers.return_value = [BoardLayer.BL_F_SilkS]
+    del board.get_layer_by_name
+    api = IPCBoardAPI(client, MagicMock())
+    with pytest.raises(ValueError):
+        api.add_text(**{"text": "A", "x": 1, "y": 2, **invalid})
+    board.begin_commit.assert_not_called()

@@ -946,3 +946,33 @@ def test_create_project_template_rules_survive_reloading_in_the_same_process(
         net_settings = settings.m_NetSettings
         if hasattr(net_settings, "GetNetclasses"):  # KiCad 9+
             assert "pwr" in [str(name) for name in net_settings.GetNetclasses().keys()]
+
+
+def test_board_text_survives_reload(tmp_path: Path) -> None:
+    import pcbnew
+    from commands.board.outline import BoardOutlineCommands
+
+    board = pcbnew.BOARD()
+    result = BoardOutlineCommands(board).add_text(
+        {
+            "text": "REV A",
+            "position": {"x": 800, "y": 600, "unit": "mil"},
+            "size": 50,
+            "thickness": 8,
+            "rotation": 30,
+            "style": "italic",
+            "mirror": True,
+            "layer": board.GetLayerName(pcbnew.B_SilkS),
+        }
+    )
+    assert result["success"], result
+    path = str(tmp_path / "text.kicad_pcb")
+    pcbnew.SaveBoard(path, board)
+    reloaded = pcbnew.LoadBoard(path)
+    (item,) = reloaded.GetDrawings()
+    assert item.GetText() == "REV A" and item.GetLayer() == pcbnew.B_SilkS
+    assert (item.GetPosition().x, item.GetPosition().y) == (20320000, 15240000)
+    assert (item.GetTextSize().x, item.GetTextSize().y) == (1270000, 1270000)
+    assert item.GetTextThickness() == 203200
+    assert item.GetTextAngleDegrees() == 30
+    assert item.IsItalic() and item.IsMirrored() and not item.IsBold()

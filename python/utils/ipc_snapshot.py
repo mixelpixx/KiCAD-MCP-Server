@@ -1,4 +1,4 @@
-"""Write a disposable copy of the board open in KiCad, unsaved edits included."""
+"""Export the board open in KiCad, unsaved edits included."""
 
 import shutil
 import tempfile
@@ -31,6 +31,22 @@ def _snapshot_board(board: Any) -> Tuple[Any, Any]:
 
 
 @contextmanager
+def _snapshot_source(board: Any) -> Iterator[Any]:
+    client, source = _snapshot_board(board)
+    try:
+        yield source
+    finally:
+        with suppress(Exception):
+            client._conn.close()
+
+
+def board_as_string(board: Any) -> str:
+    """Serialize the live document without changing the shared client's timeout."""
+    with _snapshot_source(board) as source:
+        return source.get_as_string()
+
+
+@contextmanager
 def board_snapshot(board: Any, include_project: bool = True) -> Iterator[Path]:
     """Yield the path of a copy of the live board, and delete it afterwards.
 
@@ -40,17 +56,15 @@ def board_snapshot(board: Any, include_project: bool = True) -> Iterator[Path]:
     if KiCad does not write the copy; the open board is never saved or changed.
     """
     name = Path(board.document.board_filename).name or "board.kicad_pcb"
-    client, source = _snapshot_board(board)
     directory = tempfile.mkdtemp(prefix="kicad-mcp-")
     try:
         path = Path(directory) / name
-        saved = source.save_as(str(path), include_project=include_project)
+        with _snapshot_source(board) as source:
+            saved = source.save_as(str(path), include_project=include_project)
         if saved is False or not path.is_file() or not path.stat().st_size:
             raise RuntimeError("KiCad did not write a copy of the board")
         yield path
     finally:
-        with suppress(Exception):
-            client._conn.close()
         # After a timeout KiCad may still be writing here, and Windows then
         # refuses to delete the folder. That must not hide the real error.
         shutil.rmtree(directory, ignore_errors=True)
