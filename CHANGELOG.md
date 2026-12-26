@@ -238,6 +238,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
   enabled on the board, user layers such as `User.1` included, with an error
   that says so.
 
+- **KiCad's default layer names work over IPC before KiCad 10.0.6.** Names such as
+  `F.Courtyard` and `User.Drawings` were refused as unknown layers there, because
+  only `F.Silkscreen` and `B.Silkscreen` were translated to the short form.
+
 - **`add_mounting_hole` keeps holes out of the BOM and position files.** Its
   holes were listed as parts in pick-and-place files and BOMs. They now carry
   the same "exclude from BOM" and "exclude from position files" attributes
