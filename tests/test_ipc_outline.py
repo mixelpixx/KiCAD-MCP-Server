@@ -1,5 +1,7 @@
 """Board geometry and live-command contracts, without pcbnew objects."""
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -8,8 +10,14 @@ from unittest.mock import MagicMock
 import pytest
 from commands.board.outline_geometry import mounting_hole, outline_geometry
 from kicad_api import outline
-from kipy.board_types import BoardLayer, BoardSegment
-from kipy.geometry import Vector2
+from kipy.board_types import (
+    AlignedDimension,
+    BoardLayer,
+    BoardPolygon,
+    BoardSegment,
+    OrthogonalDimension,
+)
+from kipy.geometry import PolygonWithHoles, PolyLineNode, Vector2
 from kipy.proto.common.commands.editor_commands_pb2 import DeleteItemsResponse, ItemDeletionStatus
 from kipy.proto.common.types import ItemRequestStatus
 
@@ -24,6 +32,9 @@ def test_imports_without_pcbnew():
             """
 import sys
 sys.path.insert(0,sys.argv[1])
+from kipy import board_types
+# kipy before 0.9 does not export this constant.
+vars(board_types).pop("COPPER_LAYERS", None)
 from commands.board.outline import BoardOutlineCommands
 from kicad_api.outline import outline_geometry
 assert len(outline_geometry({'width': 20, 'height': 10})[0])==4
@@ -33,6 +44,94 @@ assert 'pcbnew' not in sys.modules
         ],
         check=True,
     )
+
+
+@pytest.mark.parametrize(
+    "mode,missing", [("ipc", "pcbnew"), ("ipc", "_pcbnew"), ("auto", "_pcbnew")]
+)
+def test_ipc_worker_lists_graphics_without_swig(mode, missing, tmp_path):
+    # Exercise real worker startup outside conftest's pcbnew stub. On Windows
+    # pcbnew.py can be present even when its native _pcbnew DLL cannot load.
+    worker = """
+import runpy
+import sys
+from unittest.mock import patch
+
+class NoSwig:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "pcbnew":
+            raise ImportError("Cannot import " + sys.argv[1], name=sys.argv[1])
+
+sys.meta_path.insert(0, NoSwig())
+with patch("kicad_api.ipc_backend.IPCBackend") as backend:
+    ipc = backend.return_value
+    ipc.connect.return_value = ipc.is_connected.return_value = True
+    api = ipc.get_board.return_value
+    api._board_file_path.return_value = api.get_open_board_path.return_value = sys.argv[2]
+    api._get_board.return_value.get_items.return_value = []
+    runpy.run_module("kicad_interface", run_name="__main__")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", worker, missing, str(tmp_path / "test.kicad_pcb")],
+        cwd=Path(__file__).resolve().parents[1] / "python",
+        env=dict(os.environ, KICAD_BACKEND=mode),
+        input='{"command":"list_graphics","params":{}}\n',
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    ready, result = map(json.loads, proc.stdout.splitlines())
+    assert ready == {"type": "ready"}
+    assert result["success"] and result["_backend"] == "ipc" and result["graphics"] == []
+
+
+@pytest.mark.parametrize(
+    "name,layer",
+    [
+        ("F.SilkS", BoardLayer.BL_F_SilkS),
+        ("F.Silkscreen", BoardLayer.BL_F_SilkS),
+        ("B.Silkscreen", BoardLayer.BL_B_SilkS),
+        ("F.Fab", BoardLayer.BL_F_Fab),
+        ("User.Drawings", BoardLayer.BL_Dwgs_User),
+        ("Custom", BoardLayer.BL_B_Fab),
+    ],
+)
+def test_text_layer_names(name, layer):
+    from kicad_api.ipc_backend import IPCBoardAPI
+
+    client = MagicMock()
+    board = client.get_board.return_value
+    if name in ("Custom", "User.Drawings"):
+        board.get_layer_by_name.return_value = layer
+    else:
+        del board.get_layer_by_name
+    board.get_enabled_layers.return_value = [layer]
+
+    def create(item):
+        assert item.layer == layer
+        item.proto.id.value = "new-text"
+        return [item]
+
+    board.create_items.side_effect = create
+    assert IPCBoardAPI(client, MagicMock()).add_text("A", 1, 2, layer=name)
+    board.push_commit.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["B.Silkscreen", "Unknown"])
+def test_text_reports_unknown_or_disabled_layer(name):
+    from kicad_api.ipc_backend import IPCBoardAPI
+    from kicad_interface import KiCADInterface
+
+    client = MagicMock()
+    board = client.get_board.return_value
+    board.get_layer_by_name.return_value = BoardLayer.BL_UNDEFINED
+    board.get_enabled_layers.return_value = [BoardLayer.BL_F_SilkS]
+    iface = KiCADInterface.__new__(KiCADInterface)
+    iface.ipc_board_api = IPCBoardAPI(client, MagicMock())
+    result = iface._ipc_add_text({"text": "A", "x": 1, "y": 2, "layer": name})
+    assert not result["success"] and name in result["message"] and "layer" in result["message"]
+    board.begin_commit.assert_not_called()
 
 
 @pytest.mark.parametrize("r,count", [(0, 4), (2, 8), (5, 6)])
@@ -154,6 +253,76 @@ def test_reject_invalid_edits_before_update(board, change):
     board.begin_commit.assert_not_called()
 
 
+def test_move_polygon_uses_first_vertex_and_preserves_shape(board):
+    polygon = BoardPolygon()
+    polygon.proto.id.value = "poly"
+    contour = PolygonWithHoles()
+    for x, y in [(2, 5), (4, 5), (4, 8)]:
+        contour.outline.append(PolyLineNode.from_xy(x * 1000000, y * 1000000))
+    polygon.polygons.append(contour)
+    polygon.layer = BoardLayer.BL_F_SilkS
+    board.get_items.return_value = [polygon]
+    board.get_item_bounding_box.return_value = None
+    del board.get_layer_name
+
+    def update(item):
+        board.get_items.return_value = [item]
+        return [item]
+
+    board.update_items.side_effect = update
+    result = outline.update_graphic(board, {"uuid": "poly", "position": {"x": 7, "y": 9}})
+    assert result["graphic"]["layer"] == "F.SilkS"
+    assert result["graphic"]["position"] == {"x": 7, "y": 9, "unit": "mm"}
+    (moved,) = board.get_items.return_value
+    assert [(n.point.x, n.point.y) for n in moved.polygons[0].outline] == [
+        (7000000, 9000000),
+        (9000000, 9000000),
+        (9000000, 12000000),
+    ]
+
+
+@pytest.mark.parametrize("kind", [AlignedDimension, OrthogonalDimension])
+@pytest.mark.parametrize("wrong_end", [False, True])
+def test_dimension_edit_accepts_regenerated_label_only(board, kind, wrong_end):
+    dim = kind()
+    dim.proto.id.value = "dim"
+    board.get_items.return_value = [dim]
+    board.get_item_bounding_box.return_value = None
+
+    def update(item):
+        updated = kind(proto=item.proto)
+        updated.text.value = "15 mm"
+        if wrong_end:
+            updated.end = Vector2.from_xy(0, 0)
+        board.get_items.return_value = [updated]
+        return [updated]
+
+    board.update_items.side_effect = update
+    params = {"uuid": "dim", "end": {"x": 15, "y": 0}}
+    if wrong_end:
+        with pytest.raises(RuntimeError, match="different graphic"):
+            outline.update_graphic(board, params)
+        board.drop_commit.assert_called_once()
+    else:
+        result = outline.update_graphic(board, params)
+        assert result["graphic"]["text"] == "15 mm"
+        assert result["graphic"]["end"]["x"] == 15
+
+
+def test_ignored_barcode_move_reports_type_and_rolls_back(board):
+    from kipy import board_types
+
+    if not hasattr(board_types, "Barcode"):
+        pytest.skip("Barcodes require kipy 0.7")
+    barcode = board_types.Barcode()
+    barcode.proto.id.value = "barcode"
+    board.get_items.return_value = board.update_items.return_value = [barcode]
+    with pytest.raises(RuntimeError, match="Barcode position"):
+        outline.update_graphic(board, {"uuid": "barcode", "position": {"x": 2, "y": 1}})
+    board.drop_commit.assert_called_once()
+    board.push_commit.assert_not_called()
+
+
 def test_changed_uuid_aborts_without_changing_original(board):
     board.update_items.return_value = [_line("wrong")]
     with pytest.raises(RuntimeError, match="different graphic"):
@@ -206,14 +375,20 @@ def test_no_file_fallback_or_wrong_board_edit(failure, tmp_path):
 
 
 @pytest.mark.parametrize("mismatch", [None, "size", "stroke_width", "bold", "angle"])
-def test_board_text_checks_created_attributes(mismatch):
+def test_board_text_checks_created_attributes(mismatch, monkeypatch):
     from kicad_api.ipc_backend import IPCBoardAPI
     from kipy.board_types import BoardText
 
     client, notify = MagicMock(), MagicMock()
     board = client.get_board.return_value
     board.get_enabled_layers.return_value = [BoardLayer.BL_F_SilkS]
-    board.get_as_string.return_value = '(kicad_pcb (gr_text "A" (at 1 2 30) (uuid "abc")))'
+    del board.get_layer_by_name
+    snapshot = MagicMock()
+    monkeypatch.setattr("utils.ipc_snapshot._snapshot_board", lambda _: (MagicMock(), snapshot))
+    snapshot.get_as_string.return_value = (
+        '(kicad_pcb (gr_text "abc (" (at 1 2 0) (uuid "other"))'
+        ' (gr_text "A" (at 1 2 30) (uuid "abc")))'
+    )
 
     def create(item):
         assert (item.position.x, item.position.y) == (1000000, 2000000)
@@ -262,6 +437,7 @@ def test_invalid_board_text_does_not_start_commit(invalid):
     client = MagicMock()
     board = client.get_board.return_value
     board.get_enabled_layers.return_value = [BoardLayer.BL_F_SilkS]
+    del board.get_layer_by_name
     api = IPCBoardAPI(client, MagicMock())
     with pytest.raises(ValueError):
         api.add_text(**{"text": "A", "x": 1, "y": 2, **invalid})

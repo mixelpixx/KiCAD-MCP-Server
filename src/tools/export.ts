@@ -26,7 +26,7 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_gerber",
-    "Export PCB Gerber manufacturing files to a directory. Optionally include drill files, map files and choose layer subset.",
+    "Export PCB Gerber manufacturing files to a directory. Optionally include drill files, map files and choose layer subset. Live exports include unsaved edits and require a new or empty output directory.",
     {
       outputDir: z.string().describe("Directory to save Gerber files"),
       layers: z
@@ -75,7 +75,7 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_pdf",
-    "Export the PCB layout as a PDF document, optionally selecting layers, page size and colour mode.",
+    "Export the PCB layout as a PDF document, optionally selecting layers, page size and colour mode. Live exports include unsaved edits and scale to fit the selected paper (default: the board's paper).",
     {
       outputPath: z.string().describe("Path to save the PDF file"),
       layers: z
@@ -115,7 +115,7 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_svg",
-    "Export the PCB layout as an SVG vector image, optionally selecting layers and colour mode.",
+    "Export the PCB layout as an SVG vector image, optionally selecting layers and colour mode. Live exports include unsaved edits.",
     {
       outputPath: z.string().describe("Path to save the SVG file"),
       layers: z
@@ -123,7 +123,10 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
         .optional()
         .describe("Optional array of layer names to include (default: all)"),
       blackAndWhite: z.boolean().optional().describe("Whether to export in black and white"),
-      includeComponents: z.boolean().optional().describe("Whether to include component outlines"),
+      includeComponents: z
+        .boolean()
+        .optional()
+        .describe("Include reference and value labels in live exports"),
     },
     async ({ outputPath, layers, blackAndWhite, includeComponents }) => {
       logger.debug(`Exporting SVG to: ${outputPath}`);
@@ -150,7 +153,7 @@ export function registerExportTools(server: McpServer, callKicadScript: CommandF
   // ------------------------------------------------------
   server.tool(
     "export_3d",
-    "Export the PCB as a 3D model (STEP, STL, VRML or OBJ) including optional copper, solder mask, silkscreen and component 3D models.",
+    "Export the PCB as STEP, STL or VRML. Live IPC includes unsaved edits. STEP/STL support optional copper, solder mask, silkscreen and component models. OBJ is not supported by kicad-cli.",
     {
       outputPath: z.string().describe("Path to save the 3D model file"),
       format: z.enum(["STEP", "STL", "VRML", "OBJ"]).describe("3D model format"),

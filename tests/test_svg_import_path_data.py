@@ -1,16 +1,20 @@
-"""import_svg_logo reads compact arc flags and smooth curves as the SVG grammar defines them.
+"""import_svg_logo reads path data as the SVG specification defines it.
 
-Each case pairs a path with the same shape written out in full, so the expected
-points come from the plain C, Q and spaced-flag A forms.
+Covers compact arc flags, arcs that end where they start, smooth curves, subpaths
+that continue after z and numbers that wrongly follow z. Each valid case pairs a path
+with the same shape written out in full, so the expected points come from the plain
+C, Q and spaced-flag A forms and from an explicit M.
 
 Path data grammar: https://www.w3.org/TR/SVG2/paths.html#PathDataBNF
+Arcs that are left out: https://www.w3.org/TR/SVG2/paths.html#ArcOutOfRangeParameters
 Reflected control points: https://www.w3.org/TR/SVG2/paths.html#ReflectedControlPoints
+Subpath after a closepath: https://www.w3.org/TR/SVG2/paths.html#PathDataClosePathCommand
 """
 
 import re
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 import pytest
 
@@ -27,6 +31,17 @@ pytestmark = pytest.mark.unit
 
 def _subpaths(d: str) -> List[List[Tuple[float, float]]]:
     return _parse_path_tokens(_tokenize_path(d))
+
+
+class _LimitedTokens(List[str]):
+    """Fails the test instead of hanging it if the parser stops moving forward."""
+
+    reads_left = 1000
+
+    def __getitem__(self, index: Any) -> Any:
+        self.reads_left -= 1
+        assert self.reads_left > 0, "the parser keeps reading without moving forward"
+        return super().__getitem__(index)
 
 
 def _assert_same_shape(d: str, written_out: str) -> None:
@@ -124,6 +139,82 @@ def test_smooth_curve_after_another_command_starts_at_the_current_point(before: 
 def test_smooth_curve_ignores_a_control_point_of_the_other_degree() -> None:
     _assert_same_shape("M0 0Q5 10 10 0S20 -10 20 0", "M0 0Q5 10 10 0C10 0 20 -10 20 0")
     _assert_same_shape("M0 0C0 10 10 10 10 0T20 0", "M0 0C0 10 10 10 10 0Q10 0 20 0")
+
+
+@pytest.mark.parametrize(
+    "drawing",
+    [
+        pytest.param("L-5 5V-5", id="L"),
+        pytest.param("l-5 5v-10", id="l"),
+        pytest.param("H-5V5", id="H"),
+        pytest.param("h-5v5", id="h"),
+        pytest.param("V-5H5", id="V"),
+        pytest.param("v-5h5", id="v"),
+        pytest.param("C0 5 -5 5 -5 0", id="C"),
+        pytest.param("c0 5 -5 5 -5 0", id="c"),
+        pytest.param("S-5 5 -5 0", id="S"),
+        pytest.param("s-5 5 -5 0", id="s"),
+        pytest.param("Q-3 5 -5 0", id="Q"),
+        pytest.param("q-3 5 -5 0", id="q"),
+        pytest.param("T-5 0", id="T"),
+        pytest.param("t-5 0", id="t"),
+        pytest.param("A5 5 0 0 1 -5 0", id="A"),
+        pytest.param("a5 5 0 0 1 -5 0", id="a"),
+        pytest.param("L-5 5", id="single-line"),
+        pytest.param("L-5 5V0z", id="closed-again"),
+    ],
+)
+def test_subpath_after_z_begins_at_the_previous_start(drawing: str) -> None:
+    """Without an M after z, the next subpath starts where the closed one did."""
+    _assert_same_shape(f"M1 2h10v10z{drawing}", f"M1 2h10v10zM1 2{drawing}")
+
+
+def test_every_subpath_after_z_begins_at_the_same_start() -> None:
+    _assert_same_shape("M1 2h9v9zh-9v9zv-9h9", "M1 2h9v9zM1 2h-9v9zM1 2v-9h9")
+    _assert_same_shape("M1 2h9v9zm3 3h9v9zh-9v9", "M1 2h9v9zM4 5h9v9zM4 5h-9v9")
+
+
+@pytest.mark.parametrize("ending", ["z", "zz", "zM5 5", "zm5 5"])
+def test_z_without_drawing_after_it_adds_no_subpath(ending: str) -> None:
+    assert _subpaths(f"M1 2h10v10{ending}") == [[(1, 2), (11, 2), (11, 12), (1, 2)]]
+
+
+@pytest.mark.parametrize(
+    "d, number",
+    [
+        pytest.param("M0 0L1 1z5 5", "5", id="z"),
+        pytest.param("M0 0L1 1Z5 5", "5", id="Z"),
+        pytest.param("M0 0L1 1z-.5", "-.5", id="signed-decimal"),
+        pytest.param("M0 0L1 1z,5 5", "5", id="after-a-comma"),
+        pytest.param("M0 0L1 1zz5 5", "5", id="second-z"),
+        pytest.param("M0 0L1 1z5 5L9 9", "5", id="command-after-the-number"),
+        pytest.param("z5", "5", id="nothing-drawn"),
+    ],
+)
+def test_number_after_z_is_refused(d: str, number: str) -> None:
+    """z takes no numbers, so only a command letter can follow it."""
+    with pytest.raises(ValueError, match=f"expected a command after z at '{number}'"):
+        _parse_path_tokens(_LimitedTokens(_tokenize_path(d)))
+
+
+@pytest.mark.parametrize(
+    "d, without_the_arc",
+    [
+        pytest.param("M1 2h9a5 5 0 0 1 0 0v9z", "M1 2h9v9z", id="relative"),
+        pytest.param("M1 2h9A5 5 0 0 1 10 2v9z", "M1 2h9v9z", id="absolute"),
+        pytest.param("M1 2h9a5 3 30 1 0 0 0v9z", "M1 2h9v9z", id="large-rotated-ellipse"),
+        pytest.param("M1 2h9a-5 5 0 0 1 0 0v9z", "M1 2h9v9z", id="negative-radius"),
+        pytest.param(
+            "M1 2h9a5 5 0 0 1 0 0 5 5 0 0 1 4 4v9z",
+            "M1 2h9a5 5 0 0 1 4 4v9z",
+            id="another-arc-without-a-letter",
+        ),
+        pytest.param("M1 2h9v9za5 5 0 0 1 0 0h-9v9", "M1 2h9v9zh-9v9", id="after-z"),
+        pytest.param("M1 2h9v9zM5 5a5 5 0 0 1 0 0", "M1 2h9v9zM5 5", id="alone-in-its-subpath"),
+    ],
+)
+def test_arc_that_ends_where_it_starts_is_left_out(d: str, without_the_arc: str) -> None:
+    _assert_same_shape(d, without_the_arc)
 
 
 def test_joined_numbers_outside_arcs_are_unchanged() -> None:

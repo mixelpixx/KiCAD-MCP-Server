@@ -10,12 +10,17 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import pcbnew
+from commands.alignment import plan_alignment
+from commands.ipc_component_copies import normalize_copy_params
 from commands.library import LibraryManager
 from commands.placement_optimizer import PlacementOptimizerCommands
+from utils.airwires import estimate_airwires
 from utils.board_items import delete_board_item
 from utils.component_query import _pad_number_key, _point_inside, _query_box
 from utils.component_query import row_inside_query as row_inside_query
+from utils.courtyard import check_courtyards, reanchor_box
 from utils.geometry import requested_position
+from utils.placement_clearance import placement_clearance
 
 logger = logging.getLogger("kicad_interface")
 
@@ -1383,52 +1388,12 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "message": "No board is loaded",
                     "errorDetails": "Load or create a board first",
                 }
-            nets_filter = params.get("nets")
-            if nets_filter:
-                nets_filter = set(nets_filter)
-            max_pads_per_net = int(params.get("maxPadsPerNet", 128))
-            grouped: Dict[str, List[Dict[str, Any]]] = {}
-            for fp in self.board.GetFootprints():
-                for pad in fp.Pads():
-                    net = pad.GetNetname()
-                    if not net or (nets_filter is not None and net not in nets_filter):
-                        continue
-                    grouped.setdefault(net, []).append(self._pad_payload(fp, pad))
-
-            nets = []
-            total_length = 0.0
-            total_segments = 0
-            for net, pads in sorted(grouped.items()):
-                if len(pads) > max_pads_per_net:
-                    nets.append(
-                        {
-                            "net": net,
-                            "padCount": len(pads),
-                            "skipped": True,
-                            "reason": f"pad count exceeds maxPadsPerNet={max_pads_per_net}",
-                        }
-                    )
-                    continue
-                segments = self._mst_airwires(pads)
-                length = sum(seg["length_mm"] for seg in segments)
-                total_length += length
-                total_segments += len(segments)
-                nets.append(
-                    {
-                        "net": net,
-                        "padCount": len(pads),
-                        "segmentCount": len(segments),
-                        "estimatedLengthMm": round(length, 3),
-                        "segments": segments,
-                    }
-                )
-            return {
-                "success": True,
-                "netCount": len(nets),
-                "segmentCount": total_segments,
-                "estimatedLengthMm": round(total_length, 3),
-                "nets": nets,
-            }
+            pads = (
+                (pad.GetNetname(), fp.GetReference(), pad.GetNumber(), pad.GetPosition())
+                for fp in self.board.GetFootprints()
+                for pad in fp.Pads()
+            )
+            return estimate_airwires(pads, params)
         except Exception as e:
             logger.error(f"Error estimating ratsnest: {str(e)}")
             return {
@@ -1453,46 +1418,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             geom_result = self.get_component_geometry({"refs": params.get("refs")})
             if not geom_result.get("success"):
                 return geom_result
-            geometries = geom_result.get("geometries", [])
-            margin = float(params.get("margin", 0.0))
-            pad_clearance = float(params.get("padClearance", params.get("pad_clearance", 0.0)))
-            violations = []
-            checks = [
-                ("body_overlap", "body_bbox", "body_bbox", margin),
-                ("courtyard_overlap", "courtyard_bbox", "courtyard_bbox", margin),
-                ("keepout_violation", "keepout_bbox", "body_bbox", margin),
-                ("silk_overlap", "silk_bbox", "silk_bbox", margin),
-                ("text_overlap", "text_bbox", "text_bbox", margin),
-                ("pad_clearance", "pads_bbox", "pads_bbox", pad_clearance),
-            ]
-            for i in range(len(geometries)):
-                for j in range(i + 1, len(geometries)):
-                    a = geometries[i]
-                    b = geometries[j]
-                    for vtype, a_key, b_key, clearance in checks:
-                        for left, right in ((a, b), (b, a)) if a_key != b_key else ((a, b),):
-                            abox = left.get(a_key)
-                            bbox = right.get(b_key)
-                            overlap = self._bbox_overlap(abox, bbox, clearance)
-                            if overlap:
-                                violations.append(
-                                    {
-                                        "type": vtype,
-                                        "a": left["reference"],
-                                        "b": right["reference"],
-                                        "bbox": overlap,
-                                    }
-                                )
-            summary: Dict[str, int] = {}
-            for violation in violations:
-                summary[violation["type"]] = summary.get(violation["type"], 0) + 1
-            return {
-                "success": True,
-                "clear": len(violations) == 0,
-                "violationCount": len(violations),
-                "summary": summary,
-                "violations": violations,
-            }
+            return placement_clearance(geom_result["geometries"], params)
         except Exception as e:
             logger.error(f"Error checking placement clearance: {str(e)}")
             return {
@@ -1637,6 +1563,7 @@ class ComponentCommands(PlacementOptimizerCommands):
 
     def place_component_array(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Place an array of components in a grid or circular pattern"""
+        before = None
         try:
             if not self.board:
                 return {
@@ -1645,18 +1572,10 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
+            params = normalize_copy_params(params, array=True)
             component_id = params.get("componentId")
             pattern = params.get("pattern", "grid")  # grid or circular
-            # The tool schema publishes rows/columns/rowSpacing/columnSpacing/
-            # startReference; the original names (count, spacingX/Y,
-            # referencePrefix) are still accepted.
-            if params.get("spacingX") is None and params.get("columnSpacing") is not None:
-                params["spacingX"] = params["columnSpacing"]
-            if params.get("spacingY") is None and params.get("rowSpacing") is not None:
-                params["spacingY"] = params["rowSpacing"]
-            count = params.get("count")
-            if not count and pattern == "grid" and params.get("rows") and params.get("columns"):
-                count = int(params["rows"]) * int(params["columns"])
+            count = params["count"]
             start_index = 1
             start_ref = params.get("startReference")
             if start_ref:
@@ -1667,12 +1586,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                 reference_prefix = params.get("referencePrefix", "U")
             value = params.get("value")
 
-            if not component_id or not count:
-                return {
-                    "success": False,
-                    "message": "Missing parameters",
-                    "errorDetails": "componentId and count are required",
-                }
+            for index in range(start_index, start_index + count):
+                ref = f"{reference_prefix}{index}"
+                if self.board.FindFootprintByReference(ref):
+                    raise ValueError(f"Reference already exists: {ref}")
+            before = {fp.m_Uuid.AsString() for fp in self.board.GetFootprints()}
 
             if pattern == "grid":
                 start_position = params.get("startPosition")
@@ -1737,6 +1655,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     value,
                     rotation_offset,
                     layer,
+                    start_index,
                 )
 
             else:
@@ -1754,11 +1673,25 @@ class ComponentCommands(PlacementOptimizerCommands):
 
         except Exception as e:
             logger.error(f"Error placing component array: {str(e)}")
+            rollback = self._rollback_copies(before)
             return {
                 "success": False,
                 "message": "Failed to place component array",
-                "errorDetails": str(e),
+                "errorDetails": str(e) + rollback,
             }
+
+    def _rollback_copies(self, before):
+        if before is None:
+            return ""
+        failures = []
+        for fp in list(self.board.GetFootprints()):
+            uid = fp.m_Uuid.AsString()
+            if uid not in before:
+                try:
+                    delete_board_item(self.board, fp)
+                except Exception:
+                    failures.append(uid)
+        return f"; rollback unconfirmed for {failures}" if failures else ""
 
     def align_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Align multiple components along a line or distribute them evenly"""
@@ -1771,11 +1704,11 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
 
             references = params.get("references", [])
-            alignment = params.get("alignment", "horizontal")  # horizontal, vertical, or edge
-            distribution = params.get("distribution", "none")  # none, equal, or spacing
-            spacing = params.get("spacing")
-
-            if not references or len(references) < 2:
+            if (
+                not isinstance(references, list)
+                or len(set(references)) != len(references)
+                or len(references) < 2
+            ):
                 return {
                     "success": False,
                     "message": "Missing references",
@@ -1794,26 +1727,38 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 components.append(module)
 
-            # Perform alignment based on selected option
-            if alignment == "horizontal":
-                self._align_components_horizontally(components, distribution, spacing)
-            elif alignment == "vertical":
-                self._align_components_vertically(components, distribution, spacing)
-            elif alignment == "edge":
-                edge = params.get("edge")
-                if not edge:
-                    return {
-                        "success": False,
-                        "message": "Missing edge parameter",
-                        "errorDetails": "Edge parameter is required for edge alignment",
-                    }
-                self._align_components_to_edge(components, edge)
-            else:
-                return {
-                    "success": False,
-                    "message": "Invalid alignment option",
-                    "errorDetails": "Alignment must be 'horizontal', 'vertical', or 'edge'",
-                }
+            def bounds():
+                box = self.board.GetBoardEdgesBoundingBox()
+                return box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom()
+
+            by_ref = dict(zip(references, components))
+            original = {ref: fp.GetPosition() for ref, fp in by_ref.items()}
+            points = {ref: (pos.x, pos.y) for ref, pos in original.items()}
+            alignment, distribution, targets = plan_alignment(points, params, bounds)
+            changes = {}
+            for ref, target in targets.items():
+                if target != points[ref]:
+                    if by_ref[ref].IsLocked():
+                        raise ValueError(f"Component is locked: {ref}")
+                    changes[ref] = pcbnew.VECTOR2I(*target)
+            applied = []
+            try:
+                for ref, position in changes.items():
+                    applied.append(ref)
+                    by_ref[ref].SetPosition(position)
+            except Exception as exc:
+                unconfirmed = []
+                for ref in reversed(applied):
+                    try:
+                        by_ref[ref].SetPosition(original[ref])
+                    except Exception:
+                        unconfirmed.append(ref)
+                if unconfirmed:
+                    raise RuntimeError(
+                        f"{exc}; rollback unconfirmed for {', '.join(unconfirmed)}"
+                    ) from exc
+                raise
+            components = [by_ref[ref] for ref in targets]
 
             # Prepare result data
             aligned_components = []
@@ -1852,6 +1797,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         later copies (and unnamed ones) take the next free number with the
         source's prefix. Copies get fresh UUIDs and no schematic link.
         """
+        before = None
         try:
             if not self.board:
                 return {
@@ -1860,6 +1806,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
+            params = normalize_copy_params(params, array=False)
             reference = params.get("reference")
             new_reference = params.get("newReference")
             position = params.get("position")
@@ -1915,6 +1862,7 @@ class ComponentCommands(PlacementOptimizerCommands):
 
             created = []
             src_pos = source.GetPosition()
+            before = {fp.m_Uuid.AsString() for fp in self.board.GetFootprints()}
             for i in range(count):
                 ref = new_reference if (i == 0 and new_reference) else _next_ref()
                 used.add(ref)
@@ -1958,7 +1906,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             return {
                 "success": False,
                 "message": "Failed to duplicate component",
-                "errorDetails": str(e),
+                "errorDetails": str(e) + self._rollback_copies(before),
             }
 
     def _place_grid_array(
@@ -2011,8 +1959,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                     }
                 )
 
-                if result["success"]:
-                    placed.append(result["component"])
+                if not result["success"]:
+                    raise RuntimeError(result.get("errorDetails") or result["message"])
+                placed.append(result["component"])
 
         return placed
 
@@ -2028,6 +1977,7 @@ class ComponentCommands(PlacementOptimizerCommands):
         value: str,
         rotation_offset: float,
         layer: str,
+        start_index: int = 1,
     ) -> List[Dict[str, Any]]:
         """Place components in a circular pattern and return the list of placed components"""
         placed = []
@@ -2045,7 +1995,7 @@ class ComponentCommands(PlacementOptimizerCommands):
             y = center["y"] + (radius * math.sin(angle_rad))
 
             # Generate reference
-            component_reference = f"{reference_prefix}{i+1}"
+            component_reference = f"{reference_prefix}{i + start_index}"
 
             # Calculate rotation (pointing outward from center)
             component_rotation = angle + rotation_offset
@@ -2062,8 +2012,9 @@ class ComponentCommands(PlacementOptimizerCommands):
                 }
             )
 
-            if result["success"]:
-                placed.append(result["component"])
+            if not result["success"]:
+                raise RuntimeError(result.get("errorDetails") or result["message"])
+            placed.append(result["component"])
 
         return placed
 
@@ -2241,138 +2192,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                     "errorDetails": "Load or create a board first",
                 }
 
-            ref_filter = params.get("refs")
-            if ref_filter is not None:
-                ref_filter = set(ref_filter)
-
-            margin_mm = float(params.get("margin", 0.0))
-            include_boundary = bool(params.get("include_boundary", True))
-
-            virtual = {}
-            for ref, spec in (params.get("positions") or {}).items():
-                if not isinstance(spec, (list, tuple)) or len(spec) not in (2, 3):
-                    return {
-                        "success": False,
-                        "message": "Bad position spec",
-                        "errorDetails": f"positions['{ref}'] must be [x, y] or [x, y, rot]; "
-                        f"got {spec!r}",
-                    }
-                virtual[ref] = spec
-
-            # Resolve board outline once.
-            outline_bbox = self._resolve_outline_bbox(params.get("board_outline"))
-
-            # Gather courtyard bboxes for every footprint we'll consider.
-            entries = []
-            for fp in self.board.GetFootprints():
-                ref = fp.GetReference()
-                if ref_filter is not None and ref not in ref_filter:
-                    continue
-                bbox = self._footprint_courtyard_bbox(fp, virtual.get(ref))
-                if bbox is None:
-                    continue
-                # A courtyard drawn as several disjoint outlines (e.g. one
-                # rectangle per header row, leaving the area under a module
-                # free) is tested one box per outline, so a part placed in
-                # the gap is not reported. The combined bbox is still what
-                # the boundary check uses.
-                boxes = self._footprint_courtyard_outline_boxes(fp, virtual.get(ref)) or [bbox]
-                # Expand by margin
-                if margin_mm:
-                    bbox = self._expand_box(bbox, margin_mm)
-                    boxes = [self._expand_box(b, margin_mm) for b in boxes]
-                entries.append((ref, bbox, boxes))
-
-            # Pairwise overlap (AABB intersect — matches KiCad DRC's
-            # courtyard-overlap detection model). Two footprints overlap when
-            # any outline box of one overlaps any outline box of the other;
-            # the largest such intersection is reported.
-            overlaps = []
-            entries_sorted = sorted(entries, key=lambda e: e[0])
-            for i in range(len(entries_sorted)):
-                a_ref, _, a_boxes = entries_sorted[i]
-                for j in range(i + 1, len(entries_sorted)):
-                    b_ref, _, b_boxes = entries_sorted[j]
-                    hit = None
-                    for a in a_boxes:
-                        for b in b_boxes:
-                            if a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]:
-                                ox = min(a[2], b[2]) - max(a[0], b[0])
-                                oy = min(a[3], b[3]) - max(a[1], b[1])
-                                if hit is None or ox * oy > hit[2] * hit[3]:
-                                    hit = (a, b, ox, oy)
-                    if hit is not None:
-                        a, b, ox, oy = hit
-                        overlaps.append(
-                            {
-                                "a": a_ref,
-                                "b": b_ref,
-                                "overlap_x_mm": round(ox, 3),
-                                "overlap_y_mm": round(oy, 3),
-                                "overlap_area_mm2": round(ox * oy, 4),
-                                "bbox": {
-                                    "x1": round(max(a[0], b[0]), 3),
-                                    "y1": round(max(a[1], b[1]), 3),
-                                    "x2": round(min(a[2], b[2]), 3),
-                                    "y2": round(min(a[3], b[3]), 3),
-                                    "unit": "mm",
-                                },
-                            }
-                        )
-
-            # Boundary violations
-            boundary_violations = []
-            if include_boundary and outline_bbox is not None:
-                ox1, oy1, ox2, oy2 = outline_bbox
-                for ref, bbox, _ in entries_sorted:
-                    x1, y1, x2, y2 = bbox
-                    exceeds = {}
-                    if x1 < ox1 - 1e-6:
-                        exceeds["left"] = round(ox1 - x1, 3)
-                    if x2 > ox2 + 1e-6:
-                        exceeds["right"] = round(x2 - ox2, 3)
-                    if y1 < oy1 - 1e-6:
-                        exceeds["top"] = round(oy1 - y1, 3)
-                    if y2 > oy2 + 1e-6:
-                        exceeds["bottom"] = round(y2 - oy2, 3)
-                    if exceeds:
-                        boundary_violations.append(
-                            {
-                                "ref": ref,
-                                "bbox": {
-                                    "x1": round(x1, 3),
-                                    "y1": round(y1, 3),
-                                    "x2": round(x2, 3),
-                                    "y2": round(y2, 3),
-                                    "unit": "mm",
-                                },
-                                "exceeds": exceeds,
-                            }
-                        )
-
-            return {
-                "success": True,
-                "overlaps": overlaps,
-                "boundary_violations": boundary_violations,
-                "summary": {
-                    "checked": len(entries_sorted),
-                    "overlap_count": len(overlaps),
-                    "boundary_violation_count": len(boundary_violations),
-                    "margin_mm": margin_mm,
-                    "virtual_placements": len(virtual),
-                    "board_outline_mm": (
-                        None
-                        if outline_bbox is None
-                        else {
-                            "x1": round(outline_bbox[0], 3),
-                            "y1": round(outline_bbox[1], 3),
-                            "x2": round(outline_bbox[2], 3),
-                            "y2": round(outline_bbox[3], 3),
-                            "unit": "mm",
-                        }
-                    ),
-                },
-            }
+            return check_courtyards(params, self._courtyard_entries, self._resolve_outline_bbox)
         except Exception as e:
             logger.error(f"check_courtyard_overlaps failed: {e}", exc_info=True)
             return {
@@ -2382,6 +2202,23 @@ class ComponentCommands(PlacementOptimizerCommands):
             }
 
     # --- helpers for check_courtyard_overlaps ----------------------------
+
+    def _courtyard_entries(self, ref_filter, virtual):
+        assert self.board is not None
+        for fp in self.board.GetFootprints():
+            ref = fp.GetReference()
+            if ref_filter is not None and ref not in ref_filter:
+                continue
+            bbox = self._footprint_courtyard_bbox(fp, virtual.get(ref))
+            if bbox is None:
+                continue
+            # A courtyard drawn as several disjoint outlines (e.g. one
+            # rectangle per header row, leaving the area under a module
+            # free) is tested one box per outline, so a part placed in
+            # the gap is not reported. The combined bbox is still what
+            # the boundary check uses.
+            boxes = self._footprint_courtyard_outline_boxes(fp, virtual.get(ref)) or [bbox]
+            yield ref, bbox, boxes
 
     @staticmethod
     def _nm_to_mm(v):
@@ -2650,88 +2487,7 @@ class ComponentCommands(PlacementOptimizerCommands):
                 continue
         return None
 
-    @staticmethod
-    def _bbox_overlap(
-        a: Optional[Dict[str, Any]], b: Optional[Dict[str, Any]], margin: float = 0.0
-    ) -> Optional[Dict[str, Any]]:
-        if not a or not b:
-            return None
-        ax1 = a["min_x"] - margin
-        ay1 = a["min_y"] - margin
-        ax2 = a["max_x"] + margin
-        ay2 = a["max_y"] + margin
-        bx1 = b["min_x"] - margin
-        by1 = b["min_y"] - margin
-        bx2 = b["max_x"] + margin
-        by2 = b["max_y"] + margin
-        if ax1 < bx2 and ax2 > bx1 and ay1 < by2 and ay2 > by1:
-            x1 = max(ax1, bx1)
-            y1 = max(ay1, by1)
-            x2 = min(ax2, bx2)
-            y2 = min(ay2, by2)
-            return {
-                "min_x": round(x1, 3),
-                "min_y": round(y1, 3),
-                "max_x": round(x2, 3),
-                "max_y": round(y2, 3),
-                "width": round(x2 - x1, 3),
-                "height": round(y2 - y1, 3),
-                "unit": "mm",
-            }
-        return None
-
-    @staticmethod
-    def _mst_airwires(pads: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        if len(pads) < 2:
-            return []
-        remaining = set(range(1, len(pads)))
-        connected = {0}
-        segments = []
-        while remaining:
-            best = None
-            for i in connected:
-                pi = pads[i]["position"]
-                for j in remaining:
-                    pj = pads[j]["position"]
-                    dx = pj["x"] - pi["x"]
-                    dy = pj["y"] - pi["y"]
-                    length = math.hypot(dx, dy)
-                    if best is None or length < best[0]:
-                        best = (length, i, j, dx, dy)
-            if best is None:
-                break
-            length, i, j, dx, dy = best
-            remaining.remove(j)
-            connected.add(j)
-            segments.append(
-                {
-                    "from": {"reference": pads[i]["reference"], "pad": pads[i]["number"]},
-                    "to": {"reference": pads[j]["reference"], "pad": pads[j]["number"]},
-                    "start": pads[i]["position"],
-                    "end": pads[j]["position"],
-                    "dx_mm": round(dx, 3),
-                    "dy_mm": round(dy, 3),
-                    "length_mm": round(length, 3),
-                    "angle_deg": round(math.degrees(math.atan2(dy, dx)), 2),
-                }
-            )
-        return segments
-
-    def _resolve_outline_bbox(self, override):
-        """Return (x1, y1, x2, y2) in mm for the board outline, or None.
-
-        Priority:
-          1. caller-supplied override dict (x1,y1,x2,y2 + unit)
-          2. board.GetBoardEdgesBoundingBox()
-        """
-        if override:
-            scale = 1.0 if override.get("unit", "mm") == "mm" else 25.4
-            return (
-                override["x1"] * scale,
-                override["y1"] * scale,
-                override["x2"] * scale,
-                override["y2"] * scale,
-            )
+    def _resolve_outline_bbox(self):
         try:
             bb = self.board.GetBoardEdgesBoundingBox()
             return (
@@ -2824,57 +2580,12 @@ class ComponentCommands(PlacementOptimizerCommands):
         return (box.GetLeft(), box.GetTop(), box.GetRight(), box.GetBottom())
 
     @staticmethod
-    def _expand_box(box, margin):
-        x1, y1, x2, y2 = box
-        return (x1 - margin, y1 - margin, x2 + margin, y2 + margin)
-
-    def _reanchor_box(self, fp, box_mm, override_pos):
-        """Move a box (mm) with its footprint to a virtual [x, y[, rot]]."""
-        x1, y1, x2, y2 = box_mm
-
+    def _reanchor_box(fp, box_mm, override_pos):
         if override_pos is None:
-            return (x1, y1, x2, y2)
-
-        # Re-anchor at the virtual position. We do this by translating the
-        # bbox by (new_pos - current_pos). Rotation override is honoured by
-        # rotating the *local* bbox (relative to the current anchor) by the
-        # delta between the override rotation and the current rotation, then
-        # re-anchoring. This is conservative for non-square parts: the AABB
-        # of a rotated bbox is larger than the rotated polygon, but never
-        # smaller — so an overlap report is still correct (never false-negative).
-        cur = fp.GetPosition()
-        cur_x_mm = self._nm_to_mm(cur.x)
-        cur_y_mm = self._nm_to_mm(cur.y)
-        new_x = float(override_pos[0])
-        new_y = float(override_pos[1])
-        new_rot = float(override_pos[2]) if len(override_pos) == 3 else None
-
-        # Local bbox (relative to current anchor)
-        lx1, ly1, lx2, ly2 = x1 - cur_x_mm, y1 - cur_y_mm, x2 - cur_x_mm, y2 - cur_y_mm
-
-        if new_rot is not None:
-            cur_rot = fp.GetOrientationDegrees()
-            delta = new_rot - cur_rot
-            if abs(delta) > 0.01:
-                lx1, ly1, lx2, ly2 = self._rotate_aabb(lx1, ly1, lx2, ly2, delta)
-
-        return (new_x + lx1, new_y + ly1, new_x + lx2, new_y + ly2)
-
-    @staticmethod
-    def _rotate_aabb(x1, y1, x2, y2, angle_deg):
-        """Rotate the four AABB corners around origin and return the new
-        axis-aligned bounding box. KiCad uses Y-down screen coords."""
-        import math
-
-        rad = math.radians(angle_deg)
-        c, s = math.cos(rad), math.sin(rad)
-        # KiCad orientations turn counter-clockwise on screen. With Y down
-        # that is x' = x*c + y*s, y' = -x*s + y*c (a pad at +x goes to -y at
-        # 90 degrees). The direction matters: a courtyard that is not centred
-        # on the anchor (connectors with pin 1 at the origin, fuse clips,
-        # axial parts) lands on the other side of the anchor otherwise.
-        corners = [(x1, y1), (x2, y1), (x1, y2), (x2, y2)]
-        rotated = [(x * c + y * s, -x * s + y * c) for x, y in corners]
-        xs = [p[0] for p in rotated]
-        ys = [p[1] for p in rotated]
-        return min(xs), min(ys), max(xs), max(ys)
+            return box_mm
+        return reanchor_box(
+            box_mm,
+            override_pos,
+            fp.GetPosition(),
+            fp.GetOrientationDegrees() if len(override_pos) == 3 else None,
+        )

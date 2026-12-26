@@ -6,6 +6,70 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Board text mirroring and rotation checks (#704).** Set `mirror: true` on
+  `add_board_text` to mirror the label. If KiCad cannot preserve the requested
+  rotation, the IPC backend reports an error and attempts to remove the label.
+
+- **`get_board_extents` and `get_board_2d_view` follow the board open in
+  KiCad.** With KiCad running and the board open, extents are read over IPC
+  and the preview renders a temporary copy of the board and its project, so
+  unsaved edits and project text variables appear. The board file on disk is
+  not touched; a `pcbPath` other than the open board still renders that file
+  (#692).
+
+- **Live courtyard checks (#703).** `check_courtyard_overlaps` includes unsaved
+  placements and Edge.Cuts inside footprints. Live courtyard bounds are approximate.
+
+- **More tools work on the board open in KiCad (#681).** With KiCad running and
+  the board open, these now read or edit it over IPC, unsaved changes included:
+  - `get_component_list`, `get_component_properties`, `get_component_geometry`
+    and `find_component` read footprints. `find_component` also accepts a
+    `footprint` filter. Courtyard bounds derived from drawings are marked
+    `courtyardApproximate`.
+  - `get_pad_position`, `get_pads` and `get_net_pads` read pads. KiCad may not
+    send net codes, so filter by net name.
+  - `get_ratsnest` and `estimate_airwire_lengths` use live pad positions.
+  - `export_3d` exports unsaved board edits to STEP, VRML and, with a compatible
+    KiCad CLI, STL. STL is also available for saved boards.
+  - `get_layer_list` returns the layer names defined on the board.
+  - `query_zones` reads outlines, priority and fill, and accepts `mil`.
+  - `check_placement_clearance` checks live footprints.
+  - `check_clearance` measures between live items. The live answer is an estimate
+    from bounding boxes.
+  - `get_design_rules` reads the rules of the project open in KiCad.
+  - `run_drc` and `get_drc_violations` check the open board, unsaved edits and
+    custom rules included. If KiCad does not answer, they return an error instead
+    of checking the saved file.
+  - `export_bom` exports live footprints.
+  - `export_gerber` requires a new or empty directory for live exports.
+    `export_pdf` and `export_svg` use the exact requested filename without
+    a board-name prefix. Live PDFs scale to fit the board's paper by default.
+  - `batch_move_components`, `align_components`, `duplicate_component` and
+    `place_component_array` edit the open board and roll back if a step fails.
+    The edits stay unsaved until the board is saved; `batch_move_components`
+    can save them with `save: true`.
+
+- **`route_trace` accepts `points`.** The standalone JSON-RPC schema advertised a
+  list of waypoints and `netName`, but both were ignored. A route through several
+  points now adds connected tracks, over IPC and in file mode. An unknown net is
+  refused instead of leaving copper without a net. Out-of-range coordinates
+  and consecutive waypoints that would create a zero-length track are
+  rejected before any part of the route is drawn.
+
+- **Live stackup (#697).** `get_stackup` reads unsaved changes from the open
+  board over IPC and uses the saved file otherwise. Disabled non-copper layers
+  no longer prevent reading the rest of the stackup.
+- **Live board outlines and graphics (#696).** `add_board_outline`,
+  `replace_board_outline`, `clear_board_outline`, `list_graphics`,
+  `update_graphic` and `delete_graphic` now work on the open board over IPC.
+  Each edit is a single undo step. Save the board to write changes to disk.
+  An oversized corner radius now returns an error instead of being reduced
+  to fit the board.
+
+- **`add_mounting_hole`** now places a footprint with a plated or non-plated
+  through-hole pad over IPC. On both backends the drill and pad diameters
+  stay in millimeters even when the position uses inches or mils.
+
 - **`set_board_origin` and `get_board_origin`** now use IPC on the board open
   in KiCad. Save the board to persist changes. For offline boards, both tools
   use the `.kicad_pcb` setup section directly instead of loading it with pcbnew.
@@ -52,7 +116,85 @@ All notable changes to the KiCAD MCP Server project are documented here.
   silkscreen footprint with a specified width in millimetres. It preserves
   holes and excludes the logo from the BOM and position files (#230).
 
+- **`create_footprint_from_image` follow-ups from the #678 review.**
+  - The result now carries `pixelSizeMm`, and a `warning` when one image pixel is under 0.1 mm, finer than most fabricators' minimum silkscreen line.
+  - A BMP, GIF, WebP or other non-PNG/JPEG file is refused with "Only PNG and JPEG images are supported" instead of Pillow's "cannot identify image file".
+  - Failures are now logged in the server log.
+  - The `layer` description and the guide explain that `B.SilkS` is for an unflipped footprint, and that flipping an `F.SilkS` logo is the other way to reach the back.
+  - The KiCad round-trip test finds the footprint inside the `kicad_footprint_lib` container that KiCad 10.99's `fp upgrade` writes.
+
 ### Bug Fixes
+
+- **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
+  The board size used to include every drawing; it now uses Edge.Cuts shapes
+  at board level and inside footprints, as KiCad does (#692).
+- **Live edits no longer go to the file while KiCad is busy.** When KiCad
+  stopped answering for a few seconds, for example behind a dialog, `route_trace`
+  and other live-board tools edited the file on disk and reported success. KiCad's
+  next save then removed the edit. These tools now stop with an error and work
+  again once KiCad answers. The session moves to the file only after KiCad has
+  closed the board. An edit is also refused when KiCad has a different board open.
+  `set_footprint_type` no longer changes the server's copy when KiCad rejects it.
+- **`save_as` on a live board keeps working on the open board.** KiCad saves
+  a copy and keeps the original open, but the session recorded the copy as its
+  board. The reply now names both; call `open_project` to work on the copy.
+- **`align_components` uses the parameters it advertises.** `alignmentType`,
+  `spacing` and `referenceComponent` were not honoured in file mode. File mode now
+  also saves the result, and refuses to move locked parts or to put two parts on
+  the same point.
+- **Text added to an open board is visible.** `add_text` and `add_board_text`
+  sent no size or line width over IPC, so KiCad drew nothing.
+- **`KICAD_API_SOCKET` is respected on Linux and macOS.** The server tried the
+  default sockets first and could connect to another open KiCad. If the selected
+  socket cannot be reached, it no longer falls back to a different one. The
+  error names the address and whether it came from `KICAD_API_SOCKET` or
+  the `socket_path` argument.
+
+- **The Python worker gets no Windows `PYTHONPATH` on Linux and macOS.** With
+  `PYTHONPATH` unset, the server set it to KiCad 9.0's Windows site-packages
+  path on every platform, and each KiCad that `launch_kicad_ui` started
+  inherited it. Only Windows gets that fallback now; elsewhere the variable
+  stays unset.
+
+- **Windows: two KiCad versions side by side no longer stop the server from
+  starting.** Every install's `site-packages` was put in front of `sys.path`,
+  so with KiCad 10 and 11 installed one Python loaded the other's compiled
+  packages and failed with `cannot import name '_imaging' from 'PIL'`. An
+  install is now added only when its bundled Python has the same major.minor
+  as the running one; if that cannot be told, it is added as before.
+
+- **A failed `replace_schematic_component` keeps the component.** It removed
+  the old symbol from the file before it looked up the new one, so a misspelled
+  `newSymbol` answered "Failed" with the component already gone, along with its
+  value, footprint and custom fields. The file is now put back as it was when a
+  later step fails.
+
+- **`import_eagle_project`: the schematic matches the board.** Eagle maps one
+  symbol pin to several pads with a space-separated list (`pad="1 1_B"` on QFN
+  parts with split pads), and the importer wrote that as one pin `1 1_B`,
+  which matches no pad on the board kicad-cli imports. It now writes one
+  stacked pin per pad, as KiCad's own Eagle importer does. The Footprint field
+  is the footprint kicad-cli put on the board for that reference (it was
+  empty); library (technology) and part attributes such as `MPN` become
+  symbol fields; multi-gate parts are added to the project symbol library, so
+  ERC no longer reports them missing; and ERC runs after the project file
+  exists, so it can find that library.
+
+- **`import_eagle_project`: values are the ones Eagle shows.** A part with no
+  value took its gate symbol's name (`M` for a connector pin). It now takes
+  the device name Eagle shows: the technology replaces `*` in the deviceset
+  name (or is appended), then the package variant replaces `?` (or is
+  appended), so `74*00` with technology LS and variant N is `74LS00N`.
+
+- **`import_eagle_project`: named nets keep their name, and split nets stay
+  connected.** Eagle connects every segment of a net by its name, with or
+  without a `<label>`; KiCad needs a label. A net the user named but never
+  labelled became an auto-named net (`GND` came out as `Net-(C1-Pad2)`), and
+  the segments of a net drawn in pieces came apart. The importer now puts a
+  small label on each such segment, as KiCad's own Eagle importer does: for
+  every net with a user-given name and every net with more than one segment.
+  A segment of a supply net (GND, +5V) without a supply symbol gets a global
+  label, so it joins the supply symbol's net.
 
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
@@ -365,6 +507,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   shape while the import reported success. Both now follow the SVG path
   grammar.
 
+- **`import_svg_logo` keeps the first corner of a subpath that continues after
+  `z`.** Without an `M` after `z`, the next subpath starts where the closed one
+  did. The import left that point out, so an open subpath lost a corner, and
+  one made of a single line was dropped.
+
+- **`import_svg_logo` no longer hangs on a number after `z`, and accepts an arc
+  that ends where it starts.** A path such as `M0 0L1 1z5 5` is invalid, but the
+  parser looped on it forever and blocked the server. The import now fails with
+  a message that names the number. An arc such as `a5 5 0 0 1 0 0` failed the
+  import with "division by zero". It is now left out, as the SVG specification
+  says.
+
 - **Project footprint libraries are found after `open_project`,
   `create_project` and `open_board`.** Only symbol libraries were refreshed,
   so `place_component`, `get_footprint_info`, `search_footprints` and
@@ -396,6 +550,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `pcb export gerber`, so the tool now runs `pcb export gerbers` with the
   first layer as the plotted layer and the others as common layers, which
   puts all requested layers in the one file it writes to `outputPath`.
+
+- **`cross-spawn` updated to 7.1.2, and the startup checks no longer go
+  through a shell.** The lock file pinned `cross-spawn` 7.0.6, which has
+  command and argument injection flaws on Windows (CVE-2026-137197,
+  CVE-2026-137198, CVE-2026-137199, fixed in 7.1.1). The Python version and
+  `pcbnew` import checks built a shell command from `KICAD_PYTHON`; they now
+  pass it to `execFile` as the program, so a value with quotes or `&` is
+  looked up as a file name instead of being run (#712).
 
 ## [2.10.0] - 2026-12-02
 

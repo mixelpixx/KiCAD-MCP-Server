@@ -118,6 +118,17 @@ Align all resistors horizontally.
 
 **Tools:** `move_component`, `align_components`
 
+For `align_components`, supply at least two distinct `references`. Use
+`alignmentType` (`direction` and `alignment` are aliases). Horizontal and
+vertical alignment use the mean cross-axis position unless `referenceComponent`
+names a selected anchor to keep fixed. `distribution: equal` distributes along
+the existing span; a positive `spacing` in mm selects fixed pitch by default.
+`grid` snaps to that pitch relative to the origin or selected anchor. For `edge`,
+choose `left`, `right`, `top` or `bottom` in `edge` (2 mm inside the Edge.Cuts
+bounding box). This aligns anchors, not courtyards; check clearance separately.
+Live IPC edits are one undo step, not saved automatically. Inspect changed
+footprints before saving because of KiCad IPC limitations (#569).
+
 ### Route Traces
 
 **Preferred approach -- pad-to-pad routing:**
@@ -207,6 +218,11 @@ Export Gerber files to the fabrication folder.
 
 **Tool:** `export_gerber`
 
+For live IPC exports, choose a **new or empty directory** so older drills and
+plots cannot be mixed into the new set. KiCad checks zones on a temporary PCB
+copy and uses the same snapshot and origin for Gerbers and Excellon drills.
+`generateMapFile` includes the Gerber job file (`.gbrjob`).
+
 ### Bill of Materials
 
 ```
@@ -214,6 +230,12 @@ Export BOM as CSV.
 ```
 
 **Tool:** `export_bom` (supports CSV, XML, HTML, JSON)
+
+In a live IPC session the BOM includes unsaved footprint edits. Footprints marked
+“Exclude from bill of materials” are omitted; DNP alone does not exclude a part.
+For per-part columns, set `groupByValue` to `false`. IPC supports `Reference`,
+`Value`, `Description`, `Keywords`, `DNP`, `OrientationDegrees`, `X` and `Y`
+in `includeAttributes` (coordinates in nanometres). Unknown names are skipped.
 
 ### Pick and Place
 
@@ -229,7 +251,13 @@ Export the component position file.
 Export a 3D STEP model of the board.
 ```
 
-**Tool:** `export_3d` (supports STEP, STL, VRML, OBJ)
+**Tool:** `export_3d` (STEP, STL and VRML; STL requires a CLI with `pcb export stl`)
+
+In a live IPC session, `export_3d` exports a temporary copy with unsaved edits.
+Project models can use relative paths, `${KIPRJMOD}` or `$(KIPRJMOD)`. KiCad
+can still search its model library for relative paths absent from the project.
+File sessions use the saved board. STEP and STL support `includeComponents: false`;
+VRML uses the CLI's default model inclusion. KiCad CLI does not export OBJ.
 
 ### Documentation
 
@@ -239,6 +267,12 @@ Export an SVG of the board.
 ```
 
 **Tools:** `export_pdf`, `export_svg`
+
+Live IPC plots include unsaved edits and use the exact requested output path.
+PDFs scale to fit the board’s paper unless you select another size with `pageSize`,
+in which case they scale to fit that sheet instead.
+Select layers by canonical or board-defined name. For SVG, `includeComponents:
+false` hides reference and value fields, not footprint graphics or pads.
 
 ---
 

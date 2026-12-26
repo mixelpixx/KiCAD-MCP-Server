@@ -75,8 +75,7 @@ def _ipc_iface():
 )
 def test_ipc_handler_forwards_the_style(style, bold, italic) -> None:
     iface = _ipc_iface()
-    extra = {} if style is None else {"style": style}
-    result = iface._ipc_add_text({**PARAMS, **extra})
+    result = iface._ipc_add_text({**PARAMS, "style": style})
     assert result["success"] is True, result
     kwargs = iface.ipc_board_api.add_text.call_args.kwargs
     assert (kwargs["bold"], kwargs["italic"]) == (bold, italic)
