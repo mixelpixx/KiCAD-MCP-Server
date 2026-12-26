@@ -334,10 +334,12 @@ def test_import_mixfix_schematic_matches_board(tmp_path: Path) -> None:
             "board_file": str(MIXFIX.with_suffix(".brd")),
             "schematic_file": str(MIXFIX.with_suffix(".sch")),
             "output_dir": str(tmp_path),
+            "link_board": False,  # board linking: tests/test_eagle_board_link.py
         }
     )
     assert res["sch_path"] and res["pcb_path"], res
     assert res["erc"]["ran"] and res["erc"]["errors"] == 0, res["erc"]
+    assert "board_link" not in res
     net_xml = tmp_path / "net.xml"
     subprocess.run(
         [str(_KICAD_CLI), "sch", "export", "netlist", "--format", "kicadxml"]

@@ -192,6 +192,25 @@ All notable changes to the KiCAD MCP Server project are documented here.
   A segment of a supply net (GND, +5V) without a supply symbol gets a global
   label, so it joins the supply symbol's net.
 
+- **`import_eagle_project` links the board to the schematic.** A new step
+  (`link_board`, default true) does what "Update PCB from Schematic" would:
+  each footprint is linked to its symbol, takes the schematic's value and
+  extra fields (`MPN`, ...), and points at a footprint in the new project
+  library `<project>.pretty`; the board's Eagle nets (`N$1`, `GND`) take the
+  schematic's names, and pads the schematic leaves unconnected get their
+  `unconnected-(...)` net; the Eagle design rules (clearance, minimum track
+  and drill, copper to edge) go into the project; and zones are refilled. The
+  result reports a DRC summary with schematic parity. No SWIG: the files are
+  edited as text. On KiCad 11 the footprint library is the one
+  `kicad-cli pcb import` writes (`<project>-import-fps`); on KiCad 10 it is
+  built by `kicad-cli fp upgrade` from the Eagle libraries in the `.brd`, so
+  its footprints match the board's copies (rotated and bottom-side parts
+  included). A package
+  name that two Eagle libraries share gets the library name as a suffix
+  (`0603_rcl`, `0603_alt`), so each footprint points at its own pads. On a
+  24-part, 4-layer Eagle design the result has 0 schematic parity issues and
+  0 footprint-library mismatches in kicad-cli 10.0.8.
+
 - **`add_sheet_pin` puts the pin name inside the sheet box.** It wrote the
   text justification the wrong way round for pins on the right, left and
   bottom edges. KiCad then drew those names outside the box, on top of the
