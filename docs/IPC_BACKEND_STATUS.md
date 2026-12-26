@@ -174,6 +174,10 @@ library, which produces two library warnings for the generated footprints.
 nets must already exist. The Python handler defaults to F.Cu and a 0.2 mm
 edge gap. IPC cannot read the editor's current track width, so an omitted
 width uses 0.25 mm as in `route_trace`. SWIG uses the board setting.
+The tool rejects coordinates outside KiCad's range, including the offsets.
+With kicad-python 0.7 or newer it checks the two track IDs after commit.
+The reply keeps the requested nets in `diffPair` and adds `warnings` if KiCad
+reassigned a net or the check failed. The tracks have already been committed.
 The tool does not tune lengths, avoid obstacles or check clearance rules.
 
 ## Usage

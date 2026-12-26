@@ -64,6 +64,7 @@ def test_live_pair_without_pcbnew(tmp_path, monkeypatch):
         result = json.loads(proc.stdout.splitlines()[-1])
         assert result["success"] and result["_backend"] == "ipc" and result["_realtime"], result
         assert result["diffPair"]["length"] == 5
+        assert not result.get("warnings"), result
         tracks = board.get_tracks()
         assert len(tracks) == 2
         for track in tracks:
@@ -78,9 +79,15 @@ def test_live_pair_without_pcbnew(tmp_path, monkeypatch):
                 14000000 + sign * 105000,
             )
 
-        # Inject a partial write into a real commit and verify KiCad drops it.
         api = IPCBoardAPI(client, lambda *args: None)
         live = api._get_board()
+        with pytest.raises(ValueError, match="range"):
+            api.add_differential_pair(
+                "DP", "DN", dict(x=-100, y=0), dict(x=2200, y=0), "F.Cu", None, None
+            )
+        assert len(board.get_tracks()) == 2
+
+        # Inject a partial write into a real commit and verify KiCad drops it.
         create = live.create_items
         monkeypatch.setattr(live, "create_items", lambda items: create(items[:1]))
         with pytest.raises(RuntimeError, match="both tracks"):

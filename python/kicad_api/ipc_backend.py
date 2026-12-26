@@ -1673,6 +1673,7 @@ class IPCBoardAPI(BoardAPI):
         from kipy.board_types import Track
         from kipy.geometry import Vector2
         from utils.differential_pair import pair_offset
+        from utils.geometry import nm, point_nm, unit_scale
 
         board = self._get_board()
         layer_id = _copper_layer(board, layer, require_enabled=True)
@@ -1683,20 +1684,10 @@ class IPCBoardAPI(BoardAPI):
             if name not in nets:
                 raise ValueError(f"Net '{name}' not found")
 
-        def to_nm(value: float, scale: int = MM_TO_NM) -> int:
-            if type(value) not in (float, int) or not math.isfinite(value):
-                raise ValueError("Coordinates, width and gap must be finite numbers")
-            return round(value * scale)
-
         def point(spec: Any) -> Tuple[int, int]:
             if isinstance(spec, dict):
                 if "x" in spec and "y" in spec:
-                    scale = {"mm": MM_TO_NM, "mil": 25400, "inch": INCH_TO_NM}.get(
-                        spec.get("unit", "mm")
-                    )
-                    if scale is None:
-                        raise ValueError("Point unit must be mm, mil or inch")
-                    return to_nm(spec["x"], scale), to_nm(spec["y"], scale)
+                    return point_nm(spec, unit_scale(spec.get("unit", "mm")))
                 if "componentRef" in spec and "pad" in spec:
                     ref = spec["componentRef"]
                     for fp in board.get_footprints():
@@ -1710,9 +1701,16 @@ class IPCBoardAPI(BoardAPI):
 
         x, y = point(start)
         u, v = point(end)
-        width_nm = to_nm(0.25 if width is None else width)
-        gap_nm = to_nm(0.2 if gap is None else gap)
+        width_nm = nm(0.25 if width is None else width, MM_TO_NM, positive=True)
+        gap_nm = nm(0.2 if gap is None else gap, MM_TO_NM, positive=True)
         ox, oy, length = pair_offset(u - x, v - y, width_nm, gap_nm)
+        # Both signs occur at each endpoint. Check the outermost coordinate
+        # on each axis before KiCad can narrow it to a signed 32-bit integer.
+        if max(max(abs(x), abs(u)) + abs(ox), max(abs(y), abs(v)) + abs(oy)) > 2_147_483_647:
+            raise ValueError(
+                "Differential pair offset puts a track outside KiCad's coordinate range"
+            )
+
         tracks = []
         for name, sign in ((positive, 1), (negative, -1)):
             track = Track()
@@ -1723,17 +1721,24 @@ class IPCBoardAPI(BoardAPI):
             track.net = nets[name]
             tracks.append(track)
 
+        def endpoints(track: Track) -> Tuple[str, int, int, int, int]:
+            return track.net.name, track.start.x, track.start.y, track.end.x, track.end.y
+
+        expected = {endpoints(track) for track in tracks}
         commit = board.begin_commit()
         try:
             created = board.create_items(tracks)
-            if len(created) != 2 or {item.net.name for item in created} != {positive, negative}:
-                raise RuntimeError("KiCad did not create both tracks with their assigned nets")
+            if len(created) != 2 or {endpoints(item) for item in created} != expected:
+                raise RuntimeError(
+                    "KiCad did not create both tracks with the requested endpoints and nets"
+                )
+            assigned = [(item.id, item.net.name) for item in created]
             board.push_commit(commit, "Added differential pair traces")
         except Exception:
             board.drop_commit(commit)
             raise
 
-        return {
+        pair: Dict[str, Any] = {
             "posNet": positive,
             "negNet": negative,
             "layer": layer,
@@ -1741,6 +1746,26 @@ class IPCBoardAPI(BoardAPI):
             "gap": gap_nm / MM_TO_NM,
             "length": length / MM_TO_NM,
         }
+
+        # Connectivity can change at push time. A read failure after a successful
+        # push must not look like a failed edit that the caller should repeat.
+        if hasattr(board, "get_items_by_id"):  # kicad-python >= 0.7
+            try:
+                saved = board.get_items_by_id([uid for uid, _ in assigned])
+                nets_by_id = {item.id.value: item.net.name for item in saved}
+                for uid, requested in assigned:
+                    actual = nets_by_id[uid.value]
+                    if actual != requested:
+                        pair.setdefault("warnings", []).append(
+                            f"KiCad changed the track net from {requested!r} to {actual!r} at commit. "
+                            "Check for overlapping copper."
+                        )
+            except Exception as e:
+                logger.warning("Could not verify committed differential pair nets: %s", e)
+                pair["warnings"] = [
+                    "Tracks were committed but their final nets could not be verified."
+                ]
+        return pair
 
     def add_track(
         self,

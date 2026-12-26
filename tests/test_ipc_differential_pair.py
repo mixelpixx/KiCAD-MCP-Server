@@ -15,8 +15,17 @@ def pair():
     board = MagicMock()
     board.get_enabled_layers.return_value = [BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu]
     board.get_layer_by_name.return_value = BoardLayer.BL_UNDEFINED
-    board.get_nets.return_value = [Net(name="DP"), Net(name="DN")]
-    board.create_items.side_effect = lambda items: items
+    dp, dn = Net(), Net()
+    dp.name, dn.name = "DP", "DN"
+    board.get_nets.return_value = [dp, dn]
+
+    def create(items):
+        for i, item in enumerate(items):
+            item.id.value = str(i)
+        board.get_items_by_id.return_value = list(reversed(items))
+        return items
+
+    board.create_items.side_effect = create
     client = MagicMock()
     client.get_board.return_value = board
     iface = KiCADInterface.__new__(KiCADInterface)
@@ -113,13 +122,20 @@ def test_invalid_pair_never_begins_commit(pair, invalid):
     board.create_items.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", ["partial", "create", "push", "net"])
+@pytest.mark.parametrize("failure", ["partial", "create", "push", "net", "endpoint"])
 def test_rollback(pair, failure):
     iface, board, params = pair
     if failure == "partial":
         board.create_items.side_effect = lambda tracks: tracks[:1]
     elif failure == "net":
         board.create_items.side_effect = lambda tracks: [tracks[0], tracks[0]]
+    elif failure == "endpoint":
+
+        def wrap_endpoint(tracks):
+            tracks[1].end = tracks[0].start
+            return tracks
+
+        board.create_items.side_effect = wrap_endpoint
     elif failure == "create":
         board.create_items.side_effect = RuntimeError("creation failed")
     else:
@@ -152,3 +168,51 @@ def test_cannot_verify_enabled_layers(pair):
     result = iface._ipc_route_differential_pair(params)
     assert not result["success"]
     board.begin_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("x,y", [(2200, 0), (-2200, 0), (0, 2200), (0, -2200)])
+def test_out_of_range_endpoint(pair, x, y):
+    iface, board, params = pair
+    params.update(startPos=dict(x=-100, y=0), endPos=dict(x=x, y=y))
+    result = iface._ipc_route_differential_pair(params)
+    assert not result["success"] and "range" in result["errorDetails"]
+    board.begin_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_offset_at_coordinate_limit(pair, sign):
+    iface, board, params = pair
+    # The default offset is 225000 nm. Only one track is out of range.
+    for extra in (1, 0):
+        y = sign * (2_147_483_647 - 225000 + extra) / 1_000_000
+        params.update(startPos=dict(x=0, y=y), endPos=dict(x=1, y=y))
+        result = iface._ipc_route_differential_pair(params)
+        if extra:
+            assert not result["success"] and "range" in result["errorDetails"]
+            board.begin_commit.assert_not_called()
+        else:
+            assert result["success"], result
+
+
+def test_warn_if_kicad_reassigns_a_net_at_commit(pair):
+    iface, board, params = pair
+
+    def reassign(*args):
+        net = Net()
+        net.name = "GND"
+        board.get_items_by_id.return_value[0].net = net
+
+    board.push_commit.side_effect = reassign
+    result = iface._ipc_route_differential_pair(params)
+    assert result["success"]
+    assert "DN" in result["warnings"][0] and "GND" in result["warnings"][0]
+    board.drop_commit.assert_not_called()
+
+
+def test_failed_readback_does_not_report_a_failed_write(pair):
+    iface, board, params = pair
+    board.get_items_by_id.side_effect = RuntimeError("busy")
+    result = iface._ipc_route_differential_pair(params)
+    assert result["success"] and result["warnings"]
+    board.push_commit.assert_called_once()
+    board.drop_commit.assert_not_called()

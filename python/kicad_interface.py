@@ -6401,7 +6401,14 @@ print("ok")
                 params.get("width"),
                 params.get("gap"),
             )
-            return {"success": True, "message": "Added differential pair traces", "diffPair": pair}
+            result = {
+                "success": True,
+                "message": "Added differential pair traces",
+                "diffPair": pair,
+            }
+            if "warnings" in pair:
+                result["warnings"] = pair.pop("warnings")
+            return result
         except InvalidLayerError as e:
             return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
         except Exception as e:
