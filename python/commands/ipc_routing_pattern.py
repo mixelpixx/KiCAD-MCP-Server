@@ -139,14 +139,20 @@ def _create(board, copies, existing):
         if Counter(map(_geometry, result)) != expected:
             raise RuntimeError("KiCad returned unexpected routing geometry or nets")
         requested = {item.id.value: item.net.name for item in result}
-        board.push_commit(commit, "Copy routing pattern")
-        return requested
     except Exception as exc:
         try:
             board.drop_commit(commit)
         except Exception as rollback:
             raise RuntimeError(f"{exc}; rollback unconfirmed: {rollback}") from exc
         raise
+
+    # EndCommit can succeed even when its reply is lost. A rollback here
+    # would target a potentially closed commit. Reconcile the IDs instead.
+    try:
+        board.push_commit(commit, "Copy routing pattern")
+    except Exception as exc:
+        return requested, commit, str(exc)
+    return requested, commit, None
 
 
 def copy_live(board, params):
@@ -220,16 +226,20 @@ def copy_live(board, params):
         drc = None
         if copies:
             drc = preflight(board, copies, _geometry)
+            warnings.extend(drc.get("warnings", []))
             if drc["newErrors"] or not drc["routingVerified"]:
                 return {
                     "success": False,
                     "message": "Routing failed DRC or trial geometry/net checks; no copper added",
                     "drc": drc,
+                    "warnings": warnings,
                     "netMapping": {name: net.name for name, net in mapping.items()},
                     "createdTraces": 0,
                     "createdVias": 0,
                 }
-            requested = _create(board, copies, {item.id.value for item in [*tracks, *vias]})
+            requested, commit, push_error = _create(
+                board, copies, {item.id.value for item in [*tracks, *vias]}
+            )
             warnings.append("DRC checked a temporary copy. Inspect the live result before saving.")
             if shared:
                 warnings.append("Copied entire shared nets: " + ", ".join(shared))
@@ -240,18 +250,42 @@ def copy_live(board, params):
                 if nvias:
                     live.extend(board.get_vias())
                 nets = {item.id.value: item.net.name for item in live if item.id.value in requested}
+                if push_error is not None and not nets:
+                    # No IDs visible: EndCommit may never have reached KiCad.
+                    # Release only this transaction so the next edit can begin.
+                    board.drop_commit(commit)
+                    return {
+                        "success": False,
+                        "committed": False,
+                        "message": "Routing commit failed; none of the new items were found.",
+                        "errorDetails": push_error,
+                        "drc": drc,
+                        "warnings": warnings,
+                    }
                 if nets.keys() != requested.keys():
                     raise RuntimeError("Not all created items were returned")
+                if push_error is not None:
+                    warnings.append("Commit reply lost; all new routing IDs found on the board.")
                 net_counts = dict(Counter(nets.values()))
                 if nets != requested:
                     return {
                         "success": False,
                         "committed": True,
                         "message": "KiCad reassigned copper after commit. Undo in KiCad; do not retry.",
+                        "warnings": warnings,
                         "resultingNetCounts": net_counts,
                         "drc": drc,
                     }
             except Exception as exc:
+                if push_error is not None:
+                    return {
+                        "success": False,
+                        "committed": None,
+                        "message": "Commit state unknown. Inspect the board in KiCad before retrying.",
+                        "errorDetails": f"EndCommit: {push_error}; verification or cleanup: {exc}",
+                        "drc": drc,
+                        "warnings": warnings,
+                    }
                 net_counts = None
                 warnings.append(f"Routing committed; unable to verify resulting nets: {exc}")
         return {
@@ -259,6 +293,7 @@ def copy_live(board, params):
             "message": f"Copied routing pattern: {ntracks} traces, {nvias} vias",
             "filterMethod": "net-based",
             "offset": {"x": dx / 1e6, "y": dy / 1e6, "unit": "mm"},
+            "committed": bool(copies),
             "skippedExisting": skipped,
             "createdTraces": ntracks,
             "createdVias": nvias,

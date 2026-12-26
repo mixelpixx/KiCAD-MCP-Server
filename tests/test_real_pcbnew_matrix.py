@@ -712,8 +712,11 @@ def test_route_trace_jsonrpc_waypoints(tmp_path: Path) -> None:
     routing = RoutingCommands(board)
     params = {"points": [[2, 3], [4.5, 3], [5, 3.5]], "netName": "SENSE", "width": 0.3}
 
-    invalid = routing.route_trace({**params, "points": [[2, 3], [4.5, 3], [5]]})
-    assert invalid["success"] is False
+    for last in ([5], [1e9, 3], [4.5, 3], [4.5000009, 3]):
+        invalid = routing.route_trace({**params, "points": [[2, 3], [4.5, 3], last]})
+        assert invalid["success"] is False, invalid
+        assert "points[2]" in invalid["errorDetails"]
+        assert len(board.GetTracks()) == 0
     unknown = routing.route_trace({**params, "netName": "missing"})
     assert unknown["success"] is False
     assert len(board.GetTracks()) == 0

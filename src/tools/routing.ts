@@ -635,7 +635,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Copy routing pattern tool
   server.tool(
     "copy_routing_pattern",
-    "Translate routing between matching component groups. Live IPC matches numbered pads, checks DRC on a copy, and rejects unmapped copper. Matching tracks and vias already on the target nets are skipped. Selection covers entire source nets. File mode does not remap nets or run DRC.",
+    "Translate routing between matching component groups. Live IPC matches numbered pads, checks DRC on a copy, and rejects unmapped copper. Matching tracks and vias already on the target nets are skipped. Selection covers entire source nets. Check warnings for incomplete connectivity checks. If committed is null, inspect KiCad before retrying. File mode does not remap nets or run DRC.",
     {
       sourceRefs: z
         .array(z.string())

@@ -67,7 +67,9 @@ Route a trace segment between two XY points on a fixed layer.
 }
 ```
 
-The standalone Python JSON-RPC server also accepts `points`, an ordered list of two or more `[x, y]` pairs in mm, and an optional `netName`. Each consecutive pair creates a segment on the same layer. A named net must already exist on the board. In a live editor one Undo removes the entire route.
+The standalone Python JSON-RPC server also accepts `points`, an ordered list of two or more `[x, y]` pairs in mm, and an optional `netName`. If you supply both forms, `points` takes precedence over `start` and `end`. A named net must already exist on the board.
+
+Each consecutive pair creates a segment on the same layer. The server rejects the entire path before drawing if a coordinate falls outside KiCad's range (-2147.483648 to 2147.483647 mm) or two consecutive points coincide at nanometre precision. In a live editor one Undo removes the entire route.
 
 ```json
 {
@@ -226,7 +228,9 @@ Copy routing pattern (traces and vias) from a group of source components to a ma
 - The live IPC path requires matching numbered pads at the same relative positions and on the same layers. It maps source nets one-to-one onto target nets. It rejects ambiguous mappings and sources with no connected pads.
 - Live IPC skips exact matches on the target nets and returns their count in `skippedExisting`. If all items match, no commit is made.
 - Selection is by **entire net**, not a local rectangle. Both backends refuse nets with pads outside the source group unless `allowSharedNets` is explicitly true. This can include power rails.
-- KiCad 11 IPC uses `kicad-cli api-server` and two DRC runs on temporary copies with zone refill. New error-level findings, including unconnected items, block the edit. Existing errors may remain. Inspect `drc`, `netMapping` and `resultingNetCounts`; run DRC on the final board before saving. A result with `committed: true` must not be retried blindly.
+- KiCad 11 IPC uses `kicad-cli api-server` and two DRC runs on temporary copies with zone refill. New error-level findings block the edit. Existing errors may remain. Inspect `drc`, `netMapping` and `resultingNetCounts`; run DRC on the final board before saving.
+- At 499 or more findings of one type in either report, KiCad may have truncated the list. For unconnected items only, the tool skips that comparison and warns; any other full list blocks the copy.
+- After a lost commit reply, the tool checks the new track and via IDs. `committed: true` means the edit landed, even if the resulting nets differ. `committed: false` means no edit was made. With `committed: null`, inspect the board in KiCad before retrying.
 - The legacy SWIG file path does not run this preflight or map target nets. It still supports geometric selection for source pads without nets.
 - Vias are copied by default unless includeVias is set to false
 - Original trace widths are preserved unless traceWidth override is specified

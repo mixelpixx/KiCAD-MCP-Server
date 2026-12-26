@@ -157,6 +157,60 @@ def test_trial_refusal_never_writes_live_board(board, monkeypatch, verified):
     board.begin_commit.assert_not_called()
 
 
+@pytest.mark.parametrize("state", ["applied", "absent", "unreadable", "partial", "reassigned"])
+def test_lost_push_reply(board, state):
+    if state == "partial":
+        extra = board.get_tracks.return_value[0].clone()
+        extra.proto.id.value = "extra"
+        extra.width = 120000
+        board.get_tracks.return_value.append(extra)
+
+        def create(items):
+            for i, item in enumerate(items):
+                item.proto.id.value = f"copy-{i}"
+            board.get_tracks.return_value.append(items[0])
+            return items
+
+        board.create_items.side_effect = create
+
+    def lost(*args):
+        if state == "absent":
+            board.get_tracks.return_value.pop()
+        if state == "unreadable":
+            board.get_tracks.side_effect = TimeoutError("busy")
+        if state == "reassigned":
+            board.get_tracks.return_value[-1].net = board.get_tracks.return_value[0].net
+        raise TimeoutError("lost EndCommit")
+
+    board.push_commit.side_effect = lost
+    result = copy_live(board, PARAMS)
+    assert result["success"] == (state == "applied"), result
+    if state == "absent":
+        assert result["committed"] is False
+        board.drop_commit.assert_called_once_with(board.begin_commit.return_value)
+    elif state in ("unreadable", "partial"):
+        assert result["committed"] is None and "inspect" in result["message"].lower()
+    else:
+        assert result["committed"] is True
+        if state == "applied":
+            assert result["resultingNetCounts"] == {"OUT": 1}
+            assert any("reply" in warning for warning in result["warnings"])
+    if state != "absent":
+        board.drop_commit.assert_not_called()
+
+
+def test_missing_commit_and_failed_drop_is_unknown(board):
+    def unsent(*args):
+        board.get_tracks.return_value.pop()
+        raise TimeoutError("unsent")
+
+    board.push_commit.side_effect = unsent
+    board.drop_commit.side_effect = TimeoutError("busy")
+    result = copy_live(board, PARAMS)
+    assert not result["success"] and result["committed"] is None
+    assert "Inspect" in result["message"]
+
+
 def test_reassigned_after_push_is_not_reported_as_success(board):
     def reassign(*args):
         board.get_tracks.return_value[-1].net = board.get_tracks.return_value[0].net
@@ -255,6 +309,33 @@ def test_preflight_uses_snapshot_client_and_checks_rules(monkeypatch, tmp_path):
         check.preflight(api, [], None)
     api.save_as.assert_not_called()
     assert len(paths) == 2 and not any(path.exists() for path in paths)
+
+
+@pytest.mark.parametrize("before,after", [(499, 499), (499, 1), (1, 499), (1, 500), (498, 498)])
+@pytest.mark.parametrize("kind", ["unconnected_items", "clearance"])
+def test_full_drc_list(board, monkeypatch, tmp_path, before, after, kind):
+    from collections import Counter
+
+    from commands import routing_preflight as check
+
+    board.document.board_filename = "mix.kicad_pcb"
+    monkeypatch.setattr("commands.ipc_routing_pattern.preflight", check.preflight)
+    monkeypatch.setattr(check, "resolve_kicad_cli", lambda: "kicad-cli")
+    monkeypatch.setattr(check, "_snapshot", lambda *_: tmp_path / "board.kicad_pcb")
+    monkeypatch.setattr(check, "_candidate", lambda *_: (tmp_path / "trial.kicad_pcb", True))
+    reports = [Counter({(kind, "old"): before}), Counter({(kind, "new"): after})]
+    monkeypatch.setattr(check, "_check", MagicMock(side_effect=reports))
+    result = copy_live(board, PARAMS)
+    if max(before, after) < 499:
+        assert result["drc"]["newErrors"] == {kind: after}
+    elif kind == "unconnected_items":
+        assert result["success"] and not result["drc"]["newErrors"], result
+        assert any("unconnected" in w.lower() for w in result["warnings"])
+        return
+    else:
+        assert "too many" in result["errorDetails"].lower() and kind in result["errorDetails"]
+    assert not result["success"]
+    board.begin_commit.assert_not_called()
 
 
 def test_drc_does_not_hide_new_error_when_total_is_unchanged(monkeypatch, tmp_path):

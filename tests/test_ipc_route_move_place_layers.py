@@ -160,6 +160,66 @@ def test_route_trace_refuses_bad_waypoints_before_drawing(monkeypatch: Any, para
     board.begin_commit.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "last, reason",
+    [
+        ([1e9, 4], "out of range"),
+        ([3, -2147.483649], "out of range"),
+        ([2147.483648, 4], "out of range"),
+        ([3, 4], "zero-length"),
+        ([3.0000009, 4], "zero-length"),
+    ],
+)
+def test_route_trace_rejects_the_whole_path_for_a_bad_last_point(
+    monkeypatch: Any, last: list, reason: str
+) -> None:
+    board = _board()
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+    result = iface._ipc_route_trace(_trace(points=[[1, 2], [3, 4], last]))
+
+    assert result["success"] is False
+    assert "points[2]" in result["message"] and reason in result["message"]
+    board.begin_commit.assert_not_called()
+    board.create_items.assert_not_called()
+
+
+def test_route_trace_allows_a_closed_path_at_the_coordinate_limits(monkeypatch: Any) -> None:
+    board = _board()
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+    corner = [-2147.483648, 2147.483647]
+    # The path takes precedence over the start and end supplied by _trace.
+    result = iface._ipc_route_trace(
+        _trace(points=[corner, [-2147.483647, 2147.483647], [-2147.48, 2147.47], corner])
+    )
+
+    assert result["success"] is True, result
+    first, _, last = board.create_items.call_args.args[0]
+    assert (first.start.x, first.start.y) == (-2_147_483_648, 2_147_483_647)
+    assert (last.end.x, last.end.y) == (first.start.x, first.start.y)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        _trace(end={"x": 85, "y": 2, "unit": "inch"}),
+        {"startX": 0, "startY": -1e9, "endX": 1, "endY": 2},
+    ],
+)
+def test_route_trace_checks_endpoint_range_after_unit_conversion(
+    monkeypatch: Any, params: dict
+) -> None:
+    board = _board()
+    iface = _iface()
+    iface.ipc_board_api = _api(monkeypatch, board)
+    result = iface._ipc_route_trace(params)
+
+    assert result["success"] is False
+    assert "out of range" in result["message"]
+    board.begin_commit.assert_not_called()
+
+
 def test_route_trace_refuses_a_missing_net_before_drawing(monkeypatch: Any) -> None:
     board = _board()
     board.get_nets.return_value = [bt.Net(name="GND")]

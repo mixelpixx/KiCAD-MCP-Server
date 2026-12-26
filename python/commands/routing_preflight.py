@@ -122,6 +122,14 @@ def _candidate(cli, stack, before, copies, geometry):
                 proc.wait()
 
 
+def _full_lists(report):
+    # KiCad 11 RC1 can stop reporting at 499 entries of a single type.
+    totals = Counter()
+    for key, count in report.items():
+        totals[key[0]] += count
+    return {kind for kind, count in totals.items() if count >= 499}
+
+
 def preflight(board, copies, geometry):
     cli = resolve_kicad_cli()
     if not cli:
@@ -134,15 +142,27 @@ def preflight(board, copies, geometry):
         baseline = _check(cli, before)
         after, verified = _candidate(cli, stack, before, copies, geometry)
         candidate = _check(cli, after)
+        full = _full_lists(baseline) | _full_lists(candidate)
+        blockers = full - {"unconnected_items"}
+        if blockers:
+            raise RuntimeError(
+                "DRC lists too many errors to compare safely: " + ", ".join(sorted(blockers))
+            )
         added = Counter()
         for key, count in (candidate - baseline).items():
-            added[key[0]] += count
+            if key[0] not in full:
+                added[key[0]] += count
         result = {
             "routingVerified": verified,
             "baselineErrors": sum(baseline.values()),
             "candidateErrors": sum(candidate.values()),
             "newErrors": dict(added),
         }
+        if full:
+            result["warnings"] = [
+                "Skipped comparison of unconnected items: KiCad's report may be truncated. "
+                "Check connectivity in KiCad before saving."
+            ]
         if not added:
             current = _snapshot(board, stack)
             for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
