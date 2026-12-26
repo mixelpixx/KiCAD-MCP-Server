@@ -874,21 +874,21 @@ class SchematicHandlersMixin:
                 escaped_fp = self._escape_sexpr_string(str(new_footprint))
                 block_text = re.sub(
                     r'(\(property\s+"Footprint"\s+)' + QUOTED_VALUE_SKIP,
-                    rf'\1"{escaped_fp}"',
+                    lambda m: f'{m.group(1)}"{escaped_fp}"',
                     block_text,
                 )
             if new_value is not None:
                 escaped_v = self._escape_sexpr_string(str(new_value))
                 block_text = re.sub(
                     r'(\(property\s+"Value"\s+)' + QUOTED_VALUE_SKIP,
-                    rf'\1"{escaped_v}"',
+                    lambda m: f'{m.group(1)}"{escaped_v}"',
                     block_text,
                 )
             if new_reference is not None:
                 escaped_r = self._escape_sexpr_string(str(new_reference))
                 block_text = re.sub(
                     r'(\(property\s+"Reference"\s+)' + QUOTED_VALUE_SKIP,
-                    rf'\1"{escaped_r}"',
+                    lambda m: f'{m.group(1)}"{escaped_r}"',
                     block_text,
                 )
                 # Also update the (reference "...") leaves inside the symbol's
@@ -905,7 +905,7 @@ class SchematicHandlersMixin:
                         instances_block = block_text[instances_pos : instances_end + 1]
                         updated_instances = re.sub(
                             r'(\(reference\s+)"' + re.escape(reference) + r'"',
-                            rf'\1"{escaped_r}"',
+                            lambda m: f'{m.group(1)}"{escaped_r}"',
                             instances_block,
                         )
                         block_text = (

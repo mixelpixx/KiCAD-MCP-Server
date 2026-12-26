@@ -3259,7 +3259,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 escaped = self._escape_sexpr_string(str(new_value))
                 block = re.sub(
                     r'(\(property\s+"' + re.escape(name) + r'"\s+)' + QUOTED_VALUE_SKIP,
-                    rf'\1"{escaped}"',
+                    lambda m: f'{m.group(1)}"{escaped}"',
                     block,
                     count=1,
                 )

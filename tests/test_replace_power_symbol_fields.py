@@ -51,7 +51,7 @@ _SCH = """(kicad_sch (version 20250114) (generator "test")
       (property "Value" "GND" (at 0 -3.81 0) (effects (font (size 1.27 1.27))))
       (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
       (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
-      (property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+      (property "Description" "Power symbol creates a global label with name \\"GND\\" , ground"
         (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes))
       )
       (symbol "GND_0_1"
@@ -69,7 +69,7 @@ _SCH = """(kicad_sch (version 20250114) (generator "test")
     (property "Value" "GND" (at 100 103.81 0) (effects (font (size 1.27 1.27))))
     (property "Footprint" "" (at 100 100 0) (effects (font (size 1.27 1.27)) (hide yes)))
     (property "Datasheet" "" (at 100 100 0) (effects (font (size 1.27 1.27)) (hide yes)))
-    (property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+    (property "Description" "Power symbol creates a global label with name \\"GND\\" , ground"
       (at 100 100 0) (effects (font (size 1.27 1.27)) (hide yes))
     )
     (pin "1" (uuid "cccccccc-0000-0000-0000-000000000003"))
@@ -222,3 +222,31 @@ class TestEditSchematicComponentDoesNotSpliceEscapedPropertyValues:
         assert f'(property "Description" "{escape_sexpr_string(GND_DESCRIPTION)}"' in content
         desc_line = next(line for line in content.splitlines() if '"Description"' in line)
         assert "+3V3" not in desc_line, "the old value must not be spliced onto the new one"
+
+
+class TestWritesKeepBackslashes:
+    """The new value goes in through re.sub; a plain replacement string would
+    read its backslashes as template escapes and halve them."""
+
+    @pytest.mark.parametrize("value", ["C:\\new\\table", "D:\\docs\\", "line1\nline2"])
+    @pytest.mark.parametrize("field", ["Value", "Footprint", "Datasheet"])
+    def test_an_existing_field_is_written_as_given(self, tmp_path, monkeypatch, field, value):
+        import kicad_interface
+        from utils.sexpr_format import escape_sexpr_string
+
+        monkeypatch.setattr(kicad_interface, "KICAD_BACKEND", "swig")
+        sch = tmp_path / "test.kicad_sch"
+        sch.write_text(_PLACED_3V3_SCH, encoding="utf-8")
+
+        change = (
+            {"properties": {field: {"value": value}}}
+            if field == "Datasheet"
+            else {field.lower(): value}
+        )
+        result = kicad_interface.KiCADInterface().handle_command(
+            "edit_schematic_component",
+            {"schematicPath": str(sch), "reference": "#PWR01", **change},
+        )
+        assert result["success"] is True, result
+        content = sch.read_text(encoding="utf-8")
+        assert f'(property "{field}" "{escape_sexpr_string(value)}"' in content
