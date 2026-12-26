@@ -635,7 +635,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Copy routing pattern tool
   server.tool(
     "copy_routing_pattern",
-    "Copy routing pattern (traces and vias) from a group of source components to a matching group of target components. The offset is calculated automatically from the position difference between the first source and first target component. Useful for replicating routing between identical circuit blocks.",
+    "Translate routing between matching component groups. Live IPC matches numbered pads, checks DRC on a copy, and rejects unmapped copper. Matching tracks and vias already on the target nets are skipped. Selection covers entire source nets. Check warnings for incomplete connectivity checks. If committed is null, inspect KiCad before retrying. File mode does not remap nets or run DRC.",
     {
       sourceRefs: z
         .array(z.string())
@@ -646,8 +646,15 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
           "References of the target components in same order as sourceRefs (e.g. ['U2', 'R2', 'C2'])",
         ),
       includeVias: z.boolean().optional().describe("Also copy vias (default: true)"),
+      allowSharedNets: z
+        .boolean()
+        .optional()
+        .describe(
+          "Allow entire nets connected to pads outside sourceRefs, including power rails (default false)",
+        ),
       traceWidth: z
         .number()
+        .positive()
         .optional()
         .describe("Override trace width in mm (default: keep original width)"),
     },

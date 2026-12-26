@@ -19,6 +19,13 @@ describe("computeCommandTimeout", () => {
     expect(computeCommandTimeout("get_stackup", {})).toBeGreaterThan(60_000);
   });
 
+  it("reserves time for the live routing commit after preflight", () => {
+    const preflightMs = 3 * 60_000 + 2 * 210_000 + 12_000 + 3_000;
+    expect(computeCommandTimeout("copy_routing_pattern", {}, {})).toBeGreaterThanOrEqual(
+      preflightMs + 120_000,
+    );
+  });
+
   it("allows time for the get_design_rules snapshot", () => {
     expect(computeCommandTimeout("get_design_rules", {})).toBeGreaterThan(60_000);
   });

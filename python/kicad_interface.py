@@ -918,6 +918,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "modify_trace": "_ipc_modify_trace",
         "delete_trace": "_ipc_delete_trace",
         "query_traces": "_ipc_query_traces",
+        "copy_routing_pattern": "_ipc_copy_routing_pattern",
         "get_nets_list": "_ipc_get_nets_list",
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
@@ -1811,7 +1812,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_layer",
         "assign_net_to_class",
         "autoroute",
-        "copy_routing_pattern",
         "create_netclass",
         "edit_component",
         "group_components",
@@ -7319,6 +7319,20 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC delete_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_copy_routing_pattern(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_routing_pattern import copy_live
+
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            target = Path(doc.project.path) / doc.board_filename
+        except Exception as exc:
+            return {"success": False, "message": "No live PCB", "errorDetails": str(exc)}
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and self._normalize_board_path(target) != self._normalize_board_path(pinned):
+            return {"success": False, "message": "The live PCB does not match the pinned board"}
+        return copy_live(board, params)
 
     def _ipc_query_zones(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from kicad_api.base import ConnectionError as IPCConnectionError
