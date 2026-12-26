@@ -955,6 +955,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_board_origin": "_ipc_set_board_origin",
         "get_board_origin": "_ipc_get_board_origin",
         "export_3d": "_ipc_export_3d",
+        "export_dsn": "_ipc_export_dsn",
         # Component commands
         "place_component": "_ipc_place_component",
         "batch_move_components": "_ipc_batch_move_components",
@@ -988,6 +989,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "check_placement_clearance",
         "estimate_airwire_lengths",
         "export_3d",
+        "export_dsn",
         "export_bom",
         "export_gerber",
         "export_pdf",
@@ -1078,6 +1080,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_drc_violations",
         "run_drc",
         "export_3d",
+        "export_dsn",
         "check_courtyard_overlaps",
         "check_clearance",
     }
@@ -1450,6 +1453,18 @@ class KiCADInterface(SchematicHandlersMixin):
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
+            if command == "export_dsn" and getattr(self, "session_backend", None) == "ipc":
+                pin = self._authoritative_board_path()
+                if pin:
+                    if params.get("boardPath") and self._normalize_board_path(
+                        params["boardPath"]
+                    ) != self._normalize_board_path(pin):
+                        return {
+                            "success": False,
+                            "message": "DSN target does not match the pinned board",
+                        }
+                    params = {**params, "boardPath": pin}
+
             # Capture the IPC pin before a downgrade can change the session identity.
             # Keep implicit targets implicit for IPC, but constrain any file retry.
             drc_pin = None
@@ -1500,6 +1515,14 @@ class KiCADInterface(SchematicHandlersMixin):
                 and command in self.IPC_CAPABLE_COMMANDS
                 and self._session_allows_ipc()
             )
+
+            # KiCad 10 has IPC but no `pcb export specctra`. Keep its SWIG path.
+            if ipc_can_serve and command == "export_dsn":
+                version_probe = getattr(self.ipc_backend, "running_kicad_version", None)
+                version = version_probe() if version_probe else None
+                if version and version[:2] < (10, 99):
+                    ipc_can_serve = False
+                    swig_fallback_note = self._LIVE_BOARD_READ_NOTE
 
             # An explicit unrelated PCB is a CLI file read, not a live preview.
             if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
@@ -1562,6 +1585,20 @@ class KiCADInterface(SchematicHandlersMixin):
                 logger.warning(
                     f"IPC handler not available for {command}, falling back to SWIG (deprecated)"
                 )
+
+            # A CLI-only worker cannot load a SWIG board. An explicit saved-file
+            # export in that case must not change the session or need pcbnew.
+            if (
+                command == "export_dsn"
+                and params.get("boardPath")
+                and self.board is None
+                and sys.modules.get("pcbnew") is None
+            ):
+                from commands.specctra import export_specctra
+
+                result = export_specctra(Path(params["boardPath"]).absolute(), params)
+                result.update(_backend="cli", _realtime=False)
+                return result
 
             # A boardPath that is not the loaded board is loaded first, for the
             # whole interface, so every handler works on the board the caller named.
@@ -1846,7 +1883,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "audit_via_nets",
         "export_3d_cli",
         "export_drill",
-        "export_dsn",
         "export_gencad",
         "export_gerber_single",
         "export_gerbers",
@@ -7431,6 +7467,35 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_export_dsn(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.specctra import export_specctra
+
+        try:
+            api = self.ipc_board_api
+            active = api.get_open_board_path()
+            if not active:
+                from kipy.proto.common.types import DocumentType
+
+                if len(api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)) == 0:
+                    return self._ipc_no_open_board()
+                return {"success": False, "message": "Cannot identify the open PCB"}
+            target = self._normalize_board_path(active)
+            for path in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if path and self._normalize_board_path(path) != target:
+                    return {"success": False, "message": "DSN target does not match the live PCB"}
+            board = api._get_board()
+            doc = board.document
+            source = Path(doc.project.path) / doc.board_filename
+            if self._normalize_board_path(source) != target:
+                return {"success": False, "message": "Cached IPC board differs from the active PCB"}
+            return export_specctra(source, params, board)
+        except Exception as exc:
+            return {"success": False, "message": "DSN export failed", "errorDetails": str(exc)}
 
     def _ipc_export_3d(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from commands.export import ExportCommands

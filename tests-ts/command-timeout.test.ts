@@ -15,6 +15,10 @@ describe("computeCommandTimeout", () => {
     expect(JLCPCB_DOWNLOAD_TIMEOUT_MS).toBeGreaterThan(LONG_COMMAND_TIMEOUT_MS);
   });
 
+  it("allows a snapshot and the Specctra CLI export to finish", () => {
+    expect(computeCommandTimeout("export_dsn", {}, {})).toBeGreaterThan(60_000 + 360_000);
+  });
+
   it("allows a full board snapshot plus parsing for get_stackup", () => {
     expect(computeCommandTimeout("get_stackup", {})).toBeGreaterThan(60_000);
   });

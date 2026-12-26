@@ -2098,15 +2098,16 @@ class FreeroutingCommands:
         return response
 
     def export_dsn(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Export the board to Specctra DSN format only."""
+        """Export an in-memory KiCad 10 board or a named file without SWIG."""
         try:
             import pcbnew
         except ImportError:
-            return {
-                "success": False,
-                "message": "pcbnew not available",
-                "errorDetails": "KiCAD Python API is required",
-            }
+            from commands.specctra import export_specctra
+
+            filename = params.get("boardPath") or (self.board and self.board.GetFileName())
+            if not filename:
+                return {"success": False, "message": "No board is loaded"}
+            return export_specctra(Path(filename).absolute(), params)
 
         if not self.board:
             return {
@@ -2116,6 +2117,10 @@ class FreeroutingCommands:
             }
 
         board_path = params.get("boardPath") or self.board.GetFileName()
+        if params.get("boardPath") and os.path.normcase(
+            str(Path(board_path).resolve())
+        ) != os.path.normcase(str(Path(self.board.GetFileName()).resolve())):
+            return {"success": False, "message": "DSN target does not match the loaded board"}
         output_path = params.get("outputPath")
 
         if not output_path:
