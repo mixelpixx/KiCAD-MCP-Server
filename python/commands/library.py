@@ -104,7 +104,7 @@ class LibraryManager:
         seen.add(os.path.realpath(table_path))
         path_vars = _vars if _vars is not None else self._path_vars()
         try:
-            with open(table_path, "r") as f:
+            with open(table_path, "r", encoding="utf-8") as f:
                 content = f.read()
 
             # Simple regex-based parser for lib entries. Name, type, and URI

@@ -126,6 +126,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
   The board size used to include every drawing; it now uses Edge.Cuts shapes
   at board level and inside footprints, as KiCad does (#692).
+- **Non-ASCII footprint libraries load on Windows.** `fp-lib-table` was read with
+  the locale encoding, so a non-ASCII name or path was garbled, and some characters
+  dropped every library in the table. It is now read as UTF-8.
+
 - **Live edits no longer go to the file while KiCad is busy.** When KiCad
   stopped answering for a few seconds, for example behind a dialog, `route_trace`
   and other live-board tools edited the file on disk and reported success. KiCad's
