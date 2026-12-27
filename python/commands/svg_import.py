@@ -134,6 +134,9 @@ def _parse_path_tokens(tokens: List[str]) -> List[Polygon]:
         """Approximate SVG arc as polygon points (endpoint parameterization → centre)."""
         if rx == 0 or ry == 0:
             return [(x2, y2)]
+        if (x1, y1) == (x2, y2):
+            # The specification leaves out an arc that ends where it starts.
+            return []
         phi = math.radians(phi_deg)
         cos_phi, sin_phi = math.cos(phi), math.sin(phi)
         dx, dy = (x1 - x2) / 2, (y1 - y2) / 2
@@ -186,7 +189,9 @@ def _parse_path_tokens(tokens: List[str]) -> List[Polygon]:
             "+-"
         ).isdigit() or re.match(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$", tok):
             # implicit repeat of last command
-            pass
+            if cmd in ("Z", "z"):
+                # z takes no numbers, so repeating it would never move past this one.
+                raise ValueError(f"Invalid SVG path: expected a command after z at {tok!r}")
         else:
             cmd = tok
             i += 1

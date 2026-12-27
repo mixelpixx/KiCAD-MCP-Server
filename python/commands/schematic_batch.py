@@ -398,7 +398,9 @@ class SchematicBatchCommands:
                     else (fd if fd is not None else default)
                 )
 
-            old_value = _field_value("Value", new_type)
+            # A power symbol's Value and Description name its net: keep the new ones.
+            is_power_swap = new_library.strip().lower() == "power"
+            old_value = new_type if is_power_swap else _field_value("Value", new_type)
             old_footprint = _field_value("Footprint", "")
 
             loader.add_component(
@@ -414,9 +416,12 @@ class SchematicBatchCommands:
                 project_path=derived_project_path,
             )
 
+            skip_restore = {"Reference", "Value", "Footprint"}
+            if is_power_swap:
+                skip_restore.add("Description")
             fields_to_restore = {}
             for fname, fdata in old_fields.items():
-                if fname in ("Reference", "Value", "Footprint"):
+                if fname in skip_restore:
                     continue
                 fields_to_restore[fname] = (
                     fdata.get("value", "") if isinstance(fdata, dict) else str(fdata)

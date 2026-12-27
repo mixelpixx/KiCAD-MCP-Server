@@ -17,19 +17,18 @@ from commands.routing import (
     resolve_board_net_name,
     set_net_class_in_memory,
 )
-from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
+from utils.drc import DrcRunner, drc_target_matches
 from utils.kicad_dru import (
     build_layer_constraint_rule,
     persist_layer_constraint_rule,
     resolve_dru_path,
     rule_name_for_layer,
 )
-from utils.subprocess_flags import windows_no_console_flags
 
 logger = logging.getLogger("kicad_interface")
 
 
-class DesignRuleCommands:
+class DesignRuleCommands(DrcRunner):
     """Handles design rule checking and configuration"""
 
     def __init__(self, board: Optional[pcbnew.BOARD] = None):
@@ -741,334 +740,19 @@ class DesignRuleCommands:
         return math.hypot(dx, dy)
 
     def run_drc(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Run Design Rule Check using kicad-cli"""
-        import json
-        import platform
-        import shutil
-        import subprocess
-        import tempfile
-
+        if not self.board:
+            return dict(
+                success=False,
+                message="No board is loaded",
+                errorDetails="Load or create a board first",
+            )
         try:
-            if not self.board:
-                return {
-                    "success": False,
-                    "message": "No board is loaded",
-                    "errorDetails": "Load or create a board first",
-                }
-
-            report_path = params.get("reportPath")
-            # Caller-overridable timeout (seconds). Defaults to 600s for big boards
-            # but smaller MCP transport budgets (e.g. 120s) can lower it explicitly.
-            try:
-                timeout_sec = int(params.get("timeoutSec", 600))
-            except (TypeError, ValueError):
-                timeout_sec = 600
-            timeout_sec = max(10, min(timeout_sec, 1800))  # clamp to [10, 1800]
-
-            # Get the board file path
             board_file = self.board.GetFileName()
-            if not board_file or not os.path.exists(board_file):
-                return {
-                    "success": False,
-                    "message": "Board file not found",
-                    "errorDetails": "Cannot run DRC without a saved board file",
-                }
-
-            # Find kicad-cli executable
-            kicad_cli = self._find_kicad_cli()
-            if not kicad_cli:
-                return {
-                    "success": False,
-                    "message": kicad_cli_not_found_message(),
-                }
-
-            # Create temporary JSON output file
-            with tempfile.NamedTemporaryFile(
-                mode="w", newline="", suffix=".json", delete=False
-            ) as tmp:
-                json_output = tmp.name
-
-            try:
-                # Build command
-                cmd = [
-                    kicad_cli,
-                    "pcb",
-                    "drc",
-                    "--format",
-                    "json",
-                    "--output",
-                    json_output,
-                    "--units",
-                    "mm",
-                ]
-                refill_requested = bool(params.get("refillZones", True))
-                refill_supported = (
-                    self._cli_supports_refill(kicad_cli) if refill_requested else False
-                )
-                drc_flags = self._drc_flags(params, refill_supported)
-                cmd += drc_flags
-                cmd.append(board_file)
-
-                logger.info(f"Running DRC command (timeout={timeout_sec}s): {' '.join(cmd)}")
-
-                # Run DRC. subprocess.run kills the child on TimeoutExpired.
-                result = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_sec,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=windows_no_console_flags(),
-                )
-
-                if result.returncode != 0:
-                    details = self._cli_error_details(result)
-                    logger.error(f"DRC command failed: {details}")
-                    return {
-                        "success": False,
-                        "message": "DRC command failed",
-                        "errorDetails": details,
-                    }
-
-                notes = []
-                warnings = []
-                zones_refilled = refill_requested and refill_supported
-                if zones_refilled:
-                    notes.append(
-                        "Zones were refilled for this check only; the refilled copper was not "
-                        "saved. Exports plot the saved fills, so run refill_zones and save the "
-                        "board before exporting."
-                    )
-                elif refill_requested:
-                    notes.append(
-                        "This kicad-cli has no --refill-zones (it arrived in KiCad 10), so DRC "
-                        "checked the zone fills saved in the board file."
-                    )
-                if params.get("schematicParity", False):
-                    sch = os.path.splitext(board_file)[0] + ".kicad_sch"
-                    out = (result.stdout or "") + (result.stderr or "")
-                    if "Failed to fetch schematic netlist" in out or not os.path.exists(sch):
-                        warnings.append(
-                            "Schematic parity did not run: kicad-cli could not load the "
-                            f"schematic ({os.path.basename(sch)} next to the board). Zero parity "
-                            "issues here does not mean board and schematic agree."
-                        )
-
-                # Read JSON output
-                with open(json_output, "r", encoding="utf-8") as f:
-                    drc_data = json.load(f)
-
-                violations, violation_counts, severity_counts, category_counts = (
-                    self._parse_drc_report(drc_data)
-                )
-
-                # Determine where to save the violations file
-                board_dir = os.path.dirname(board_file)
-                board_name = os.path.splitext(os.path.basename(board_file))[0]
-                violations_file = os.path.join(board_dir, f"{board_name}_drc_violations.json")
-
-                # Always save violations to JSON file (for large result sets)
-                with open(violations_file, "w", encoding="utf-8", newline="") as f:
-                    json.dump(
-                        {
-                            "board": board_file,
-                            "timestamp": drc_data.get("date", "unknown"),
-                            "total_violations": len(violations),
-                            "violation_counts": violation_counts,
-                            "severity_counts": severity_counts,
-                            "category_counts": category_counts,
-                            "violations": violations,
-                        },
-                        f,
-                        indent=2,
-                    )
-
-                # Save text report if requested
-                if report_path:
-                    report_path = os.path.abspath(os.path.expanduser(report_path))
-                    report_dir = os.path.dirname(report_path)
-                    if report_dir:
-                        os.makedirs(report_dir, exist_ok=True)
-                    cmd_report = [
-                        kicad_cli,
-                        "pcb",
-                        "drc",
-                        "--format",
-                        "report",
-                        "--output",
-                        report_path,
-                        "--units",
-                        "mm",
-                        *drc_flags,
-                        board_file,
-                    ]
-                    report_result = subprocess.run(
-                        cmd_report,
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout_sec,
-                        stdin=subprocess.DEVNULL,
-                        creationflags=windows_no_console_flags(),
-                    )
-                    if report_result.returncode != 0:
-                        details = self._cli_error_details(report_result)
-                        logger.error(f"DRC report export failed: {details}")
-                        return {
-                            "success": False,
-                            "message": "DRC report export failed",
-                            "errorDetails": details,
-                        }
-
-                # Return summary only (not full violations list)
-                return {
-                    "success": True,
-                    "message": f"Found {len(violations)} DRC violations",
-                    "summary": {
-                        "total": len(violations),
-                        "by_severity": severity_counts,
-                        "by_type": violation_counts,
-                        "by_category": category_counts,
-                    },
-                    "zonesRefilled": zones_refilled,
-                    "notes": notes,
-                    "warnings": warnings,
-                    "violationsFile": violations_file,
-                    "reportPath": report_path if report_path else None,
-                }
-
-            finally:
-                # Clean up temp JSON file
-                if os.path.exists(json_output):
-                    os.unlink(json_output)
-
-        except subprocess.TimeoutExpired:
-            logger.error(f"DRC command timed out after {timeout_sec}s")
-            return {
-                "success": False,
-                "message": "DRC command timed out",
-                "errorDetails": (
-                    f"Command took longer than {timeout_sec} seconds; "
-                    "raise timeoutSec param for very large boards"
-                ),
-            }
-        except Exception as e:
-            logger.error(f"Error running DRC: {str(e)}")
-            return {
-                "success": False,
-                "message": "Failed to run DRC",
-                "errorDetails": str(e),
-            }
-
-    # kicad-cli's JSON report keeps three lists. Only "violations" was read before, so a
-    # board with missing connections or schematic mismatches reported none of them.
-    DRC_REPORT_CATEGORIES = ("violations", "unconnected_items", "schematic_parity")
-
-    _refill_support: Dict[str, bool] = {}
-
-    @classmethod
-    def _cli_supports_refill(cls, kicad_cli: str) -> bool:
-        """Whether this kicad-cli's ``pcb drc`` has ``--refill-zones`` (KiCad 10+), cached per path."""
-        if kicad_cli not in cls._refill_support:
-            import subprocess
-
-            try:
-                h = subprocess.run(
-                    [kicad_cli, "pcb", "drc", "--help"],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=windows_no_console_flags(),
-                )
-                cls._refill_support[kicad_cli] = "--refill-zones" in (h.stdout or "") + (
-                    h.stderr or ""
-                )
-            except Exception:
-                cls._refill_support[kicad_cli] = False
-        return cls._refill_support[kicad_cli]
-
-    @staticmethod
-    def _cli_error_details(result) -> str:
-        """kicad-cli prints argument errors on stdout; return stderr, or stdout's tail when empty."""
-        err = (result.stderr or "").strip()
-        if err:
-            return err
-        return "\n".join((result.stdout or "").strip().splitlines()[-20:])
-
-    @staticmethod
-    def _drc_flags(params: Dict[str, Any], refill_supported: bool = True) -> list:
-        """kicad-cli flags from run_drc params.
-
-        ``refillZones`` (default True) matches the DRC dialog's default "Refill all zones
-        before performing DRC". Without it a board whose fills are stale reports clearance
-        errors against copper that a refill would move, and misses ones it would create.
-        It is only passed when this kicad-cli supports it (KiCad 10+).
-        ``schematicParity`` (default False) adds the schematic-vs-board check; it needs the
-        project's schematic next to the board.
-        ``includeWarnings`` (default True, from the JSON-RPC schema): False passes
-        ``--severity-error`` so only errors are reported; kicad-cli reports errors
-        and warnings by default.
-        """
-        flags = []
-        if params.get("refillZones", True) and refill_supported:
-            flags.append("--refill-zones")
-        if params.get("schematicParity", False):
-            flags.append("--schematic-parity")
-        if params.get("includeWarnings", True) is False:
-            flags.append("--severity-error")
-        return flags
-
-    @classmethod
-    def _parse_drc_report(cls, drc_data: Dict[str, Any]):
-        """Flatten a kicad-cli DRC JSON report.
-
-        Returns (violations, counts_by_type, counts_by_severity, counts_by_category). Each
-        violation keeps its ``category`` and the ``items`` it names (description, uuid, pos),
-        so a caller can tell WHAT is shorted or unconnected, not only where.
-        """
-        violations = []
-        violation_counts: Dict[str, int] = {}
-        severity_counts = {"error": 0, "warning": 0, "info": 0}
-        category_counts: Dict[str, int] = {}
-        for category in cls.DRC_REPORT_CATEGORIES:
-            for violation in drc_data.get(category, []) or []:
-                vtype = violation.get("type", "unknown")
-                vseverity = violation.get("severity", "error")
-                items = violation.get("items", []) or []
-                loc_x, loc_y = 0, 0
-                if items and "pos" in items[0]:
-                    loc_x = items[0]["pos"].get("x", 0)
-                    loc_y = items[0]["pos"].get("y", 0)
-                violations.append(
-                    {
-                        "type": vtype,
-                        "severity": vseverity,
-                        "category": category,
-                        "message": violation.get("description", ""),
-                        "location": {"x": loc_x, "y": loc_y, "unit": "mm"},
-                        "items": [
-                            {
-                                "description": it.get("description", ""),
-                                "uuid": it.get("uuid"),
-                                "pos": it.get("pos"),
-                            }
-                            for it in items
-                        ],
-                    }
-                )
-                violation_counts[vtype] = violation_counts.get(vtype, 0) + 1
-                if vseverity in severity_counts:
-                    severity_counts[vseverity] += 1
-                category_counts[category] = category_counts.get(category, 0) + 1
-        return violations, violation_counts, severity_counts, category_counts
-
-    def _find_kicad_cli(self) -> Optional[str]:
-        """Find kicad-cli executable via the centralized resolver.
-
-        Resolution order: $KICAD_CLI override -> next to the running interpreter
-        (KiCad's bundled python bin/) -> PATH -> known per-OS install locations.
-        """
-        return resolve_kicad_cli()
+            if not drc_target_matches(board_file, params):
+                return dict(success=False, message="DRC target does not match the loaded board")
+            return self.run_file(board_file, params)
+        except Exception as exc:
+            return dict(success=False, message="Failed to run DRC", errorDetails=str(exc))
 
     def get_drc_violations(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -1091,7 +775,8 @@ class DesignRuleCommands:
             severity = params.get("severity", "all")
 
             # Run DRC using kicad-cli (this saves violations to JSON file)
-            drc_result = self.run_drc({})
+            target = {key: params[key] for key in ("boardPath", "pcbPath") if key in params}
+            drc_result = self.run_drc(target)
 
             if not drc_result.get("success"):
                 return drc_result  # Return the error from run_drc

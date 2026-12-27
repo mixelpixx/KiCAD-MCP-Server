@@ -113,6 +113,19 @@ def test_the_read_list_names_ipc_capable_commands():
     assert not KiCADInterface._IPC_BOARD_READS & KiCADInterface._BOARD_MUTATING_COMMANDS
 
 
+@pytest.mark.parametrize(
+    "command", sorted(KiCADInterface.FILE_ANSWERABLE_READS - {"set_board_origin"})
+)
+def test_read_can_fall_back_after_confirmed_absence(iface, command):
+    iface.ipc_backend.open_board = None
+    handler = MagicMock(return_value=iface._ipc_no_open_board())
+    setattr(iface, iface.IPC_CAPABLE_COMMANDS[command], handler)
+    result = iface.handle_command(command, {})
+    handler.assert_called_once()
+    assert result["success"] and result["_backend"] == "swig", result
+    assert iface.file_calls == [command]
+
+
 @pytest.mark.parametrize("command", LIVE)
 def test_busy_kicad_stops_the_command(iface, command):
     iface.ipc_backend.connected = False
@@ -130,9 +143,18 @@ def test_busy_kicad_stops_an_edit_without_an_ipc_route(iface, command):
     assert result["boardOpenInKicad"] is True
 
 
+def test_a_preview_of_another_file_works_while_busy(iface, tmp_path):
+    iface.ipc_backend.connected = False
+    _nothing_done(iface, iface.handle_command("get_board_2d_view", {"pcbPath": str(iface.file)}))
+    other = {"pcbPath": str(tmp_path / "other.kicad_pcb")}
+    assert iface.handle_command("get_board_2d_view", other)["success"] is True
+    assert iface.file_calls == ["get_board_2d_view"] and iface.live_calls == []
+    assert iface.session_backend == "ipc"
+
+
 def test_a_file_read_while_busy_says_what_it_read(iface):
     iface.ipc_backend.connected = False
-    result = iface.handle_command("get_board_extents", {})
+    result = iface.handle_command("export_gerbers", {})
     assert result["success"] is True
     assert "not the board open in the KiCad editor" in result["_backend_note"]
     assert iface.session_backend == "ipc"
