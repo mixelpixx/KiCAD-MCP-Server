@@ -3,9 +3,7 @@ Board layer command implementations for KiCAD interface
 """
 
 import logging
-from typing import Any, Dict, Optional
-
-import pcbnew
+from typing import Any, Dict
 
 logger = logging.getLogger("kicad_interface")
 
@@ -13,7 +11,7 @@ logger = logging.getLogger("kicad_interface")
 class BoardLayerCommands:
     """Handles board layer operations"""
 
-    def __init__(self, board: Optional[pcbnew.BOARD] = None):
+    def __init__(self, board: Any = None):
         """Initialize with optional board instance"""
         self.board = board
 
@@ -43,6 +41,8 @@ class BoardLayerCommands:
                     "message": "No board is loaded",
                     "errorDetails": "Load or create a board first",
                 }
+
+            import pcbnew
 
             name = params.get("name")
             layer_type = params.get("type")
@@ -224,17 +224,16 @@ class BoardLayerCommands:
                 }
 
             layers = []
-            for layer_id in range(pcbnew.PCB_LAYER_ID_COUNT):
-                if self.board.IsLayerEnabled(layer_id):
-                    layers.append(
-                        {
-                            "name": self.board.GetLayerName(layer_id),
-                            "type": self._get_layer_type_name(self.board.GetLayerType(layer_id)),
-                            "id": layer_id,
-                            # Note: isActive removed - GetActiveLayer() doesn't exist in KiCAD 9.0
-                            # Active layer is a UI concept not applicable to headless scripting
-                        }
-                    )
+            for layer_id in sorted(self.board.GetEnabledLayers().Seq()):
+                layers.append(
+                    {
+                        "name": self.board.GetLayerName(layer_id),
+                        "type": self._get_layer_type_name(self.board.GetLayerType(layer_id)),
+                        "id": layer_id,
+                        # Note: isActive removed - GetActiveLayer() doesn't exist in KiCAD 9.0
+                        # Active layer is a UI concept not applicable to headless scripting
+                    }
+                )
 
             return {"success": True, "layers": layers}
 
@@ -244,6 +243,8 @@ class BoardLayerCommands:
 
     def _get_layer_type(self, type_name: str) -> int:
         """Convert layer type name to KiCAD layer type constant"""
+        import pcbnew
+
         type_map = {
             "copper": pcbnew.LT_SIGNAL,
             "technical": pcbnew.LT_SIGNAL,
@@ -254,11 +255,5 @@ class BoardLayerCommands:
 
     def _get_layer_type_name(self, type_id: int) -> str:
         """Convert KiCAD layer type constant to name"""
-        type_map = {
-            pcbnew.LT_SIGNAL: "signal",
-            pcbnew.LT_POWER: "power",
-            pcbnew.LT_MIXED: "mixed",
-            pcbnew.LT_JUMPER: "jumper",
-        }
-        # Note: LT_USER was removed in KiCAD 9.0
-        return type_map.get(type_id, "unknown")
+        # Legacy KiCad LAYER_T values, not IPC BoardLayer IDs.
+        return {0: "signal", 1: "power", 2: "mixed", 3: "jumper"}.get(type_id, "unknown")

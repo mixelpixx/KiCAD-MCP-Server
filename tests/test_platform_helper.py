@@ -261,6 +261,40 @@ class TestAddKicadToPythonPath:
         assert PlatformHelper.add_kicad_to_python_path() is False
         assert sys.path == [str(self.SYSTEM), "/venv/site-packages"]
 
+    @staticmethod
+    def _windows_install(monkeypatch, tmp_path, dll):
+        """A stub Windows KiCad install shipping *dll*, as the only install."""
+        root = tmp_path / "KiCad" / "10.0"
+        site_packages = root / "bin" / "Lib" / "site-packages"
+        site_packages.mkdir(parents=True)
+        (root / "bin" / "python3.dll").touch()
+        if dll:
+            (root / "bin" / dll).touch()
+        monkeypatch.setattr(PlatformHelper, "is_windows", staticmethod(lambda: True))
+        monkeypatch.setattr("utils.kicad_roots.kicad_install_roots", lambda: [root])
+        monkeypatch.setattr(sys, "path", ["/venv/site-packages"])
+        return str(site_packages)
+
+    def test_windows_install_with_matching_python_is_added(self, monkeypatch, tmp_path):
+        dll = f"python{sys.version_info[0]}{sys.version_info[1]}.dll"
+        site_packages = self._windows_install(monkeypatch, tmp_path, dll)
+
+        assert PlatformHelper.add_kicad_to_python_path() is True
+        assert sys.path == [site_packages, "/venv/site-packages"]
+
+    def test_windows_install_with_another_python_is_skipped(self, monkeypatch, tmp_path):
+        dll = f"python{sys.version_info[0]}{sys.version_info[1] + 1}.dll"
+        self._windows_install(monkeypatch, tmp_path, dll)
+
+        assert PlatformHelper.add_kicad_to_python_path() is False
+        assert sys.path == ["/venv/site-packages"]
+
+    def test_windows_install_with_unknown_python_is_added(self, monkeypatch, tmp_path):
+        site_packages = self._windows_install(monkeypatch, tmp_path, None)
+
+        assert PlatformHelper.add_kicad_to_python_path() is True
+        assert sys.path == [site_packages, "/venv/site-packages"]
+
     @pytest.mark.parametrize(
         "path, shared",
         [

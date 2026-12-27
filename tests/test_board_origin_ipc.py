@@ -203,8 +203,13 @@ def test_get_after_board_switch_reads_requested_file(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["busy", "getter", "switched", "offline", "missing_api", "ok"])
-def test_pinned_origin_never_writes_behind_kicad(tmp_path, mode):
+def test_pinned_origin_never_writes_behind_kicad(tmp_path, mode, monkeypatch):
+    import kicad_interface
     from commands.board.origin import BoardOriginCommands
+
+    monkeypatch.setattr(
+        kicad_interface.KiCADProcessManager, "is_running", staticmethod(lambda: True)
+    )
 
     path = tmp_path / "open.kicad_pcb"
     original = b"(kicad_pcb (setup))\n"

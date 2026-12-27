@@ -168,8 +168,7 @@ def test_a_failed_move_does_not_warn():
 
 
 def test_a_handler_that_fell_back_to_swig_does_not_warn():
-    # set_footprint_type falls back to the SWIG copy when the proto update fails;
-    # that path never went through UpdateItems.
+    # A reply tagged swig never went through UpdateItems.
     iface = _make_iface()
     iface._ipc_set_footprint_type = MagicMock(  # type: ignore[method-assign]
         return_value={"success": True, "_backend": "swig"}

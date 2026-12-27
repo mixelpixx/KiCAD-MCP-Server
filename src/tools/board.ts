@@ -205,7 +205,7 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
 
   server.tool(
     "get_stackup",
-    "Read the stackup from the saved board file, not the board open in memory. Returns each copper, dielectric, mask, and silk entry with its thickness in millimetres. A thickness the stackup editor has locked is returned as thicknessMm plus thicknessLocked. Layer names are the names stored on the board, so a renamed layer such as 'Top Side' is returned beside the canonical F.Cu name. If an earlier save was refused, the file can be older than the session. Pass expected to compare those rows with a recipe in the same call; thicknessToleranceMm defaults to 0.001 mm and epsilonTolerance defaults to 0.01.",
+    "Read the stackup from the board open in KiCad, including unsaved changes, or from the saved board file otherwise. Returns each copper, dielectric, mask, and silk entry with its thickness in millimetres. A thickness the stackup editor has locked is returned as thicknessMm plus thicknessLocked. Layer names are the names stored on the board, so a renamed layer such as 'Top Side' is returned beside the canonical F.Cu name. Pass expected to compare those rows with a recipe in the same call; thicknessToleranceMm defaults to 0.001 mm and epsilonTolerance defaults to 0.01.",
     {
       expected: z
         .array(
@@ -453,15 +453,19 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
           unit: z.enum(["mm", "mil", "inch"]).describe("Unit of measurement"),
         })
         .describe("Position of the mounting hole"),
-      diameter: z.number().describe("Diameter of the hole"),
-      padDiameter: z.number().optional().describe("Optional diameter of the pad around the hole"),
+      diameter: z.number().describe("Diameter of the hole in mm"),
+      padDiameter: z.number().optional().describe("Optional pad diameter in mm"),
+      plated: z.boolean().optional().describe("Use a plated through hole (default false)"),
+      footprintLibId: z.string().optional().describe("Footprint library:name"),
     },
-    async ({ position, diameter, padDiameter }) => {
+    async ({ position, diameter, padDiameter, plated, footprintLibId }) => {
       logger.debug(`Adding mounting hole at (${position.x},${position.y}) ${position.unit}`);
       const result = await callKicadScript("add_mounting_hole", {
         position,
         diameter,
         padDiameter,
+        plated,
+        footprintLibId,
       });
 
       return {

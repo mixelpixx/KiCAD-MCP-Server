@@ -62,7 +62,7 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "get_design_rules",
-    "Return the current PCB design rules (clearance, track width, via sizes, courtyard settings).",
+    "Return PCB design limits in mm. Over IPC, trackWidth, viaDiameter and viaDrill come from the Default netclass, not temporary router selections.",
     {},
     async () => {
       logger.debug("Getting design rules");
@@ -77,7 +77,7 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "run_drc",
-    "Run the KiCAD Design Rule Check (DRC) on the current PCB and return violations, including unconnected items (unrouted connections) and, on request, schematic-parity issues. Each violation in the saved file lists the items it names (description, uuid, position). Zones are refilled first by default, as in KiCad's DRC dialog. Optionally save the report to a file.",
+    "Run the KiCAD Design Rule Check (DRC) on the current PCB and return violations, including unconnected items (unrouted connections) and, on request, schematic-parity issues. Each violation in the saved file lists the items it names (description, uuid, position). Zones are refilled first by default, as in KiCad's DRC dialog. Optionally save the report to a file. IPC checks a temporary copy including unsaved PCB edits. Schematic parity and custom rules use saved files.",
     {
       reportPath: z.string().optional().describe("Optional path to save the DRC report"),
       refillZones: z
@@ -216,7 +216,7 @@ One rule is written per pair of classes, plus one per class against all other ne
   // ------------------------------------------------------
   server.tool(
     "check_clearance",
-    "Check the actual clearance between two PCB items (track, via, pad, zone or component) and report whether it meets the design rules.",
+    "Estimate the gap between two axis-aligned bounding boxes against the board minimum, not full DRC. Supply item UUIDs or component references.",
     {
       item1: z
         .object({
@@ -232,7 +232,7 @@ One rule is written per pair of classes, plus one per class against all other ne
               unit: z.enum(["mm", "mil", "inch"]).optional(),
             })
             .optional()
-            .describe("Position to check (if ID not provided)"),
+            .describe("Reserved; position lookup is not supported"),
         })
         .describe("First item to check"),
       item2: z
@@ -249,7 +249,7 @@ One rule is written per pair of classes, plus one per class against all other ne
               unit: z.enum(["mm", "mil", "inch"]).optional(),
             })
             .optional()
-            .describe("Position to check (if ID not provided)"),
+            .describe("Reserved; position lookup is not supported"),
         })
         .describe("Second item to check"),
     },
@@ -292,7 +292,7 @@ One rule is written per pair of classes, plus one per class against all other ne
   // ------------------------------------------------------
   server.tool(
     "get_drc_violations",
-    "Return the list of current DRC violations on the PCB, optionally filtered by severity (error, warning).",
+    "Run a fresh DRC and return PCB violations, optionally filtered by severity (error, warning).",
     {
       severity: z
         .enum(["error", "warning", "all"])

@@ -115,6 +115,31 @@ class TestSkipVariant:
         assert m is not None and m.group(2) == "42"
 
 
+class TestPropertyValueSubstitutionSitesAreConverted:
+    """Same bug (#336), other half: writers that SUBSTITUTE a property's
+    quoted value wholesale (``re.sub(..., new_value, ...)``) don't capture it
+    in a group, so the ``"([^"]*)"`` grep above misses them. They matched
+    ``"[^"]*"`` instead, which still stops at an escaped quote and splices
+    the new value into the old one -- the actual replace_schematic_component
+    corruption (power:GND -> power:+3V3, both Descriptions hold a \\" )."""
+
+    CONVERTED = [
+        "commands/schematic_handlers.py",  # Footprint/Value/Reference/fieldPositions
+        "commands/datasheet_manager.py",
+        "kicad_interface.py",  # _set_property_in_block
+    ]
+
+    @pytest.mark.parametrize("relpath", CONVERTED)
+    def test_no_naive_substitution_pattern_remains(self, relpath):
+        path = Path(__file__).parent.parent / "python" / relpath
+        source = path.read_text(encoding="utf-8")
+        offenders = [line for line in source.splitlines() if '"[^"]*"' in line]
+        assert not offenders, (
+            f"{relpath} still substitutes a property value with a non-escape-aware "
+            f"pattern. Use QUOTED_VALUE_SKIP. Offenders: {offenders}"
+        )
+
+
 class TestCallSitesAreConverted:
     """A grep-style guard: the naive pattern must not come back in the modules
     that read user-controlled property values."""

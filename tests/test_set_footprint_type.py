@@ -408,23 +408,20 @@ class TestSetFootprintTypeIpc:
         result = iface._ipc_set_footprint_type({"reference": "R1", "type": "bad_type"})
         assert result["success"] is False
 
-    def test_ipc_fallback_to_swig_on_proto_error(self):
-        """When kipy proto import fails, the handler must fall back to the SWIG path."""
+    def test_ipc_error_does_not_edit_the_swig_copy(self):
+        """KiCad holds the board: a failed IPC write must not change the server's copy."""
         iface = _make_ipc_iface()
         target_fp = _make_kipy_fp_mock("R1")
         board_mock = iface.ipc_board_api._get_board.return_value
         board_mock.get_footprints.return_value = [target_fp]
         iface.board = MagicMock()  # SWIG board available
 
-        swig_result = {"success": True, "component": {"reference": "R1", "type": "smd"}}
-        iface.component_commands.set_footprint_type.return_value = swig_result
-
         with patch.dict(sys.modules, {"kipy.proto.board.board_types_pb2": None}):
             result = iface._ipc_set_footprint_type({"reference": "R1", "type": "smd"})
 
-        iface.component_commands.set_footprint_type.assert_called_once()
-        assert result["success"] is True
-        assert result.get("_backend") == "swig"
+        iface.component_commands.set_footprint_type.assert_not_called()
+        assert result["success"] is False
+        assert result["errorDetails"]
 
     def test_ipc_response_includes_backend_marker(self):
         """Successful IPC response must carry _backend: 'ipc'."""

@@ -10,6 +10,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "python"))
 
 from commands import schematic_batch as sb  # noqa: E402
@@ -454,6 +456,118 @@ class TestReplaceFieldRestore:
         assert len(edit_calls) == 1
         assert edit_calls[0]["reference"] == "D1"
         assert edit_calls[0]["properties"]["Description"] == {"value": "OLD DESC"}
+
+
+class TestReplaceFailureKeepsComponent:
+    """A replace that cannot place the new symbol must leave the old one in the file.
+
+    The old symbol is cut out of the file before the new one is looked up, so a
+    misspelled newSymbol used to delete the component and its fields."""
+
+    _LIB = """(kicad_symbol_lib (version 20231120) (generator "test")
+  (symbol "D_Zener" (in_bom yes) (on_board yes)
+    (property "Reference" "D" (at 0 2.54 0))
+    (property "Value" "D_Zener" (at 0 -2.54 0))
+    (symbol "D_Zener_1_1"
+      (pin passive line (at -3.81 0 0) (length 2.54) (name "K") (number "1"))
+      (pin passive line (at 3.81 0 180) (length 2.54) (name "A") (number "2"))
+    )
+  )
+)
+"""
+
+    @staticmethod
+    def _replace(tmp_path, new_symbol, content):
+        sch = tmp_path / "board.kicad_sch"
+        sch.write_bytes(content)
+        (tmp_path / "board.kicad_pro").write_text("{}", encoding="utf-8")
+        (tmp_path / "Mine.kicad_sym").write_text(
+            TestReplaceFailureKeepsComponent._LIB, encoding="utf-8"
+        )
+        (tmp_path / "sym-lib-table").write_text(
+            '(sym_lib_table (lib (name "Mine")(type "KiCad")'
+            '(uri "${KIPRJMOD}/Mine.kicad_sym")(options "")(descr "")))',
+            encoding="utf-8",
+        )
+        iface = types.SimpleNamespace(
+            _handle_get_schematic_component=lambda params: {
+                "success": True,
+                "position": {"x": 44.45, "y": 57.15, "angle": 0},
+                "fields": {"Reference": {"value": "D1"}, "Value": {"value": "SMBJ15A"}},
+            },
+        )
+        result = SchematicBatchCommands(iface).replace_schematic_component(
+            {"schematicPath": str(sch), "reference": "D1", "newSymbol": new_symbol}
+        )
+        return result, sch.read_bytes()
+
+    @pytest.mark.parametrize("new_symbol", ["Mine:D_Zenner", "Mien:D_Zener"])
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_unknown_symbol_leaves_the_file_unchanged(self, tmp_path, new_symbol, newline):
+        before = TestReplaceFieldRestore._SCH.replace("\n", newline).encode("utf-8")
+
+        result, after = self._replace(tmp_path, new_symbol, before)
+
+        assert result["success"] is False
+        assert "not found in library" in result["message"]
+        assert after == before
+
+    def test_unreadable_sheet_leaves_the_file_unchanged(self, tmp_path):
+        # The new symbol is placed, then reading its pins back fails: this sheet has a
+        # library symbol without sub-units, which kicad-skip cannot load.
+        before = TestReplaceFieldRestore._SCH.encode("utf-8")
+
+        result, after = self._replace(tmp_path, "Mine:D_Zener", before)
+
+        assert result["success"] is False
+        assert "repair_flat_symbols" in result["message"]
+        assert after == before
+
+    @pytest.mark.parametrize("failing_write", [1, 2])
+    def test_write_failure_is_reported(self, tmp_path, monkeypatch, failing_write):
+        # Write 1 removes the old symbol, write 2 puts it back after the lookup failed.
+        before = TestReplaceFieldRestore._SCH.encode("utf-8")
+        write_bytes = Path.write_bytes
+        writes = []
+
+        def flaky_write(path, data):
+            if path.name == "board.kicad_sch":
+                writes.append(path)
+                if len(writes) == failing_write + 1:  # _replace writes the sheet first
+                    raise PermissionError("Permission denied")
+            return write_bytes(path, data)
+
+        monkeypatch.setattr(Path, "write_bytes", flaky_write)
+        result, after = self._replace(tmp_path, "Mine:D_Zenner", before)
+
+        assert result["success"] is False
+        if failing_write == 1:
+            assert result["message"] == "Permission denied"
+            assert after == before
+        else:
+            assert "not found in library" in result["message"]
+            assert "Could not put 'D1' back" in result["message"]
+
+    def test_known_symbol_is_still_replaced(self, tmp_path):
+        before = b"""(kicad_sch (version 20250114) (generator "test")
+  (uuid "aaaaaaaa-0000-0000-0000-000000000030")
+  (paper "A4")
+  (lib_symbols)
+  (symbol (lib_id "Device:D_TVS") (at 44.45 57.15 0) (unit 1)
+    (uuid "dddddddd-0000-0000-0000-000000000031")
+    (property "Reference" "D1" (at 0 0 0))
+    (property "Value" "SMBJ15A" (at 0 0 0))
+  )
+  (sheet_instances (path "/" (page "1")))
+)
+"""
+
+        result, after = self._replace(tmp_path, "Mine:D_Zener", before)
+
+        assert result["success"] is True, result
+        assert sorted(result["pins"]) == ["1", "2"]
+        assert b'(lib_id "Mine:D_Zener")' in after
+        assert b'(lib_id "Device:D_TVS")' not in after
 
 
 class TestPwrFlagWarning:

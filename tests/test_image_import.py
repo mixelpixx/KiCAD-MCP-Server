@@ -22,8 +22,17 @@ def _image(tmp_path, rows):
     return str(path)
 
 
+def _footprint(text):
+    """The (footprint ...) node, at the top level or, from KiCad 10.99's
+    `fp upgrade`, inside a (kicad_footprint_lib ...) container."""
+    tree = sexpdata.loads(text)
+    if str(tree[0]) == "footprint":
+        return tree
+    return next(item for item in tree[1:] if isinstance(item, list) and str(item[0]) == "footprint")
+
+
 def _polygons(path, layer="F.SilkS"):
-    footprint = sexpdata.loads(Path(path).read_text(encoding="utf-8"))
+    footprint = _footprint(Path(path).read_text(encoding="utf-8"))
     polygons = []
     for item in footprint[2:]:
         if str(item[0]) == "fp_poly":
@@ -153,7 +162,7 @@ def test_blank_and_unsupported_images_leave_no_library(tmp_path):
     with pytest.raises(ValueError, match="foreground"):
         create_footprint_from_image(*args)
     Image.new("L", (4, 4)).save(args[0], format="BMP")
-    with pytest.raises(OSError):
+    with pytest.raises(ValueError, match="Only PNG and JPEG"):
         create_footprint_from_image(*args)
     assert not (tmp_path / "Art.pretty").exists()
 
@@ -216,7 +225,7 @@ def test_kicad_round_trip_and_svg(tmp_path, layer, rows):
         timeout=30,
     )
     path = upgraded / "Logo.kicad_mod"
-    footprint = sexpdata.loads(path.read_text(encoding="utf-8"))
+    footprint = _footprint(path.read_text(encoding="utf-8"))
     attrs = next(item for item in footprint[2:] if str(item[0]) == "attr")
     assert {"board_only", "exclude_from_bom", "exclude_from_pos_files"} <= set(map(str, attrs))
     xs, ys = zip(*(point for poly in _polygons(path, layer) for point in poly))
@@ -249,3 +258,66 @@ def test_kicad_round_trip_and_svg(tmp_path, layer, rows):
             row = row[::-1]
         for x, pixel in enumerate(row):
             assert (image.getpixel((x * 20 + 10, y * 20 + 10)) < 128) == (pixel == "#")
+
+
+# --- follow-ups from the #678 review -----------------------------------------
+
+# Hand-written in the shape KiCad 10.99's `kicad-cli fp upgrade` writes (a
+# kicad_footprint_lib container around the footprint), as the #678 review
+# describes it. No KiCad 10.99 was run to produce this sample.
+KICAD_1099_UPGRADED = """(kicad_footprint_lib
+  (version 20261031)
+  (generator "pcbnew")
+  (footprint "Logo"
+    (version 20261031)
+    (generator "pcbnew")
+    (layer "F.Cu")
+    (attr board_only exclude_from_pos_files exclude_from_bom)
+    (fp_poly
+      (pts (xy -5 -1) (xy -5 1) (xy 5 1) (xy 5 -1))
+      (stroke (width 0) (type solid))
+      (fill yes)
+      (layer "F.SilkS")
+    )
+  )
+)
+"""
+
+
+def test_footprint_node_found_inside_kicad_1099_library_container(tmp_path):
+    footprint = _footprint(KICAD_1099_UPGRADED)
+    assert str(footprint[1]) == "Logo"
+    attrs = next(item for item in footprint[2:] if str(item[0]) == "attr")
+    assert {"board_only", "exclude_from_bom", "exclude_from_pos_files"} <= set(map(str, attrs))
+    path = tmp_path / "Logo.kicad_mod"
+    path.write_text(KICAD_1099_UPGRADED, encoding="utf-8")
+    assert _polygons(path) == [[(-5, -1), (-5, 1), (5, 1), (5, -1)]]
+
+
+@pytest.mark.parametrize("fmt, suffix", [("BMP", ".bmp"), ("GIF", ".gif"), (None, ".py")])
+def test_unsupported_format_names_png_and_jpeg(tmp_path, fmt, suffix):
+    source = tmp_path / f"logo{suffix}"
+    if fmt:
+        Image.new("L", (4, 4), 0).save(source, format=fmt)
+    else:
+        source.write_text("print('not an image')\n", encoding="utf-8")
+    library = tmp_path / "Art.pretty"
+    with pytest.raises(ValueError, match="Only PNG and JPEG images are supported"):
+        create_footprint_from_image(str(source), str(library), "Logo", 5)
+    assert not library.exists()
+
+
+def test_result_reports_pixel_size_without_warning_when_coarse(tmp_path):
+    result = create_footprint_from_image(_image(tmp_path, ["##"]), str(tmp_path / "A"), "L", 5)
+    assert result["pixelSizeMm"] == 2.5
+    assert "warning" not in result
+
+
+def test_result_warns_when_pixels_are_finer_than_silkscreen(tmp_path):
+    # 200 px across 10 mm: 0.05 mm per pixel, under the ~0.1 mm fab minimum.
+    result = create_footprint_from_image(
+        _image(tmp_path, ["#" * 200]), str(tmp_path / "A"), "L", 10
+    )
+    assert result["pixelSizeMm"] == 0.05
+    assert "0.1 mm" in result["warning"]
+    assert "0.05" in result["warning"]

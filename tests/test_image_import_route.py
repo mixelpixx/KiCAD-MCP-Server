@@ -1,5 +1,6 @@
 """Server routing coverage, separate from the standalone footprint converter."""
 
+import logging
 from pathlib import Path
 
 import sexpdata
@@ -46,3 +47,23 @@ def test_route_crops_transparency_and_scales_visible_ink(tmp_path):
     failed = iface.handle_command("create_footprint_from_image", params)
     assert not failed["success"] and "foreground" in failed["message"]
     assert path.read_text(encoding="utf-8") == content
+
+
+def test_route_logs_the_error_it_returns(tmp_path, caplog):
+    from kicad_interface import KiCADInterface
+
+    caplog.set_level(logging.ERROR, logger="kicad_interface")
+    result = KiCADInterface().handle_command(
+        "create_footprint_from_image",
+        {
+            "imagePath": str(tmp_path / "missing.png"),
+            "libraryPath": str(tmp_path / "Art.pretty"),
+            "name": "Logo",
+            "width": 10,
+        },
+    )
+    assert not result["success"]
+    assert any(
+        "create_footprint_from_image" in r.getMessage() and result["message"] in r.getMessage()
+        for r in caplog.records
+    )

@@ -67,6 +67,24 @@ Route a trace segment between two XY points on a fixed layer.
 }
 ```
 
+The standalone Python JSON-RPC server also accepts `points`, an ordered list of two or more `[x, y]` pairs in mm, and an optional `netName`. If you supply both forms, `points` takes precedence over `start` and `end`. A named net must already exist on the board.
+
+Each consecutive pair creates a segment on the same layer. The server rejects the entire path before drawing if a coordinate falls outside KiCad's range (-2147.483648 to 2147.483647 mm) or two consecutive points coincide at nanometre precision. In a live editor one Undo removes the entire route.
+
+```json
+{
+  "points": [
+    [105, 106],
+    [112, 106],
+    [119, 113],
+    [127, 113]
+  ],
+  "layer": "F.Cu",
+  "width": 0.3,
+  "netName": "SENSE"
+}
+```
+
 ---
 
 ### route_pad_to_pad
