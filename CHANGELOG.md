@@ -13,6 +13,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
   matching copper and checks a temporary copy before editing the open board.
   It flags truncated DRC reports and verifies new IDs after a lost commit reply.
 
+- **Board text mirroring and rotation checks (#704).** Set `mirror: true` on
+  `add_board_text` to mirror the label. If KiCad cannot preserve the requested
+  rotation, the IPC backend reports an error and attempts to remove the label.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
