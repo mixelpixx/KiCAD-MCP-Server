@@ -956,6 +956,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "suggest_placement": "_ipc_suggest_placement",
         "rotate_component": "_ipc_rotate_component",
         "align_components": "_ipc_align_components",
+        "group_components": "_ipc_group_components",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
         "get_component_geometry": "_ipc_get_component_geometry",
@@ -1581,6 +1582,13 @@ class KiCADInterface(SchematicHandlersMixin):
                     "success": False,
                     "message": "Cannot confirm the live project; no net class written",
                 }
+            if (
+                command == "group_components"
+                and self.use_ipc
+                and self._session_allows_ipc()
+                and not ipc_can_serve
+            ):
+                return {"success": False, "message": "Live PCB unavailable; no group created"}
 
             if command == "add_copper_keepout" and not ipc_can_serve:
                 return {
@@ -1916,7 +1924,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "assign_net_to_class",
         "autoroute",
         "edit_component",
-        "group_components",
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
@@ -7229,6 +7236,36 @@ print("ok")
             return {
                 "success": False,
                 "message": "Failed to check placement clearance",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_group_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_group import group_live
+
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.board_filename:
+                raise ValueError("Open a named PCB before grouping components")
+            target = self._normalize_board_path(path)
+            for requested in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if requested and self._normalize_board_path(requested) != target:
+                    raise ValueError("Group target does not match the live PCB")
+
+            def check_target():
+                if not self._ipc_board_path_matches(path):
+                    raise ValueError("Cannot confirm the active PCB")
+
+            return group_live(board, params, check_target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to group components",
                 "errorDetails": str(exc),
             }
 

@@ -32,6 +32,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
   and verifies the result. Save explicitly with `save_project`. Net assignment
   and microvia settings still require file mode.
 
+- **Live PCB groups (#681).** `group_components` groups footprints in one KiCad
+  edit, checks membership and leaves saving to the caller.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
