@@ -4,6 +4,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows KiCad Python path selection.** When multiple KiCad installs ship the
+  same Python minor version, prefer the install containing the selected
+  interpreter and reposition already-added KiCad paths so the matching native
+  modules take precedence. Previously, an older install could supply `pcbnew`
+  DLLs or an existing path could remain behind incompatible packages.
+
 ### New Features
 
 - **`get_board_extents` and `get_board_2d_view` follow the board open in

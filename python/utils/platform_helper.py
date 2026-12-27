@@ -63,7 +63,23 @@ class PlatformHelper:
             # found here the same as by cli/footprint lookups (#286).
             from utils.kicad_roots import kicad_install_roots
 
-            for root in kicad_install_roots():
+            roots = kicad_install_roots()
+            # When Python was selected explicitly, prefer the KiCad install that
+            # owns that interpreter. Multiple side-by-side KiCad releases can
+            # ship the same Python minor version, so version matching alone may
+            # otherwise select an older install's native pcbnew DLLs.
+            executable = Path(sys.executable).resolve()
+            matching_roots = []
+            other_roots = []
+            for root in roots:
+                try:
+                    executable.relative_to(root.resolve())
+                    matching_roots.append(root)
+                except ValueError:
+                    other_roots.append(root)
+            roots = matching_roots + other_roots
+
+            for root in roots:
                 # Compiled packages (PIL, pcbnew) only load in the Python they
                 # were built for, so skip an install built for another one.
                 if not PlatformHelper._kicad_python_matches(root):
@@ -365,10 +381,11 @@ class PlatformHelper:
             True if at least one path was added, False otherwise
         """
         paths_added = False
+        kicad_paths = PlatformHelper.get_kicad_python_paths()
+        kicad_path_strings = {str(path) for path in kicad_paths}
+        sys.path[:] = [entry for entry in sys.path if entry not in kicad_path_strings]
 
-        for path in PlatformHelper.get_kicad_python_paths():
-            if str(path) in sys.path:
-                continue
+        for path in reversed(kicad_paths):
             if PlatformHelper.is_shared_system_site(path):
                 # The system Python's own packages (python3-zstandard, numpy, ...)
                 # are built for that interpreter. Ahead of the venv they shadow its

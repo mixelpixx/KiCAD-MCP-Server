@@ -252,14 +252,14 @@ class TestAddKicadToPythonPath:
         # the system interpreter (Ubuntu's zstandard broke kipy in CI).
         assert sys.path == [str(self.KICAD), "/venv/site-packages", str(self.SYSTEM)]
 
-    def test_a_path_already_present_is_left_where_it_is(self, monkeypatch):
+    def test_existing_kicad_path_is_repositioned_to_preserve_precedence(self, monkeypatch):
         monkeypatch.setattr(sys, "path", [str(self.SYSTEM), "/venv/site-packages"])
         monkeypatch.setattr(
             PlatformHelper, "get_kicad_python_paths", staticmethod(lambda: [self.SYSTEM])
         )
 
-        assert PlatformHelper.add_kicad_to_python_path() is False
-        assert sys.path == [str(self.SYSTEM), "/venv/site-packages"]
+        assert PlatformHelper.add_kicad_to_python_path() is True
+        assert sys.path == ["/venv/site-packages", str(self.SYSTEM)]
 
     @staticmethod
     def _windows_install(monkeypatch, tmp_path, dll):
@@ -281,6 +281,25 @@ class TestAddKicadToPythonPath:
 
         assert PlatformHelper.add_kicad_to_python_path() is True
         assert sys.path == [site_packages, "/venv/site-packages"]
+
+    def test_windows_prefers_install_containing_selected_interpreter(self, monkeypatch, tmp_path):
+        old_root = tmp_path / "KiCad" / "9.0"
+        new_root = tmp_path / "KiCad" / "10.0"
+        roots = [old_root, new_root]
+        for root in roots:
+            (root / "bin" / "Lib" / "site-packages").mkdir(parents=True)
+            (root / "bin" / f"python{sys.version_info[0]}{sys.version_info[1]}.dll").touch()
+
+        monkeypatch.setattr(PlatformHelper, "is_windows", staticmethod(lambda: True))
+        monkeypatch.setattr("utils.kicad_roots.kicad_install_roots", lambda: roots)
+        monkeypatch.setattr(sys, "executable", str(new_root / "bin" / "python.exe"))
+        monkeypatch.setattr(sys, "path", ["/venv/site-packages"])
+
+        assert PlatformHelper.add_kicad_to_python_path() is True
+        assert sys.path[:2] == [
+            str(new_root / "bin" / "Lib" / "site-packages"),
+            str(old_root / "bin" / "Lib" / "site-packages"),
+        ]
 
     def test_windows_install_with_another_python_is_skipped(self, monkeypatch, tmp_path):
         dll = f"python{sys.version_info[0]}{sys.version_info[1] + 1}.dll"

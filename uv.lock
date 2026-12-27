@@ -1,0 +1,8 @@
+version = 1
+revision = 3
+requires-python = ">=3.9"
+
+[[package]]
+name = "kicad-mcp-server"
+version = "2.4.0"
+source = { virtual = "." }
