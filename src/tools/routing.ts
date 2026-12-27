@@ -523,8 +523,14 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   server.tool(
     "set_net_color",
     "Set or clear a net's display color override (the PCB editor's 'Net colors' panel). " +
-      "Persisted to the project's net_settings.net_colors; does not affect routing or design rules.",
+      "File-only: close the target project first. Writes net_settings.net_colors, not class colors or routing rules.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe(
+          "Saved .kicad_pcb path; required without a loaded board. Does not switch projects.",
+        ),
       net: z.string().describe("Name of the net"),
       color: z
         .string()

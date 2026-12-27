@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Saved net colors (#681).** `set_net_color` accepts `boardPath` without a
+  loaded SWIG board. Close the target project first: KiCad 11 IPC exposes net
+  class colors but cannot set individual net overrides.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
