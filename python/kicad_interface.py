@@ -1285,23 +1285,37 @@ class KiCADInterface(SchematicHandlersMixin):
         the file only once KiCad has closed the board. An edit also needs KiCad to have
         the pinned board open, not another one.
         """
-        if getattr(self, "session_backend", None) != "ipc":
+        pinned = getattr(self, "session_backend", None) == "ipc"
+        placement = command == "suggest_placement"
+        if not pinned and not (placement and (self.use_ipc or KICAD_BACKEND == "ipc")):
             return None
         alive = self._ipc_session_alive()
-        if not alive and self._kicad_closed_pinned_board():
+        # Placement proposals belong to the live snapshot. Even a confirmed
+        # editor close must not redirect an apply to the saved file.
+        if not alive and not placement and self._kicad_closed_pinned_board():
             self._downgrade_session_to_swig()
             return None
         path = getattr(self, "session_board_path", None)
         if not alive or not self.use_ipc or not self.ipc_board_api:
-            message = f"{command}: KiCad is not answering over IPC; nothing was done"
-            details = (
-                f"{path} is open in KiCad, so the file was not used instead: KiCad may hold "
-                "unsaved changes, and its next save would overwrite an edit to the file. "
-                "KiCad may be busy or showing a dialog; try again when it responds. If the "
-                "board is no longer open in KiCad, call open_project to work on the file."
-            )
+            if placement:
+                message = "IPC unavailable for suggest_placement: KiCad is not answering."
+                details = (
+                    "No file fallback attempted. Wait for KiCad and try again, or use "
+                    "open_project to select the board and preview the placement again."
+                )
+            else:
+                message = f"{command}: KiCad is not answering over IPC; nothing was done"
+                details = (
+                    f"{path} is open in KiCad, so the file was not used instead: KiCad may hold "
+                    "unsaved changes, and its next save would overwrite an edit to the file. "
+                    "KiCad may be busy or showing a dialog; try again when it responds. If the "
+                    "board is no longer open in KiCad, call open_project to work on the file."
+                )
         elif (
-            path and command not in self._IPC_BOARD_READS and not self._ipc_board_path_matches(path)
+            pinned
+            and path
+            and command not in self._IPC_BOARD_READS
+            and not self._ipc_board_path_matches(path)
         ):
             message = f"{command}: KiCad did not confirm over IPC that it has the board open; nothing was done"
             details = (
@@ -1484,19 +1498,6 @@ class KiCADInterface(SchematicHandlersMixin):
                     live_board_access = "read"
             elif command in self.IPC_CAPABLE_COMMANDS and self._session_allows_ipc():
                 self._try_enable_ipc_backend()
-                if (
-                    command == "suggest_placement"
-                    and (
-                        getattr(self, "session_backend", None) == "ipc"
-                        or self.use_ipc
-                        or KICAD_BACKEND == "ipc"
-                    )
-                    and not (self.use_ipc and self.ipc_board_api and self._ipc_session_alive())
-                ):
-                    return {
-                        "success": False,
-                        "message": "IPC unavailable for suggest_placement. No file fallback attempted.",
-                    }
                 # A preview of another board file does not need KiCad.
                 other_file = (
                     command == "get_board_2d_view"
