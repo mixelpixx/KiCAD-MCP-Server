@@ -123,11 +123,12 @@ def _candidate(cli, stack, before, copies, geometry):
 
 
 def _full_lists(report):
-    # KiCad 11 RC1 can stop reporting at 499 entries of a single type.
+    # KiCad 11 RC1 stops listing these two types at 499 entries, and the others at 199.
+    limits = {"clearance": 499, "unconnected_items": 499}
     totals = Counter()
     for key, count in report.items():
         totals[key[0]] += count
-    return {kind for kind, count in totals.items() if count >= 499}
+    return {kind for kind, count in totals.items() if count >= limits.get(kind, 199)}
 
 
 def preflight(board, copies, geometry):

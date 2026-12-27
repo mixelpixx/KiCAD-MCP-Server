@@ -687,16 +687,16 @@ def _check_text_rotation(board, uid: str, rotation: float) -> None:
     # Some nightlies echo the requested angle over IPC but serialize it as zero.
     import sexpdata
     from utils.ipc_snapshot import board_as_string
-    from utils.sexpr_format import iter_child_offsets, match_paren
+    from utils.sexpr_format import match_paren
 
     # Avoid constructing a Python tree for the whole board just to read one label.
     data = board_as_string(board)
-    for start in iter_child_offsets(data):
-        if not data.startswith("(gr_text ", start):
-            continue
+    # Searching is much faster than walking a large board one character at a time.
+    start = -1
+    while (start := data.find("(gr_text ", start + 1)) != -1:
         end = match_paren(data, start)
         if end == -1:
-            break
+            continue
         if data.find(uid, start, end) == -1:
             continue
         item = sexpdata.loads(data[start : end + 1])
@@ -704,7 +704,8 @@ def _check_text_rotation(board, uid: str, rotation: float) -> None:
         if fields.get("uuid") == [uid]:
             at = fields["at"]
             angle = at[2] if len(at) == 3 else 0
-            if math.remainder(angle - rotation, 360) != 0:
+            # KiCad writes ten significant digits.
+            if abs(math.remainder(angle - rotation, 360)) > 1e-6:
                 raise ValueError(f"KiCad serialized text rotation as {angle} instead of {rotation}")
             return
     raise RuntimeError("Cannot verify text rotation in the serialized board")

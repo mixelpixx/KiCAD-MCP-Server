@@ -213,9 +213,32 @@ def test_missing_commit_support_cannot_mutate(api):
 def test_duplicate_reference_cannot_mutate(api):
     board = api._get_board()
     board.get_footprints()[1].reference_field.text.value = "R1"
-    result = suggest_placement(api, {"apply": True}, None)
-    assert not result["success"] and "duplicate" in result["errorDetails"]
+    result = suggest_placement(api, {"apply": True, "refs": ["R1"]}, None)
+    assert not result["success"] and "Duplicate" in result["errorDetails"]
     board.begin_commit.assert_not_called()
+
+
+@pytest.mark.parametrize("ref", ["REF**", ""])
+def test_parts_without_a_unique_reference_stay_in_place(api, ref):
+    board = api._get_board()
+    extra = [footprint("a", 20), footprint("b", 30)]
+    for fp in extra:
+        fp.reference_field.text.value = ref
+    items = board.get_footprints() + extra
+    after = {}
+
+    def update(changes):
+        after.update({fp.id.value: fp for fp in changes})
+        return changes
+
+    board.update_items.side_effect = update
+    board.push_commit.side_effect = lambda *_: setattr(
+        board.get_footprints, "return_value", [after.get(fp.id.value, fp) for fp in items]
+    )
+    board.get_footprints.return_value = items
+    result = suggest_placement(api, {"apply": True}, None)
+    assert result["success"] and result["applied"], result
+    assert set(result["proposals"]) == set(after) == {"R1", "R2"}
 
 
 def test_board_switch_during_solve_cannot_mutate(api):

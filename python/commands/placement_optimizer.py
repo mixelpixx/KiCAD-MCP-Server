@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -146,12 +147,21 @@ class PlacementOptimizer:
 
             # Fixed neighbours still contribute pads, forces and obstacles.
             nodes: Dict[str, Dict[str, Any]] = {}
-            for fp in footprints:
+            counts = Counter(fp.ref for fp in footprints)
+            repeated = sorted(r for r in ref_filter or () if counts[r] > 1)
+            if repeated:
+                raise ValueError(f"Duplicate footprint references cannot be moved: {repeated}")
+            for i, fp in enumerate(footprints):
                 ref = fp.ref
-                if not ref or ref in nodes:
-                    raise ValueError(f"Missing or duplicate footprint reference: {ref!r}")
-                fixed = ref in locked or (ref_filter is not None and ref not in ref_filter)
-                nodes[ref] = self._opt_make_node(fp, fixed)
+                # Proposals are keyed by reference. Parts without a unique one
+                # (logos, mounting holes, stitching vias) stay where they are.
+                unique = bool(ref) and counts[ref] == 1
+                fixed = (
+                    not unique
+                    or ref in locked
+                    or (ref_filter is not None and ref not in ref_filter)
+                )
+                nodes[ref if unique else f"{ref}#{i}"] = self._opt_make_node(fp, fixed)
 
             if sum(not n["locked"] for n in nodes.values()) < 2:
                 return {

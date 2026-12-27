@@ -123,7 +123,6 @@ def _export(cli, source, original, output, outlines=None):
             text = patched
         tmp.write_bytes(text.encode("utf-8"))
         size = tmp.stat().st_size
-        tmp.chmod(0o600)
         os.replace(tmp, output)
     return {
         "success": True,
@@ -140,7 +139,8 @@ def export_specctra(
     source: Path, params: Dict[str, Any], board: Optional[Any] = None
 ) -> Dict[str, Any]:
     try:
-        output = Path(params.get("outputPath") or source.with_suffix(".dsn"))
+        # kicad-cli expands "~" itself, so the two would look in different places.
+        output = Path(params.get("outputPath") or source.with_suffix(".dsn")).expanduser()
         if source.suffix.lower() != ".kicad_pcb" or not source.is_absolute():
             raise ValueError("Expected an absolute path to a named KiCad board")
         if output.suffix.lower() != ".dsn" or any(c in output.name for c in '\r\n"'):

@@ -311,9 +311,13 @@ def test_preflight_uses_snapshot_client_and_checks_rules(monkeypatch, tmp_path):
     assert len(paths) == 2 and not any(path.exists() for path in paths)
 
 
-@pytest.mark.parametrize("before,after", [(499, 499), (499, 1), (1, 499), (1, 500), (498, 498)])
-@pytest.mark.parametrize("kind", ["unconnected_items", "clearance"])
-def test_full_drc_list(board, monkeypatch, tmp_path, before, after, kind):
+@pytest.mark.parametrize("before,after", [(0, 0), (0, None), (None, 0), (None, 1), (-1, -1)])
+@pytest.mark.parametrize(
+    "kind,limit", [("unconnected_items", 499), ("clearance", 499), ("track_width", 199)]
+)
+def test_full_drc_list(board, monkeypatch, tmp_path, before, after, kind, limit):
+    # Offsets from the number at which KiCad stops listing; None is a short list.
+    before, after = (1 if n is None else limit + n for n in (before, after))
     from collections import Counter
 
     from commands import routing_preflight as check
@@ -326,7 +330,7 @@ def test_full_drc_list(board, monkeypatch, tmp_path, before, after, kind):
     reports = [Counter({(kind, "old"): before}), Counter({(kind, "new"): after})]
     monkeypatch.setattr(check, "_check", MagicMock(side_effect=reports))
     result = copy_live(board, PARAMS)
-    if max(before, after) < 499:
+    if max(before, after) < limit:
         assert result["drc"]["newErrors"] == {kind: after}
     elif kind == "unconnected_items":
         assert result["success"] and not result["drc"]["newErrors"], result

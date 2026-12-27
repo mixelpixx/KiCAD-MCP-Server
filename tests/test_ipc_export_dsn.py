@@ -239,3 +239,13 @@ def test_saved_without_swig(live, monkeypatch):
     result = obj.handle_command("export_dsn", {"boardPath": str(pcb)})
     obj._handle_open_board.assert_not_called()
     assert result["success"] and result["path"] == str(pcb.with_suffix(".dsn")), result
+
+
+def test_home_folder_in_output_path(live, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    result = live[0].handle_command("export_dsn", {"outputPath": "~/out.dsn"})
+    assert result["success"], result
+    assert Path(result["path"]) == home / "out.dsn" and (home / "out.dsn").is_file()

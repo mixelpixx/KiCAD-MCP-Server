@@ -159,6 +159,9 @@ board is open. This does not add SES import or run FreeRouting.
 | `boardPath` | string | No | Path to .kicad_pcb file (default: current board) |
 | `outputPath` | string | No | Output DSN file path (default: same directory as board) |
 
+KiCad 11 marks existing unlocked tracks as `protect`, where KiCad 10 wrote
+`route`, so a router may leave them as they are.
+
 The KiCad 11 CLI supplies its own edge keepouts. On the KiCad 10 SWIG path,
 round holes and cut-outs on Edge.Cuts are written as keepouts enlarged to the board's
 copper-to-edge clearance. Freerouting otherwise keeps tracks away from them by the ordinary
