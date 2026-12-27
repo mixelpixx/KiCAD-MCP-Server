@@ -152,7 +152,9 @@ def test_unloadable_board_is_a_failure_not_a_route_of_the_old_board(boards) -> N
 
 
 @pytest.mark.unit
-def test_ipc_session_refuses_a_different_board(boards) -> None:
+def test_ipc_session_refuses_a_different_board(boards, monkeypatch) -> None:
+    # A KiCad that happens to be open on this machine must not count as this session's.
+    monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: False))
     a, b = boards
     iface = _make_iface(loaded=_fake_board(a))
     iface.session_backend = "ipc"

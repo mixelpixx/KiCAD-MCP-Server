@@ -31,7 +31,7 @@ from utils.interactive_schematic import reload_kicad_schematic
 from utils.kicad_cli import kicad_cli_not_found_message, resolve_kicad_cli
 from utils.power_reference import resolve_placement_reference
 from utils.project_settings_guard import preserve_project_settings
-from utils.sexpr_format import QUOTED_VALUE
+from utils.sexpr_format import QUOTED_VALUE, QUOTED_VALUE_SKIP
 from utils.sexpr_format import dumps as kicad_dumps
 from utils.sexpr_format import escape_sexpr_string, unescape_sexpr_string
 from utils.skip_items import skip_items
@@ -873,22 +873,22 @@ class SchematicHandlersMixin:
             if new_footprint is not None:
                 escaped_fp = self._escape_sexpr_string(str(new_footprint))
                 block_text = re.sub(
-                    r'(\(property\s+"Footprint"\s+)"[^"]*"',
-                    rf'\1"{escaped_fp}"',
+                    r'(\(property\s+"Footprint"\s+)' + QUOTED_VALUE_SKIP,
+                    lambda m: f'{m.group(1)}"{escaped_fp}"',
                     block_text,
                 )
             if new_value is not None:
                 escaped_v = self._escape_sexpr_string(str(new_value))
                 block_text = re.sub(
-                    r'(\(property\s+"Value"\s+)"[^"]*"',
-                    rf'\1"{escaped_v}"',
+                    r'(\(property\s+"Value"\s+)' + QUOTED_VALUE_SKIP,
+                    lambda m: f'{m.group(1)}"{escaped_v}"',
                     block_text,
                 )
             if new_reference is not None:
                 escaped_r = self._escape_sexpr_string(str(new_reference))
                 block_text = re.sub(
-                    r'(\(property\s+"Reference"\s+)"[^"]*"',
-                    rf'\1"{escaped_r}"',
+                    r'(\(property\s+"Reference"\s+)' + QUOTED_VALUE_SKIP,
+                    lambda m: f'{m.group(1)}"{escaped_r}"',
                     block_text,
                 )
                 # Also update the (reference "...") leaves inside the symbol's
@@ -905,7 +905,7 @@ class SchematicHandlersMixin:
                         instances_block = block_text[instances_pos : instances_end + 1]
                         updated_instances = re.sub(
                             r'(\(reference\s+)"' + re.escape(reference) + r'"',
-                            rf'\1"{escaped_r}"',
+                            lambda m: f'{m.group(1)}"{escaped_r}"',
                             instances_block,
                         )
                         block_text = (
@@ -921,7 +921,9 @@ class SchematicHandlersMixin:
                     block_text = re.sub(
                         r'(\(property\s+"'
                         + re.escape(field_name)
-                        + r'"\s+"[^"]*"\s+)\(at\s+[\d\.\-]+\s+[\d\.\-]+\s+[\d\.\-]+\s*\)',
+                        + r'"\s+'
+                        + QUOTED_VALUE_SKIP
+                        + r"\s+)\(at\s+[\d\.\-]+\s+[\d\.\-]+\s+[\d\.\-]+\s*\)",
                         rf"\1(at {x} {y} {angle})",
                         block_text,
                     )
@@ -970,6 +972,14 @@ class SchematicHandlersMixin:
                         properties_removed.append(name)
 
             content = content[:block_start] + block_text + content[block_end + 1 :]
+
+            try:
+                sexpdata.loads(content)
+            except Exception as parse_err:
+                return {
+                    "success": False,
+                    "message": f"Edit would produce an unparseable schematic, not written: {parse_err}",
+                }
 
             with open(sch_file, "w", encoding="utf-8", newline="") as f:
                 f.write(content)
