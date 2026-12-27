@@ -26,12 +26,34 @@ logger = logging.getLogger("kicad_interface")
 # interfaces (e.g. one per test) spawned N concurrent warm threads that
 # saturated the CPU and piled up SymbolInfo objects — construction time grew
 # super-linearly. Keying by file path makes the parse happen once per process.
-# Entries are (mtime_ns, symbols) pairs: create_symbol / delete_symbol rewrite
-# .kicad_sym files mid-session, so a hit is honoured only while the file's
-# mtime matches what was parsed.
+# Entries are (stamp, symbols) pairs: libraries are rewritten mid-session, so a
+# hit is honoured only while the file's stamp matches what was parsed.
 _SYMBOL_CACHE_BY_PATH: Dict[str, tuple] = {}
 _SYMBOL_CACHE_LOCK = threading.Lock()
 _WARM_STARTED = False
+
+
+def _file_stamp(path: str) -> Optional[tuple]:
+    """What a library or table looked like when it was read; None when missing.
+
+    A changed stamp means the file was rewritten, by this server, by KiCad or
+    by a tool that adds parts to a library while the server runs (#748).
+    A ``.kicad_symdir`` is stamped by every shard, because rewriting one in
+    place leaves the directory's own mtime unchanged.
+    """
+    try:
+        info = os.stat(path)
+        if not os.path.isdir(path):
+            return (info.st_mtime_ns, info.st_size)
+        with os.scandir(path) as entries:
+            shards = [
+                (entry.name, entry.stat().st_mtime_ns, entry.stat().st_size)
+                for entry in entries
+                if entry.name.endswith(".kicad_sym")
+            ]
+        return (info.st_mtime_ns, *sorted(shards))
+    except OSError:
+        return None
 
 
 @dataclass
@@ -62,6 +84,9 @@ class SymbolLibraryManager:
     Parses sym-lib-table files (both global and project-specific),
     indexes available symbols, and provides search functionality.
     """
+
+    # Every sym-lib-table read, with its stamp (None: it did not exist).
+    _table_stamps: Optional[Dict[str, Optional[tuple]]] = None
 
     def __init__(self, project_path: Optional[Path] = None):
         """
@@ -120,6 +145,7 @@ class SymbolLibraryManager:
 
     def _load_libraries(self) -> None:
         """Load libraries from sym-lib-table files"""
+        self._table_stamps = {}
         # Load global libraries
         global_table = self._get_global_sym_lib_table()
         if global_table and global_table.exists():
@@ -131,11 +157,16 @@ class SymbolLibraryManager:
         # Load project-specific libraries if project path provided
         if self.project_path:
             project_table = self.project_path / "sym-lib-table"
+            self._table_stamps[str(project_table)] = _file_stamp(str(project_table))
             if project_table.exists():
                 logger.info(f"Loading project sym-lib-table from: {project_table}")
                 self._parse_sym_lib_table(project_table)
 
         logger.info(f"Loaded {len(self.libraries)} symbol libraries")
+
+    def tables_changed(self) -> bool:
+        """True when a sym-lib-table read by this manager changed on disk since."""
+        return any(_file_stamp(path) != stamp for path, stamp in (self._table_stamps or {}).items())
 
     def _get_global_sym_lib_table(self) -> Optional[Path]:
         """The global sym-lib-table to read.
@@ -171,6 +202,9 @@ class SymbolLibraryManager:
         seen = _seen if _seen is not None else set()
         seen.add(os.path.realpath(table_path))
         path_vars = _vars if _vars is not None else self._path_vars()
+        if self._table_stamps is None:
+            self._table_stamps = {}
+        self._table_stamps[str(table_path)] = _file_stamp(str(table_path))
         try:
             with open(table_path, "r", encoding="utf-8") as f:
                 content = f.read()
@@ -483,36 +517,19 @@ class SymbolLibraryManager:
         Returns:
             List of SymbolInfo objects
         """
-        # Check cache first
-        cached = self.symbol_cache.get(library_nickname)
-        if cached is not None:
-            return cached
-
         library_path = self.libraries.get(library_nickname)
         if not library_path:
             logger.warning(f"Library not found: {library_nickname}")
             return []
 
-        # Then the process-wide cache keyed by file path, so the same library is
-        # parsed once even across many manager instances / warm-up threads. The
-        # hit is honoured only while the file's mtime matches what was parsed —
-        # create_symbol / delete_symbol rewrite .kicad_sym files mid-session.
-        def _lib_mtime_ns() -> Optional[int]:
-            try:
-                mtime = os.stat(library_path).st_mtime_ns
-                if os.path.isdir(library_path):
-                    # .kicad_symdir: rewriting a shard in place leaves the
-                    # directory's own mtime unchanged, so key on the newest shard.
-                    for shard in Path(library_path).glob("*.kicad_sym"):
-                        mtime = max(mtime, shard.stat().st_mtime_ns)
-                return mtime
-            except OSError:
-                return None
-
-        current_mtime = _lib_mtime_ns()
+        # Process-wide cache keyed by file path, so the same library is parsed
+        # once even across many manager instances / warm-up threads. The stamp is
+        # compared on every call: a library can be rewritten at any time, also by
+        # other programs, and symbols added then must be found (#748).
+        stamp = _file_stamp(library_path)
         with _SYMBOL_CACHE_LOCK:
             entry = _SYMBOL_CACHE_BY_PATH.get(library_path)
-        if entry is not None and entry[0] == current_mtime:
+        if entry is not None and entry[0] == stamp:
             shared = entry[1]
             with self._cache_lock:
                 self.symbol_cache[library_nickname] = shared
@@ -524,7 +541,7 @@ class SymbolLibraryManager:
         # Cache the results. Guarded so an on-demand parse and the background
         # warm-up thread can't corrupt the dict mid-update.
         with _SYMBOL_CACHE_LOCK:
-            _SYMBOL_CACHE_BY_PATH[library_path] = (current_mtime, symbols)
+            _SYMBOL_CACHE_BY_PATH[library_path] = (stamp, symbols)
         with self._cache_lock:
             self.symbol_cache[library_nickname] = symbols
 
@@ -716,6 +733,7 @@ class SymbolLibraryCommands:
         if (
             self.library_manager.project_path == project_path
             and len(self.library_manager.libraries) > 0
+            and not self.library_manager.tables_changed()
         ):
             return
         logger.info(f"Rebuilding SymbolLibraryManager for project: {project_path}")
@@ -724,6 +742,11 @@ class SymbolLibraryCommands:
     def _ensure_manager_for(self, params: Dict) -> None:
         """Rebuild the library manager if the caller's project differs."""
         self.use_project(self._derive_project_path(params))
+        # Without a project in the call, use_project leaves the manager as it is.
+        if self.library_manager.tables_changed():
+            self.library_manager = SymbolLibraryManager(
+                project_path=self.library_manager.project_path
+            )
 
     def list_symbol_libraries(self, params: Dict) -> Dict:
         """List all available symbol libraries"""

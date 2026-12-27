@@ -121,6 +121,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Newly added library symbols are found without a restart.** `search_symbols`,
+  `list_library_symbols` and `get_symbol_info` kept the list from the first time a
+  library was read, so a symbol added by KiCad or by a parts plugin stayed
+  invisible. The library file, and the `sym-lib-table` files that name the
+  libraries, are now checked for changes on every call (#748).
+- **Symbols in libraries not written by KiCad can be placed.** A symbol that starts
+  behind the previous one's closing parenthesis, or that is written on a single
+  line, was listed but could not be added: "Symbol not found in library" (#748).
 - **`get_jlcpcb_part` suggests the right footprint for SOT-23-5 and SOT-23-6.**
   Both matched the `SOT-23` entry first and got the 3-pin footprints.
 - **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
