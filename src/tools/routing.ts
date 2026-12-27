@@ -355,7 +355,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // ------------------------------------------------------
   server.tool(
     "add_gnd_stitching_vias",
-    "Drop GND stitching vias across the board with collision checking against every non-GND segment, via, and pad on every copper layer (PTH vias penetrate the full stackup, so missing any one layer is the classic silent-short failure mode). Three combinable strategies: `grid` (regular grid across the interior), `around_refs` (densify around named ICs), and `in_zones` (only place vias inside an actual GND copper zone). Supports `dryRun` to preview placements without writing.",
+    "Drop GND stitching vias across the board with collision checking against every non-GND segment, via, and pad on every copper layer (PTH vias penetrate the full stackup, so missing any one layer is the classic silent-short failure mode). Three combinable strategies: `grid` (regular grid across the interior), `around_refs` (densify around named ICs), and `in_zones` (only place vias inside an actual GND copper zone). Supports `dryRun` to preview placements without writing. Live IPC creates free through vias in one edit; save explicitly with save_project. Limit live jobs to 250,000 candidates and 10,000 placements.",
     {
       gndNet: z
         .string()
@@ -410,7 +410,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .boolean()
         .optional()
         .describe(
-          "Check the placed vias with kicad-cli DRC (all rules, custom .kicad_dru ones included) and remove the ones it flags, running DRC again while a type is at kicad-cli's 199-per-type report limit. Rules come from the saved .kicad_pro / .kicad_dru: save the project first if they changed in this session (default false).",
+          "Check the placed vias with kicad-cli DRC (all rules, custom .kicad_dru ones included) and remove the ones it flags, running DRC again while a type is at kicad-cli's 199-per-type report limit. Live IPC checks a disposable board and project snapshot with the saved .kicad_dru before editing; file mode uses saved project rules. Not run for dryRun (default false).",
         ),
       maxVias: z
         .number()

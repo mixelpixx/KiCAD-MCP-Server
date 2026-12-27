@@ -6,6 +6,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live ground stitching (#681).** `add_gnd_stitching_vias` previews and adds free
+  through vias on the open PCB. Optional DRC runs on a private copy before editing.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so

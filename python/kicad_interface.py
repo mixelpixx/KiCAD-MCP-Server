@@ -915,6 +915,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "route_arc_trace": "_ipc_route_arc_trace",
         "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
+        "add_gnd_stitching_vias": "_ipc_stitch",
         "add_net": "_ipc_add_net",
         "modify_trace": "_ipc_modify_trace",
         "delete_trace": "_ipc_delete_trace",
@@ -1506,6 +1507,14 @@ class KiCADInterface(SchematicHandlersMixin):
             if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
                 ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
+            if (
+                command == "add_gnd_stitching_vias"
+                and self.use_ipc
+                and self._session_allows_ipc()
+                and not ipc_can_serve
+            ):
+                return {"success": False, "message": "Live PCB unavailable; no stitching attempted"}
+
             if command == "add_copper_keepout" and not ipc_can_serve:
                 return {
                     "success": False,
@@ -1808,7 +1817,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # board, or the board file underneath KiCad. Refused while IPC owns the live
     # board (#606).
     _BOARD_EDITS_WITHOUT_IPC = {
-        "add_gnd_stitching_vias",
         "add_layer",
         "assign_net_to_class",
         "autoroute",
@@ -1831,7 +1839,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # Whether a call edits, read with each handler's own defaults. A call that
     # does not is a preview and is answered as a read.
     _BOARD_WRITE_CONDITIONS = {
-        "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
         "suggest_placement": lambda p: bool(p.get("apply", False)),
         "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
     }
@@ -6468,6 +6475,36 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC route_arc_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_stitch(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_stitching import stitch
+
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.board_filename:
+                raise ValueError("Open a named PCB before stitching")
+            target = self._normalize_board_path(path)
+            for requested in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if requested and self._normalize_board_path(requested) != target:
+                    raise ValueError("Stitching target does not match the live PCB")
+
+            def check_target():
+                if not self._ipc_board_path_matches(path):
+                    raise ValueError("Cannot confirm the active PCB")
+
+            return stitch(board, params, check_target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Cannot stitch ground vias",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_add_via(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for add_via - adds via with real-time UI update"""
