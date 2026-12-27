@@ -496,7 +496,8 @@ class JLCPCBPartsManager:
         # Normalize package name
         package_normalized = package.strip().upper()
 
-        for key, footprints in mappings.items():
+        # Longest key first: "SOT-23" is also a substring of "SOT-23-5".
+        for key, footprints in sorted(mappings.items(), key=lambda kv: -len(kv[0])):
             if key.upper() in package_normalized:
                 return footprints
 

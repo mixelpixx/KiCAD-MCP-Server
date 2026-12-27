@@ -42,7 +42,9 @@ def test_set_dnp_and_fields_applies_to_native_bom_only_in_selected_variant(desig
     assert result["units"][0]["dnp"] is True
     assert result["units"][0]["fields"] == {"Value": "220nF"}
     cli = resolve_kicad_cli()
-    if not cli or not subprocess.check_output([cli, "version"], text=True).startswith("10."):
+    if not cli or not subprocess.check_output(
+        [cli, "version"], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+    ).startswith("10."):
         pytest.skip("Requires real kicad-cli 10")
 
     def bom(*flags):
@@ -62,6 +64,7 @@ def test_set_dnp_and_fields_applies_to_native_bom_only_in_selected_variant(desig
                 *flags,
                 design["schematicPath"],
             ],
+            stdin=subprocess.DEVNULL,
             check=True,
             capture_output=True,
             env={**os.environ, "KICAD_CONFIG_HOME": str(tmp_path / "config")},
