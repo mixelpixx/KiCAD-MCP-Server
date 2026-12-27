@@ -1,12 +1,6 @@
 """Connectivity-driven component placement optimizer.
 
-DRAFT — proposed new MCP capability.
-
-The existing tools (place_component, move_component, align_components,
-check_courtyard_overlaps) give you placement primitives plus *validation*, but
-nothing turns the netlist into a suggested layout. This module adds a single
-command, ``suggest_placement``, that does the heuristic an engineer does by
-eye against the ratsnest:
+The solver operates on a snapshot in board coordinates (mm and degrees).
 
     1. Build a component-level connection graph from pad nets.
     2. Force-directed relaxation (Fruchterman-Reingold flavoured, adapted for
@@ -19,14 +13,7 @@ eye against the ratsnest:
     4. Snap to grid and return *proposed* {ref:[x,y,rot]} positions. It does
        NOT modify the board unless ``apply=true``.
 
-It reuses ComponentCommands._footprint_courtyard_bbox (AABB on the real
-courtyard polygon). check_courtyard_overlaps uses the same boxes, except that a
-courtyard with several disjoint outlines is tested one box per outline there;
-this module keeps the combined box, which only over-spaces such footprints.
-Intended loop:
-
-    suggest_placement(dryRun) -> check_courtyard_overlaps(positions=...) ->
-    apply -> autoroute(best-of-N) -> run_drc
+The combined courtyard AABB is conservative for disjoint outlines.
 
 Quality metric reported is pad-level HPWL (half-perimeter wire length), the
 standard placement proxy for routed length — lower is better.
@@ -36,9 +23,8 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Dict, List, Optional, Tuple
-
-import pcbnew
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 logger = logging.getLogger("kicad_interface")
 
@@ -64,19 +50,35 @@ DEFAULT_POWER_NETS = [
 ]
 
 
-class PlacementOptimizerCommands:
-    """Mixin providing suggest_placement.
+Bounds = Tuple[float, float, float, float]
+Proposals = Dict[str, List[float]]
 
-    Expects the host (ComponentCommands) to provide:
-      - self.board                      : the loaded BOARD
-      - self._footprint_courtyard_bbox  : bbox in mm for a footprint
-    so it composes with the existing component handlers.
-    """
 
-    # ------------------------------------------------------------------ #
-    #  Public command                                                    #
-    # ------------------------------------------------------------------ #
-    def suggest_placement(self, params: Dict[str, Any]) -> Dict[str, Any]:
+class Pad(NamedTuple):
+    net: str  # Empty for an unconnected pad. Still counts toward the pin count.
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
+class Footprint:
+    ref: str
+    x: float
+    y: float
+    angle: float
+    courtyard: Bounds
+    pads: Tuple[Pad, ...]
+    locked: bool = False
+
+
+class PlacementOptimizer:
+    def optimize_placement(
+        self,
+        params: Dict[str, Any],
+        footprints: Sequence[Footprint],
+        outline: Optional[Bounds],
+        apply_proposals: Optional[Callable[[Proposals], None]] = None,
+    ) -> Dict[str, Any]:
         """Propose an optimized placement that shortens net length, orients
         parts toward their partners, and removes courtyard overlaps — without
         committing unless asked.
@@ -84,8 +86,7 @@ class PlacementOptimizerCommands:
         Args:
             refs: References to move. Default: every non-locked footprint.
             locked: References to hold fixed (connectors, mounting-constrained,
-                RF, edge parts). They still pull movable parts. KiCad's own
-                IsLocked() footprints are auto-added here.
+                RF, edge parts). They still pull movable parts. Board-locked parts always stay fixed.
             iterations: Relaxation passes (default 200).
             grid_mm: Snap proposed positions to this grid (default 0.5).
             margin_mm: Extra keepout between courtyards (default 0.3).
@@ -108,13 +109,6 @@ class PlacementOptimizerCommands:
              applied, summary}
         """
         try:
-            if not getattr(self, "board", None):
-                return {
-                    "success": False,
-                    "message": "No board is loaded",
-                    "errorDetails": "Load or create a board first",
-                }
-
             iterations = int(params.get("iterations", 200))
             grid_mm = float(params.get("grid_mm", 0.5))
             margin_mm = float(params.get("margin_mm", 0.3))
@@ -126,47 +120,52 @@ class PlacementOptimizerCommands:
             do_rotate = bool(params.get("rotate", True))
             rotation_steps = list(params.get("rotation_steps", [0, 90, 180, 270]))
             rotation_passes = int(params.get("rotation_passes", 2))
-            apply = bool(params.get("apply", False))
+            apply = params.get("apply", False)
+            if not isinstance(apply, bool):
+                raise ValueError("apply must be a boolean")
+            if not math.isfinite(grid_mm) or grid_mm <= 0:
+                raise ValueError("grid_mm must be positive")
+            if not math.isfinite(margin_mm) or margin_mm < 0:
+                raise ValueError("margin_mm must be nonnegative")
 
             locked = set(params.get("locked") or [])
             ref_filter = params.get("refs")
             ref_filter = set(ref_filter) if ref_filter is not None else None
 
-            outline = self._opt_resolve_outline(params.get("board_outline"))
-            # Optional tighter box confining the MOVABLE parts (e.g. the area
-            # beside one IC). Movers are clamped to this; falls back to outline.
-            region = self._opt_resolve_outline(params.get("bounds")) or outline
-            net_names = self._opt_net_name_map()
+            outline = self._opt_resolve_outline(params.get("board_outline")) or outline
+            region = self._opt_resolve_outline(params.get("bounds"))
+            if region and outline:
+                region = (
+                    max(region[0], outline[0]),
+                    max(region[1], outline[1]),
+                    min(region[2], outline[2]),
+                    min(region[3], outline[3]),
+                )
 
-            move_set = set(ref_filter) if ref_filter is not None else None
+            region = region or outline
 
-            # --- Collect EVERY footprint so locked ICs / neighbours still
-            #     anchor and pull, even in scoped (refs=...) mode. A part is
-            #     "fixed" if it's in `locked`, KiCad-locked, or — when `refs` is
-            #     given — not one of the parts we're allowed to move. ---
+            # Fixed neighbours still contribute pads, forces and obstacles.
             nodes: Dict[str, Dict[str, Any]] = {}
-            for fp in self.board.GetFootprints():
-                ref = fp.GetReference()
-                fixed = (ref in locked) or (move_set is not None and ref not in move_set)
-                node = self._opt_make_node(fp, fixed)
-                if node is not None:
-                    nodes[ref] = node
+            for fp in footprints:
+                ref = fp.ref
+                if not ref or ref in nodes:
+                    raise ValueError(f"Missing or duplicate footprint reference: {ref!r}")
+                fixed = ref in locked or (ref_filter is not None and ref not in ref_filter)
+                nodes[ref] = self._opt_make_node(fp, fixed)
 
-            if len([n for n in nodes.values() if not n["locked"]]) < 2:
+            if sum(not n["locked"] for n in nodes.values()) < 2:
                 return {
                     "success": False,
                     "message": "Nothing to optimize",
                     "errorDetails": "Need >= 2 movable footprints with courtyards.",
                 }
 
-            self._opt_jitter_coincident(nodes, 1.0)
-
-            edges = self._opt_build_edges(
-                nodes, net_names, power_nets, power_weight, decoupling_boost
-            )
+            edges = self._opt_build_edges(nodes, power_nets, power_weight, decoupling_boost)
 
             hpwl_before = self._opt_hpwl(nodes)
             overlaps_before = self._opt_count_overlaps(nodes, margin_mm)
+
+            self._opt_jitter_coincident(nodes, 1.0)
 
             # --- Relax, then alternate rotation + light re-relax ---
             self._opt_relax(
@@ -224,22 +223,36 @@ class PlacementOptimizerCommands:
             legalize_iters = int(params.get("legalize_iters", 200))
             self._opt_legalize(nodes, region, margin_mm, legalize_iters)
 
+            # Preserve HPWL at solver precision. Validate containment and
+            # separation on the rounded coordinates sent to the board.
             hpwl_after = self._opt_hpwl(nodes)
+            proposals: Proposals = {}
+            for ref, n in nodes.items():
+                if n["locked"]:
+                    continue
+                self._opt_apply_angle(n, round(n["angle"] % 360, 1) % 360)
+                for axis, off, half, i in (("x", "cox", "hw", 0), ("y", "coy", "hh", 1)):
+                    value = round(n[axis], 3)
+                    if region:
+                        low = region[i] + n[half] - n[off]
+                        high = region[i + 2] - n[half] - n[off]
+                        if low > high + 1e-9:
+                            raise ValueError(f"{ref} cannot fit within the placement bounds")
+                        value = min(max(value, low), high)
+                    n[axis] = round(value, 6)
+                proposal = [n["x"], n["y"], n["angle"]]
+                if not all(math.isfinite(v) for v in proposal):
+                    raise ValueError(f"Invalid placement for {ref}")
+                proposals[ref] = proposal
+
             overlaps_after = self._opt_count_overlaps(nodes, margin_mm)
 
-            proposals = {
-                ref: [round(n["x"], 3), round(n["y"], 3), round(n["angle"] % 360, 1)]
-                for ref, n in nodes.items()
-                if not n["locked"]
-            }
-
-            applied = False
             if apply:
-                for ref, (px, py, rot) in proposals.items():
-                    fp = nodes[ref]["fp"]
-                    fp.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(px), pcbnew.FromMM(py)))
-                    fp.SetOrientationDegrees(rot)
-                applied = True
+                if apply_proposals is None:
+                    raise ValueError("No board available to apply placement")
+                if overlaps_after and self._opt_count_overlaps(nodes, margin_mm, movable_only=True):
+                    raise ValueError("Unresolved courtyard overlaps or margin violations")
+                apply_proposals(proposals)
 
             improvement = (
                 100.0 * (hpwl_before - hpwl_after) / hpwl_before if hpwl_before > 0 else 0.0
@@ -248,7 +261,7 @@ class PlacementOptimizerCommands:
             return {
                 "success": True,
                 "proposals": proposals,
-                "applied": applied,
+                "applied": apply,
                 "score": {
                     "hpwl_before_mm": round(hpwl_before, 2),
                     "hpwl_after_mm": round(hpwl_after, 2),
@@ -270,7 +283,7 @@ class PlacementOptimizerCommands:
                             "check_courtyard_overlaps(positions=proposals), "
                             "then re-run with apply=true."
                         )
-                        if not applied
+                        if not apply
                         else "Applied to board (not saved)."
                     ),
                 },
@@ -286,14 +299,11 @@ class PlacementOptimizerCommands:
     # ------------------------------------------------------------------ #
     #  Node construction                                                 #
     # ------------------------------------------------------------------ #
-    def _opt_make_node(self, fp, force_locked) -> Optional[Dict[str, Any]]:
-        bbox = self._footprint_courtyard_bbox(fp, None)
-        if bbox is None:
-            return None
-        x1, y1, x2, y2 = bbox
-        anchor = fp.GetPosition()
-        ax, ay = pcbnew.ToMM(anchor.x), pcbnew.ToMM(anchor.y)
-        angle0 = fp.GetOrientationDegrees()
+    def _opt_make_node(self, fp: Footprint, force_locked: bool) -> Dict[str, Any]:
+        x1, y1, x2, y2 = fp.courtyard
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError(f"Invalid courtyard bounds for {fp.ref}")
+        ax, ay, angle0 = fp.x, fp.y, fp.angle
 
         # Courtyard center expressed in the footprint's *local* (un-rotated)
         # frame, so we can re-project it after a rotation.
@@ -301,23 +311,13 @@ class PlacementOptimizerCommands:
         lox, loy = self._opt_rot(cwx, cwy, -angle0)
         hw0, hh0 = max((x2 - x1) / 2.0, 0.01), max((y2 - y1) / 2.0, 0.01)
 
-        # Pad geometry in the footprint-local (un-rotated) frame, so that
-        # world pad = anchor + R(angle)*local. PAD.GetPos0() isn't exposed on
-        # every KiCad SWIG build, so derive it from the absolute pad position:
-        # local = R(-angle0) * (pad_abs - anchor).
         pads = []
-        for pad in fp.Pads():
-            code = pad.GetNetCode()
-            if code <= 0:
-                continue
-            pp = pad.GetPosition()
-            wx = pcbnew.ToMM(pp.x - anchor.x)
-            wy = pcbnew.ToMM(pp.y - anchor.y)
-            lx, ly = self._opt_rot(wx, wy, -angle0)
-            pads.append((code, lx, ly))
+        for pad in fp.pads:
+            if pad.net:
+                lx, ly = self._opt_rot(pad.x - ax, pad.y - ay, -angle0)
+                pads.append((pad.net, lx, ly))
 
         node = {
-            "fp": fp,
             "x": ax,
             "y": ay,  # working position = footprint anchor (mm)
             "angle": angle0,
@@ -326,8 +326,8 @@ class PlacementOptimizerCommands:
             "hw0": hw0,
             "hh0": hh0,  # half-sizes at angle0
             "pads": pads,
-            "pins": fp.GetPadCount() if hasattr(fp, "GetPadCount") else len(pads),
-            "locked": force_locked or bool(fp.IsLocked()),
+            "pins": len(fp.pads),
+            "locked": force_locked or fp.locked,
         }
         self._opt_apply_angle(node, angle0)  # sets cox/coy, hw/hh
         return node
@@ -337,18 +337,25 @@ class PlacementOptimizerCommands:
         n["angle"] = angle
         lox, loy = n["loff"]
         n["cox"], n["coy"] = self._opt_rot(lox, loy, angle)
-        # Half-sizes swap on odd 90-degree multiples (exact for AABB courtyards).
-        quarter = int(round((angle - n["angle0"]) / 90.0)) % 2
-        if quarter:
-            n["hw"], n["hh"] = n["hh0"], n["hw0"]
-        else:
+        # Rotate the original box. Exact for quarter turns, conservative for
+        # custom angles where the box can contain empty corners.
+        delta = (angle - n["angle0"]) % 180
+        if delta == 0:
             n["hw"], n["hh"] = n["hw0"], n["hh0"]
+            return
+        if delta == 90:
+            n["hw"], n["hh"] = n["hh0"], n["hw0"]
+            return
+        radians = math.radians(delta)
+        c, s = abs(math.cos(radians)), abs(math.sin(radians))
+        n["hw"] = c * n["hw0"] + s * n["hh0"]
+        n["hh"] = s * n["hw0"] + c * n["hh0"]
 
     # ------------------------------------------------------------------ #
     #  Edges (weighted connectivity)                                     #
     # ------------------------------------------------------------------ #
     def _opt_build_edges(
-        self, nodes, net_names, power_nets, power_weight, decoupling_boost
+        self, nodes, power_nets, power_weight, decoupling_boost
     ) -> List[Tuple[str, str, float]]:
         """Collapse pad nets into weighted component edges.
 
@@ -358,22 +365,22 @@ class PlacementOptimizerCommands:
         - A 2-pin passive linked to a multi-pin IC gets decoupling_boost so the
           cap / feedback resistor hugs the IC.
         """
-        net_to_refs: Dict[int, set] = {}
+        net_to_refs: Dict[str, set] = {}
         for ref, n in nodes.items():
-            for code, _, _ in n["pads"]:
-                net_to_refs.setdefault(code, set()).add(ref)
+            for net, _, _ in n["pads"]:
+                net_to_refs.setdefault(net, set()).add(ref)
 
         # Deterministic order: iterate nets and refs sorted, so edge build order
         # (and thus float-summation order in the relaxation) is reproducible
         # across runs — the dry-run proposal must match the applied run. Python
         # set iteration order varies per process (string hash randomisation).
         weights: Dict[Tuple[str, str], float] = {}
-        for code in sorted(net_to_refs):
-            refs = sorted(net_to_refs[code])
+        for net in sorted(net_to_refs):
+            refs = sorted(net_to_refs[net])
             fanout = len(refs)
             if fanout < 2:
                 continue
-            name = net_names.get(code, "").upper()
+            name = net.upper()
             pmult = power_weight if any(p in name for p in power_nets) else 1.0
             base = pmult / (fanout - 1)
             for i in range(fanout):
@@ -711,21 +718,21 @@ class PlacementOptimizerCommands:
         combined with the precomputed extents of all other nodes."""
         ax, ay = n["x"], n["y"]
         local = {}  # net -> [minx, miny, maxx, maxy]
-        for code, px0, py0 in n["pads"]:
+        for net, px0, py0 in n["pads"]:
             wx, wy = self._opt_rot(px0, py0, angle)
             wx += ax
             wy += ay
-            e = local.get(code)
+            e = local.get(net)
             if e is None:
-                local[code] = [wx, wy, wx, wy]
+                local[net] = [wx, wy, wx, wy]
             else:
                 e[0] = min(e[0], wx)
                 e[1] = min(e[1], wy)
                 e[2] = max(e[2], wx)
                 e[3] = max(e[3], wy)
         total = 0.0
-        for code, e in local.items():
-            o = other_extents.get(code)
+        for net, e in local.items():
+            o = other_extents.get(net)
             if o is None:
                 continue  # net only on this part — no contribution
             minx = min(e[0], o[0])
@@ -736,22 +743,22 @@ class PlacementOptimizerCommands:
         return total
 
     def _opt_net_extents(self, nodes, *, exclude=None, only=None):
-        """net code -> [minx,miny,maxx,maxy] of world pad positions, excluding
-        one ref, optionally restricted to a set of net codes."""
-        ext: Dict[int, List[float]] = {}
+        """net name -> [minx,miny,maxx,maxy] of world pad positions, excluding
+        one ref, optionally restricted to a set of net names."""
+        ext = {}
         for ref, n in nodes.items():
             if ref == exclude:
                 continue
             ax, ay, angle = n["x"], n["y"], n["angle"]
-            for code, px0, py0 in n["pads"]:
-                if only is not None and code not in only:
+            for net, px0, py0 in n["pads"]:
+                if only is not None and net not in only:
                     continue
                 wx, wy = self._opt_rot(px0, py0, angle)
                 wx += ax
                 wy += ay
-                e = ext.get(code)
+                e = ext.get(net)
                 if e is None:
-                    ext[code] = [wx, wy, wx, wy]
+                    ext[net] = [wx, wy, wx, wy]
                 else:
                     e[0] = min(e[0], wx)
                     e[1] = min(e[1], wy)
@@ -770,16 +777,21 @@ class PlacementOptimizerCommands:
             total += (e[2] - e[0]) + (e[3] - e[1])
         return total
 
-    def _opt_count_overlaps(self, nodes, margin_mm) -> int:
+    def _opt_count_overlaps(self, nodes, margin_mm, *, movable_only=False) -> int:
         refs = list(nodes)
         count = 0
         for i in range(len(refs)):
             na = nodes[refs[i]]
             for j in range(i + 1, len(refs)):
                 nb = nodes[refs[j]]
+                if movable_only and na["locked"] and nb["locked"]:
+                    continue
                 dx = abs((nb["x"] + nb["cox"]) - (na["x"] + na["cox"]))
                 dy = abs((nb["y"] + nb["coy"]) - (na["y"] + na["coy"]))
-                if dx < na["hw"] + nb["hw"] + margin_mm and dy < na["hh"] + nb["hh"] + margin_mm:
+                if (
+                    dx + 1e-9 < na["hw"] + nb["hw"] + margin_mm
+                    and dy + 1e-9 < na["hh"] + nb["hh"] + margin_mm
+                ):
                     count += 1
         return count
 
@@ -794,15 +806,6 @@ class PlacementOptimizerCommands:
         rad = math.radians(deg)
         c, s = math.cos(rad), math.sin(rad)
         return (x * c + y * s, -x * s + y * c)
-
-    def _opt_net_name_map(self) -> Dict[int, str]:
-        names: Dict[int, str] = {}
-        try:
-            for code, net in self.board.GetNetInfo().NetsByNetcode().items():
-                names[code] = net.GetNetname()
-        except Exception:  # noqa: BLE001
-            pass
-        return names
 
     def _opt_jitter_coincident(self, nodes, spread) -> None:
         """Deterministically separate parts sharing the exact same point so the
@@ -819,20 +822,12 @@ class PlacementOptimizerCommands:
                 n["y"] += spread * math.sin(ang)
             seen[key] = k + 1
 
-    def _opt_resolve_outline(self, override):
-        if override:
-            unit = override.get("unit", "mm")
-            f = {"inch": 25.4, "mil": 0.0254}.get(unit, 1.0)  # -> mm
-            return (override["x1"] * f, override["y1"] * f, override["x2"] * f, override["y2"] * f)
-        try:
-            box = self.board.GetBoardEdgesBoundingBox()
-            if box.GetWidth() > 0 and box.GetHeight() > 0:
-                return (
-                    pcbnew.ToMM(box.GetLeft()),
-                    pcbnew.ToMM(box.GetTop()),
-                    pcbnew.ToMM(box.GetRight()),
-                    pcbnew.ToMM(box.GetBottom()),
-                )
-        except Exception:  # noqa: BLE001
-            pass
-        return None
+    @staticmethod
+    def _opt_resolve_outline(override) -> Optional[Bounds]:
+        if override is None:
+            return None
+        f = {"mm": 1.0, "inch": 25.4, "mil": 0.0254}[override.get("unit", "mm")]
+        x1, y1, x2, y2 = (override[k] * f for k in ("x1", "y1", "x2", "y2"))
+        if not (x1 < x2 and y1 < y2 and all(math.isfinite(v) for v in (x1, y1, x2, y2))):
+            raise ValueError("Invalid placement bounds")
+        return x1, y1, x2, y2

@@ -21,6 +21,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   are created in one undo step. A busy editor leaves the board file untouched.
   The tool rejects out-of-range endpoints after applying the pair offset.
 
+- **`suggest_placement` over IPC** previews placements on the board open in
+  KiCad. Set `apply: true` to move and rotate components in one undoable
+  commit. Save in KiCad to persist the changes.
+- **IPC-only startup** lets the server run with `KICAD_BACKEND=ipc` when
+  `pcbnew` is missing or its native module cannot load. A live IPC connection
+  is required. Only IPC tools are available in this mode (#681).
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
