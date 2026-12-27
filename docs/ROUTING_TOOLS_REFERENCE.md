@@ -212,19 +212,26 @@ Copy routing pattern (traces and vias) from a group of source components to a ma
 
 **Parameters:**
 
-| Parameter   | Type          | Required | Description                                                                               |
-| ----------- | ------------- | -------- | ----------------------------------------------------------------------------------------- |
-| sourceRefs  | array[string] | Yes      | References of the source components (e.g. ['U1', 'R1', 'C1'])                             |
-| targetRefs  | array[string] | Yes      | References of the target components in same order as sourceRefs (e.g. ['U2', 'R2', 'C2']) |
-| includeVias | boolean       | No       | Also copy vias (default: true)                                                            |
-| traceWidth  | number        | No       | Override trace width in mm (default: keep original width)                                 |
+| Parameter       | Type          | Required | Description                                                                               |
+| --------------- | ------------- | -------- | ----------------------------------------------------------------------------------------- |
+| sourceRefs      | array[string] | Yes      | References of the source components (e.g. ['U1', 'R1', 'C1'])                             |
+| targetRefs      | array[string] | Yes      | References of the target components in same order as sourceRefs (e.g. ['U2', 'R2', 'C2']) |
+| includeVias     | boolean       | No       | Also copy vias (default: true)                                                            |
+| allowSharedNets | boolean       | No       | Opt in to copying whole nets with pads outside the source group (default: false)          |
+| traceWidth      | number        | No       | Override trace width in mm (default: keep original width)                                 |
 
 **Usage Notes:**
 
 - The offset is calculated automatically from the position difference between the first source and first target component
 - Useful for replicating routing between identical circuit blocks
 - Component arrays must be in matching order (sourceRefs[0] maps to targetRefs[0], etc.)
-- Preserves relative routing topology from source to target
+- The live IPC path requires matching numbered pads at the same relative positions and on the same layers. It maps source nets one-to-one onto target nets. It rejects ambiguous mappings and sources with no connected pads.
+- Live IPC skips exact matches on the target nets and returns their count in `skippedExisting`. If all items match, no commit is made.
+- Selection is by **entire net**, not a local rectangle. Both backends refuse nets with pads outside the source group unless `allowSharedNets` is explicitly true. This can include power rails.
+- KiCad 11 IPC uses `kicad-cli api-server` and two DRC runs on temporary copies with zone refill. New error-level findings block the edit. Existing errors may remain. Inspect `drc`, `netMapping` and `resultingNetCounts`; run DRC on the final board before saving.
+- At 499 or more findings of one type in either report, KiCad may have truncated the list. For unconnected items only, the tool skips that comparison and warns; any other full list blocks the copy.
+- After a lost commit reply, the tool checks the new track and via IDs. `committed: true` means the edit landed, even if the resulting nets differ. `committed: false` means no edit was made. With `committed: null`, inspect the board in KiCad before retrying.
+- The legacy SWIG file path does not run this preflight or map target nets. It still supports geometric selection for source pads without nets.
 - Vias are copied by default unless includeVias is set to false
 - Original trace widths are preserved unless traceWidth override is specified
 

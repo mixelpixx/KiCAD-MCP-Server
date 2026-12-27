@@ -9,6 +9,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **Live Specctra export (#681).** `export_dsn` uses a copy of the open board and
   project on KiCad 11, including unsaved edits. KiCad 10 keeps its SWIG exporter.
 
+- **Live routing copies (#723).** `copy_routing_pattern` maps target nets, skips
+  matching copper and checks a temporary copy before editing the open board.
+  It flags truncated DRC reports and verifies new IDs after a lost commit reply.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
