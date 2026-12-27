@@ -6620,10 +6620,12 @@ print("ok")
         def check_target():
             if getattr(self, "session_backend", None) == "ipc":
                 raise ValueError("Close the IPC project before editing net colors")
-            if self.use_ipc:
+            if self.use_ipc and self._ipc_session_alive():
                 live = self.ipc_backend.get_open_board_path()
                 if not live or self._normalize_board_path(live) == target:
                     raise ValueError("Cannot confirm that the target PCB is closed")
+            elif self.use_ipc and KiCADProcessManager.is_running():
+                raise ValueError("KiCad is running but does not answer over IPC")
 
         result = set_color(
             params, path, loaded=self.board if current else None, check_target=check_target

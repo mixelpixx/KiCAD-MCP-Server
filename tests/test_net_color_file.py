@@ -182,3 +182,30 @@ def test_loaded_swig_net_not_yet_saved(saved):
     assert json.loads(pro.read_bytes())["net_settings"]["net_colors"] == {
         "new": "rgb(171, 205, 239)"
     }
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_kicad_gone_after_the_worker_connected(saved, monkeypatch, running):
+    """Closing KiCad, as the tool asks, must not block the edit."""
+    iface, _, pro = saved
+    iface.use_ipc = True
+    iface.ipc_backend = MagicMock()
+    iface.ipc_backend.is_connected.return_value = False
+    iface.ipc_backend.get_open_board_path.return_value = None
+    monkeypatch.setattr("kicad_interface.KiCADProcessManager.is_running", lambda: running)
+    before = pro.read_bytes()
+    result = call(saved)
+    assert result["success"] is not running, result
+    assert (pro.read_bytes() == before) is running
+
+
+def test_large_board_lookup_is_fast():
+    import time
+
+    from commands.net_color import _saved_net
+
+    item = '(segment (start 1 1) (end 2 2) (width 0.2) (layer "F.Cu") (net "A"))\n'
+    text = "(kicad_pcb (version 20261031)\n" + item * 200_000 + ")"
+    start = time.monotonic()
+    assert not _saved_net(text, "missing")
+    assert time.monotonic() - start < 5

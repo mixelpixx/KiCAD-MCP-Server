@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from utils.project_settings_guard import require_unlocked_files, write_project_json_atomic
-from utils.sexpr_format import iter_child_offsets, match_paren, unescape_sexpr_string
+from utils.sexpr_format import escape_sexpr_string
 
 _HEX_COLOR_RE = re.compile(r"^#?([0-9A-Fa-f]{6})$")
 
@@ -93,36 +93,17 @@ def persist_net_color_to_project(
         return {"persisted": False, "warning": f"could not persist net color to {pro_path}: {exc}"}
 
 
-_NET = re.compile(r'\(\s*net\s+(?:\d+\s+)?"((?:[^"\\]|\\.)*)"\s*\)')
-_ITEM = re.compile(r"\(\s*(segment|arc|via|zone|footprint|pad|gr_\w+)(?=\s)")
-
-
 def _saved_net(text, name):
-    """Read legacy declarations and KiCad 11 named board-item nets, not labels."""
+    """Whether a board item or declaration names the net.
+
+    A quote inside a string is escaped, so this cannot match text in a label.
+    """
     text = text.strip()
-    if not re.match(r"\(kicad_pcb\s", text) or match_paren(text, 0) != len(text) - 1:
+    bare = re.sub(r'"[^"\\]*(?:\\.[^"\\]*)*"', "", text)
+    if not re.match(r"\(kicad_pcb\s", text) or bare.count("(") != bare.count(")"):
         raise ValueError("Invalid saved PCB")
-
-    def named(block, offset):
-        match = _NET.match(block, offset)
-        return bool(match and unescape_sexpr_string(match[1]) == name)
-
-    for start in iter_child_offsets(text):
-        if named(text, start):
-            return True
-        item = _ITEM.match(text, start)
-        if not item:
-            continue
-        block = text[start : match_paren(text, start) + 1]
-        for offset in iter_child_offsets(block):
-            if item[1] != "footprint":
-                if named(block, offset):
-                    return True
-            elif _ITEM.match(block, offset):
-                child = block[offset : match_paren(block, offset) + 1]
-                if any(named(child, i) for i in iter_child_offsets(child)):
-                    return True
-    return False
+    net = r'\(\s*net\s+(?:\d+\s+)?"' + re.escape(escape_sexpr_string(name)) + r'"\s*\)'
+    return re.search(net, text) is not None
 
 
 def set_color(params, board_path, *, loaded=None, check_target=None):
