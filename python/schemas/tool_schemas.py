@@ -1999,10 +1999,15 @@ ROUTING_TOOLS = [
     {
         "name": "set_net_color",
         "title": "Set Net Color",
-        "description": "Sets or clears a net's display color override (PCB editor's 'Net colors' panel). Cosmetic only — does not affect routing or design rules.",
+        "description": "Sets or clears a net's display color override (PCB editor's 'Net colors' panel). File-only: close the target project first. Does not affect routing or design rules.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "boardPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Saved PCB path; required without a loaded board.",
+                },
                 "net": {"type": "string", "description": "Name of the net"},
                 "color": {
                     "type": "string",

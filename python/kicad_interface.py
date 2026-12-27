@@ -386,6 +386,7 @@ except Exception as e:
 # IPC dispatch must be able to start without that bundle on KiCad 11.
 from commands.board.origin import BoardOriginCommands
 from commands.board.outline import TEXT_STYLES
+from commands.net_color import set_color
 from commands.schematic import SchematicLoadError, SchematicManager
 from utils.geometry import requested_position
 
@@ -512,6 +513,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 suggest_placement=self._ipc_suggest_placement,
                 set_board_origin=self.board_origin_commands.set_board_origin,
                 get_board_origin=self.board_origin_commands.get_board_origin,
+                set_net_color=self._set_net_color,
                 get_component_list=self._ipc_get_component_list,
                 get_component_pads=self._ipc_get_component_pads,
                 route_differential_pair=self._ipc_route_differential_pair,
@@ -658,7 +660,7 @@ class KiCADInterface(SchematicHandlersMixin):
             "copy_routing_pattern": self.routing_commands.copy_routing_pattern,
             "get_nets_list": self.routing_commands.get_nets_list,
             "create_netclass": self.routing_commands.create_netclass,
-            "set_net_color": self.routing_commands.set_net_color,
+            "set_net_color": self._set_net_color,
             "add_copper_pour": self.routing_commands.add_copper_pour,
             "add_copper_keepout": self._ipc_add_copper_keepout,
             "route_differential_pair": self.routing_commands.route_differential_pair,
@@ -6601,6 +6603,33 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC route_arc_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _set_net_color(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """KiCad exposes class colors over IPC but no per-net color setter."""
+
+        current = self._authoritative_board_path()
+        path = params.get("boardPath", current)
+        target = self._normalize_board_path(path)
+        if not target or any(
+            self._normalize_board_path(other) != target
+            for other in (current, params.get("pcbPath"))
+            if other is not None
+        ):
+            return {"success": False, "message": "Specify a boardPath matching the loaded board"}
+
+        def check_target():
+            if getattr(self, "session_backend", None) == "ipc":
+                raise ValueError("Close the IPC project before editing net colors")
+            if self.use_ipc:
+                live = self.ipc_backend.get_open_board_path()
+                if not live or self._normalize_board_path(live) == target:
+                    raise ValueError("Cannot confirm that the target PCB is closed")
+
+        result = set_color(
+            params, path, loaded=self.board if current else None, check_target=check_target
+        )
+        result["_backend"] = "file"
+        return result
 
     def _ipc_add_via(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for add_via - adds via with real-time UI update"""
