@@ -37,6 +37,7 @@ export const LONG_RUNNING_COMMANDS = [
   "export_pdf",
   "export_svg",
   "export_3d",
+  "export_dsn",
   "sync_schematic_to_board",
   // Runs sync_schematic_to_board on a fresh board.
   "create_board_from_schematic",
