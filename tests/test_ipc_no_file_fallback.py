@@ -160,22 +160,24 @@ def test_a_file_read_while_busy_says_what_it_read(iface):
     assert iface.session_backend == "ipc"
 
 
-def test_the_session_continues_when_kicad_answers_again(iface):
+@pytest.mark.parametrize("command", ["route_trace", "route_differential_pair"])
+def test_the_session_continues_when_kicad_answers_again(iface, command):
     iface.ipc_backend.connected = False
-    assert iface.handle_command("route_trace", {})["success"] is False
+    _nothing_done(iface, iface.handle_command(command, {}))
     iface.ipc_backend.connected = True
-    result = iface.handle_command("route_trace", {})
+    result = iface.handle_command(command, {})
     assert result["success"] is True and result["_backend"] == "ipc"
-    assert iface.live_calls == ["route_trace"] and iface.file_calls == []
+    assert iface.live_calls == [command] and iface.file_calls == []
 
 
-def test_missing_board_api_stops_the_command(iface, monkeypatch):
+@pytest.mark.parametrize("command", ["route_trace", "route_differential_pair"])
+def test_missing_board_api_stops_the_command(iface, monkeypatch, command):
     def no_board() -> Any:
         raise ConnectionError("busy")
 
     iface.ipc_backend.get_board = no_board
     monkeypatch.setattr(kicad_interface, "KICAD_BACKEND", "auto")
-    _nothing_done(iface, iface.handle_command("route_trace", {}))
+    _nothing_done(iface, iface.handle_command(command, {}))
 
 
 @pytest.mark.parametrize("other", [None, "elsewhere/other.kicad_pcb"])
@@ -187,7 +189,7 @@ def test_an_edit_needs_the_pinned_board_open(iface, command, other):
     assert "did not confirm" in result["message"]
 
 
-@pytest.mark.parametrize("command", ["route_trace", "autoroute"])
+@pytest.mark.parametrize("command", ["route_trace", "route_differential_pair", "autoroute"])
 def test_a_closed_kicad_moves_the_session_to_the_file(iface, command):
     iface.ipc_backend.connected = False
     iface.running = False
@@ -197,7 +199,7 @@ def test_a_closed_kicad_moves_the_session_to_the_file(iface, command):
     assert iface.session_backend == "swig" and iface.file_calls == [command]
 
 
-@pytest.mark.parametrize("command", ["route_trace", "autoroute"])
+@pytest.mark.parametrize("command", ["route_trace", "route_differential_pair", "autoroute"])
 def test_a_lock_file_counts_when_no_process_is_seen(iface, command):
     """Process detection misses a KiCad in a sandbox or on another machine."""
     iface.ipc_backend.connected = False
