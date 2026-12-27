@@ -634,10 +634,10 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
 
   server.tool(
     "move_footprint_text",
-    "Move or update a footprint Reference/Value/user text field without moving the footprint.",
+    "Move footprint Reference, Value, named fields or plain user text without moving the footprint. IPC supports board coordinates, layers and named-field visibility. Rotation changes require file mode. Use save_project to save live edits.",
     {
       reference: z.string().describe("Component reference designator"),
-      field: z.string().describe("Text field to move, e.g. reference or value"),
+      field: z.string().describe("Reference, Value, a field name or exact plain text"),
       x: z.number().optional().describe("New X coordinate"),
       y: z.number().optional().describe("New Y coordinate"),
       unit: z.enum(["mm", "inch", "mil"]).optional().describe("Coordinate unit"),

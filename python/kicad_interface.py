@@ -962,6 +962,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "move_component": "_ipc_move_component",
         "rotate_component": "_ipc_rotate_component",
         "align_components": "_ipc_align_components",
+        "move_footprint_text": "_ipc_move_footprint_text",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
         "get_component_geometry": "_ipc_get_component_geometry",
@@ -1506,6 +1507,14 @@ class KiCADInterface(SchematicHandlersMixin):
             if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
                 ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
+            if (
+                command == "move_footprint_text"
+                and self.use_ipc
+                and self._session_allows_ipc()
+                and not ipc_can_serve
+            ):
+                return {"success": False, "message": "Live PCB unavailable; no text changed"}
+
             if command == "add_copper_keepout" and not ipc_can_serve:
                 return {
                     "success": False,
@@ -1819,7 +1828,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
-        "move_footprint_text",
         "route_differential_pair",
         "set_design_rules",
         "set_net_color",
@@ -7063,6 +7071,36 @@ print("ok")
             return {
                 "success": False,
                 "message": "Failed to check placement clearance",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_move_footprint_text(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_footprint_text import move_live_text
+
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.board_filename:
+                raise ValueError("Open a named PCB before editing footprint text")
+            target = self._normalize_board_path(path)
+            for requested in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if requested and self._normalize_board_path(requested) != target:
+                    raise ValueError("Footprint text target does not match the live PCB")
+
+            def check_target():
+                if not self._ipc_board_path_matches(path):
+                    raise ValueError("Cannot confirm the active PCB")
+
+            return move_live_text(board, params, check_target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Failed to move footprint text",
                 "errorDetails": str(exc),
             }
 

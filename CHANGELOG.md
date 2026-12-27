@@ -6,6 +6,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live footprint text (#681).** `move_footprint_text` edits a single field or
+  plain text item without rewriting its footprint. Use file mode to change rotation.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
