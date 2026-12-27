@@ -1965,7 +1965,7 @@ ROUTING_TOOLS = [
     {
         "name": "create_netclass",
         "title": "Create Net Class",
-        "description": "Defines a net class with specific routing rules (trace width, clearance, etc.).",
+        "description": "Create or update a net class. Live IPC edits the open project; use save_project to persist it. Net assignments and microvia settings require file mode.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1999,10 +1999,15 @@ ROUTING_TOOLS = [
     {
         "name": "set_net_color",
         "title": "Set Net Color",
-        "description": "Sets or clears a net's display color override (PCB editor's 'Net colors' panel). Cosmetic only — does not affect routing or design rules.",
+        "description": "Sets or clears a net's display color override (PCB editor's 'Net colors' panel). File-only: close the target project first. Does not affect routing or design rules.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "boardPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Saved PCB path; required without a loaded board.",
+                },
                 "net": {"type": "string", "description": "Name of the net"},
                 "color": {
                     "type": "string",
@@ -2485,7 +2490,7 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "assign_net_to_class",
         "title": "Assign Net to Class",
-        "description": "Assigns an existing net to an existing net class to apply its design rules.",
+        "description": "Assign a net to an existing class in file mode. KiCad 11 IPC cannot write membership; save and close the board first.",
         "inputSchema": {
             "type": "object",
             "properties": {

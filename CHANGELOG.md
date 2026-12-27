@@ -27,6 +27,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **IPC-only startup** lets the server run with `KICAD_BACKEND=ipc` when
   `pcbnew` is missing or its native module cannot load. A live IPC connection
   is required. Only IPC tools are available in this mode (#681).
+
+- **Live net class definitions (#681).** `create_netclass` edits the open project
+  and verifies the result. Save explicitly with `save_project`. Net assignment
+  and microvia settings still require file mode.
+
+- **Live PCB groups (#681).** `group_components` groups footprints in one KiCad
+  edit, checks membership and leaves saving to the caller.
+
+- **Saved net colors (#681).** `set_net_color` accepts `boardPath` without a
+  loaded SWIG board. Close the target project first: KiCad 11 IPC exposes net
+  class colors but cannot set individual net overrides.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
@@ -205,6 +217,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   packages and failed with `cannot import name '_imaging' from 'PIL'`. An
   install is now added only when its bundled Python has the same major.minor
   as the running one; if that cannot be told, it is added as before.
+
+- **Windows: the "No KiCAD Python paths found" warning says why.** When the only
+  installs found were built for another Python, the warning now names each one
+  with its Python version and the version the server runs on. The reason was only
+  logged at info level before.
 
 - **A failed `replace_schematic_component` keeps the component.** It removed
   the old symbol from the file before it looked up the new one, so a misspelled

@@ -490,7 +490,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Create netclass tool
   server.tool(
     "create_netclass",
-    "Create a new net class with custom design rules, optionally assigning nets to it immediately.",
+    "Create or update a net class. Live IPC edits the open project; use save_project to persist it. Net assignments and microvia settings require file mode.",
     {
       name: z.string().describe("Net class name"),
       traceWidth: z.number().optional().describe("Default trace width in mm"),
@@ -501,10 +501,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
       uviaDrill: z.number().optional().describe("Micro via drill size in mm"),
       diffPairWidth: z.number().optional().describe("Differential pair trace width in mm"),
       diffPairGap: z.number().optional().describe("Differential pair gap in mm"),
-      nets: z
-        .array(z.string())
-        .optional()
-        .describe("Net names to assign to this class immediately"),
+      nets: z.array(z.string()).optional().describe("File mode only: nets to assign to this class"),
     },
     async (args: any) => {
       const result = await callKicadScript("create_netclass", args);
@@ -523,8 +520,14 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   server.tool(
     "set_net_color",
     "Set or clear a net's display color override (the PCB editor's 'Net colors' panel). " +
-      "Persisted to the project's net_settings.net_colors; does not affect routing or design rules.",
+      "File-only: close the target project first. Writes net_settings.net_colors, not class colors or routing rules.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe(
+          "Saved .kicad_pcb path; required without a loaded board. Does not switch projects.",
+        ),
       net: z.string().describe("Name of the net"),
       color: z
         .string()

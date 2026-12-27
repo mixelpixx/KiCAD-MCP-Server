@@ -301,7 +301,13 @@ Create a new net class with custom design rules.
 
 - Net classes define design rules for groups of nets
 - Common use cases: power nets (wider traces), high-speed signals (controlled impedance)
-- Once created, assign nets to the class using the netClass parameter in `add_net`
+- Live IPC creates or updates the definition in the open project. New classes start
+  from the routing values exposed for Default. Check `persisted: false` and call
+  `save_project` explicitly to save the project and any other pending edits.
+- KiCad 11 RC1 does not provide an IPC setter for membership or retain microvia
+  dimensions sent through `SetNetClasses`. Live calls with nonempty `nets`,
+  `uviaDiameter` or `uviaDrill` fail before changing the definition. Save and close
+  the board and use file mode for these options or `assign_net_to_class`.
 - All measurements in mm
 
 **Example:**
