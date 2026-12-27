@@ -27,6 +27,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **IPC-only startup** lets the server run with `KICAD_BACKEND=ipc` when
   `pcbnew` is missing or its native module cannot load. A live IPC connection
   is required. Only IPC tools are available in this mode (#681).
+
+- **Live net class definitions (#681).** `create_netclass` edits the open project
+  and verifies the result. Save explicitly with `save_project`. Net assignment
+  and microvia settings still require file mode.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
