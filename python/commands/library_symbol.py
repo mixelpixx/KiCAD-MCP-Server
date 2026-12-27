@@ -72,8 +72,6 @@ class SymbolLibraryManager:
         """
         self.project_path = project_path
         self.libraries: Dict[str, str] = {}  # nickname -> path mapping
-        self.symbol_cache: Dict[str, List[SymbolInfo]] = {}  # library -> [SymbolInfo]
-        self._cache_lock = threading.Lock()
         self._load_libraries()
         self._warm_cache()
 
@@ -483,20 +481,16 @@ class SymbolLibraryManager:
         Returns:
             List of SymbolInfo objects
         """
-        # Check cache first
-        cached = self.symbol_cache.get(library_nickname)
-        if cached is not None:
-            return cached
-
         library_path = self.libraries.get(library_nickname)
         if not library_path:
             logger.warning(f"Library not found: {library_nickname}")
             return []
 
-        # Then the process-wide cache keyed by file path, so the same library is
+        # The process-wide cache is keyed by file path, so the same library is
         # parsed once even across many manager instances / warm-up threads. The
-        # hit is honoured only while the file's mtime matches what was parsed —
-        # create_symbol / delete_symbol rewrite .kicad_sym files mid-session.
+        # hit is honoured only while the file's mtime matches what was parsed:
+        # create_symbol / delete_symbol, KiCad and importers rewrite .kicad_sym
+        # files mid-session, and one manager lives as long as the server (#748).
         def _lib_mtime_ns() -> Optional[int]:
             try:
                 mtime = os.stat(library_path).st_mtime_ns
@@ -513,10 +507,7 @@ class SymbolLibraryManager:
         with _SYMBOL_CACHE_LOCK:
             entry = _SYMBOL_CACHE_BY_PATH.get(library_path)
         if entry is not None and entry[0] == current_mtime:
-            shared = entry[1]
-            with self._cache_lock:
-                self.symbol_cache[library_nickname] = shared
-            return shared
+            return entry[1]
 
         # Parse the library file (cold — pay it once per process per file).
         symbols = self._parse_kicad_sym_file(library_path, library_nickname)
@@ -525,8 +516,6 @@ class SymbolLibraryManager:
         # warm-up thread can't corrupt the dict mid-update.
         with _SYMBOL_CACHE_LOCK:
             _SYMBOL_CACHE_BY_PATH[library_path] = (current_mtime, symbols)
-        with self._cache_lock:
-            self.symbol_cache[library_nickname] = symbols
 
         return symbols
 

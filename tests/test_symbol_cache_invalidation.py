@@ -180,3 +180,16 @@ def test_list_symbols_reparses_after_library_edit(tmp_path):
     # process-wide entry.
     names = [s.name for s in _manager_for(lib, "Edit").list_symbols("Edit")]
     assert sorted(names) == ["Bar", "Foo"]
+
+
+def test_same_manager_sees_symbol_added_by_another_program(tmp_path):
+    """One manager lives as long as the server, while KiCad or an importer edits
+    the library files (#748)."""
+    lib = tmp_path / "Live.kicad_sym"
+    lib.write_text(MINIMAL_LIB, encoding="utf-8")
+    manager = _manager_for(lib, "Live")
+    assert manager.search_symbols("Bar") == []
+    lib.write_text(MINIMAL_LIB_TWO_SYMBOLS, encoding="utf-8")
+    _bump_mtime(lib)
+    assert [s.name for s in manager.search_symbols("Bar")] == ["Bar"]
+    assert sorted(s.name for s in manager.list_symbols("Live")) == ["Bar", "Foo"]
