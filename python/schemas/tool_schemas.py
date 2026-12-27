@@ -760,6 +760,9 @@ BOARD_TOOLS = [
                     "minimum": 0.1,
                     "default": 1.0,
                 },
+                "rotation": {"type": "number", "description": "Text rotation in degrees"},
+                "style": {"type": "string", "enum": ["normal", "italic", "bold"]},
+                "mirror": {"type": "boolean", "description": "Mirror the text"},
                 "thickness": {
                     "type": "number",
                     "description": "Text thickness in millimeters",
@@ -1907,7 +1910,7 @@ ROUTING_TOOLS = [
     {
         "name": "copy_routing_pattern",
         "title": "Copy Routing Pattern",
-        "description": "Copies routing pattern from source components to target components. Enables routing replication between identical component groups by calculating and applying position offset.",
+        "description": "Translate entire source nets. Live IPC matches numbered pads, skips matching target copper and checks DRC on a copy. Inspect warnings and check KiCad before retrying an unknown commit (committed: null). File mode does not remap nets or run DRC.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1926,8 +1929,14 @@ ROUTING_TOOLS = [
                     "description": "Include vias in the pattern copy",
                     "default": True,
                 },
+                "allowSharedNets": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Allow entire nets connected to pads outside sourceRefs, including power rails",
+                },
                 "traceWidth": {
                     "type": "number",
+                    "exclusiveMinimum": 0,
                     "description": "Override trace width in mm (uses original if not specified)",
                 },
             },

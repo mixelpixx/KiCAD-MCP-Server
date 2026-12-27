@@ -6,6 +6,27 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live Specctra export (#681).** `export_dsn` uses a copy of the open board and
+  project on KiCad 11, including unsaved edits. KiCad 10 keeps its SWIG exporter.
+
+- **Live routing copies (#723).** `copy_routing_pattern` maps target nets, skips
+  matching copper and checks a temporary copy before editing the open board.
+  It flags truncated DRC reports and verifies new IDs after a lost commit reply.
+
+- **Board text mirroring and rotation checks (#704).** Set `mirror: true` on
+  `add_board_text` to mirror the label. If KiCad cannot preserve the requested
+  rotation, the IPC backend reports an error and attempts to remove the label.
+
+- **`route_differential_pair` now supports live IPC (#708).** Both tracks
+  are created in one undo step. A busy editor leaves the board file untouched.
+  The tool rejects out-of-range endpoints after applying the pair offset.
+
+- **`suggest_placement` over IPC** previews placements on the board open in
+  KiCad. Set `apply: true` to move and rotate components in one undoable
+  commit. Save in KiCad to persist the changes.
+- **IPC-only startup** lets the server run with `KICAD_BACKEND=ipc` when
+  `pcbnew` is missing or its native module cannot load. A live IPC connection
+  is required. Only IPC tools are available in this mode (#681).
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so
@@ -121,6 +142,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **Newly added library symbols are found without a restart.** `search_symbols`,
+  `list_library_symbols` and `get_symbol_info` kept the list from the first time a
+  library was read, so a symbol added by KiCad or by a parts plugin stayed
+  invisible. The library file, and the `sym-lib-table` files that name the
+  libraries, are now checked for changes on every call (#748).
+- **Symbols in libraries not written by KiCad can be placed.** A symbol that starts
+  behind the previous one's closing parenthesis, or that is written on a single
+  line, was listed but could not be added: "Symbol not found in library" (#748).
 - **`get_jlcpcb_part` suggests the right footprint for SOT-23-5 and SOT-23-6.**
   Both matched the `SOT-23` entry first and got the 3-pin footprints.
 - **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
@@ -255,6 +284,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
   saved on a layer the board doesn't have. They now refuse a layer that isn't
   enabled on the board, user layers such as `User.1` included, with an error
   that says so.
+
+- **KiCad's default layer names work over IPC before KiCad 10.0.6.** Names such as
+  `F.Courtyard` and `User.Drawings` were refused as unknown layers there, because
+  only `F.Silkscreen` and `B.Silkscreen` were translated to the short form.
 
 - **`add_mounting_hole` keeps holes out of the BOM and position files.** Its
   holes were listed as parts in pick-and-place files and BOMs. They now carry

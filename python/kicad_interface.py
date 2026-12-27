@@ -304,26 +304,33 @@ if KICAD_BACKEND in ("auto", "ipc"):
         logger.info(f"IPC backend connection failed: {e}")
         ipc_backend = None
 
-# Import the SWIG pcbnew module whenever it isn't explicitly disabled.
-#
-# pcbnew is the *fallback* backend even when IPC is the primary one: an
-# IPC-pinned session that later downgrades to SWIG (GUI busy or closed, or the
-# #223 stale-board safety) still needs pcbnew to load/edit the board. The old
-# `not USE_IPC_BACKEND` guard skipped this import whenever IPC connected at
-# startup, so those later SWIG board ops hit "name 'pcbnew' is not defined" —
-# surfaced to callers as a bogus "dehydrated SWIG proxy that could not be
-# recovered" (schematic/file ops kept working because they never touch pcbnew).
-if KICAD_BACKEND != "ipc":
-    # Import KiCAD's Python API (SWIG)
-    try:
-        logger.info("Importing pcbnew module (SWIG backend / fallback)...")
-        import pcbnew  # type: ignore
+if KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
+    error_response = {
+        "success": False,
+        "message": "IPC backend requested but not available",
+        "errorDetails": "KiCAD must be running with IPC API enabled. Enable at: Preferences > Plugins > Enable IPC API Server",
+    }
+    print(json.dumps(error_response))
+    sys.exit(1)
 
-        logger.info(f"Successfully imported pcbnew module from: {pcbnew.__file__}")
-        # Deferred — GetBuildVersion() triggers 55-65 s wxApp init on macOS.
-        # The _warmup handler pays this cost during startup (not on first tool call).
+IPC_ONLY = False
+# Probe SWIG before importing any legacy handlers. On Windows pcbnew.py
+# may exist while its native _pcbnew DLL cannot load. In auto mode a
+# working fallback is also needed for sessions pinned to a file (#223).
+try:
+    logger.info("Importing pcbnew module (SWIG backend / fallback)...")
+    import pcbnew  # type: ignore
+
+    logger.info(f"Successfully imported pcbnew module from: {pcbnew.__file__}")
+    # Deferred — GetBuildVersion() triggers 55-65 s wxApp init on macOS.
+    # The _warmup handler pays this cost during startup (not on first tool call).
+    if not USE_IPC_BACKEND:
         logger.warning("Using SWIG backend - changes require manual reload in KiCAD UI")
-    except ImportError as e:
+except ImportError as e:
+    if USE_IPC_BACKEND:
+        IPC_ONLY = True
+        logger.info(f"SWIG unavailable ({e}), continuing with IPC only")
+    else:
         logger.error(f"Failed to import pcbnew module: {e}")
         logger.error(f"Current sys.path: {sys.path}")
 
@@ -357,117 +364,99 @@ Linux Troubleshooting:
 
         logger.error(help_message)
 
-        # A missing pcbnew is fatal only when there is no working IPC backend.
-        # If IPC connected, keep running IPC-only rather than killing the whole
-        # server — board SWIG fallback just won't be available.
-        if USE_IPC_BACKEND:
-            logger.warning(
-                "pcbnew (SWIG) could not be imported, but the IPC backend is "
-                "active — continuing IPC-only; SWIG board fallback is unavailable"
-            )
-        else:
-            error_response = {
-                "success": False,
-                "message": "Failed to import pcbnew module - KiCAD Python API not found",
-                "errorDetails": f"Error: {str(e)}\n\n{help_message}\n\nPython sys.path:\n{chr(10).join(sys.path)}",
-            }
-            print(json.dumps(error_response))
-            sys.exit(1)
-    except Exception as e:
-        logger.error(f"Unexpected error importing pcbnew: {e}")
-        logger.error(traceback.format_exc())
         error_response = {
             "success": False,
-            "message": "Error importing pcbnew module",
-            "errorDetails": str(e),
+            "message": "Failed to import pcbnew module - KiCAD Python API not found",
+            "errorDetails": f"Error: {str(e)}\n\n{help_message}\n\nPython sys.path:\n{chr(10).join(sys.path)}",
         }
         print(json.dumps(error_response))
         sys.exit(1)
-
-# If IPC-only mode requested but not available, exit with error
-elif KICAD_BACKEND == "ipc" and not USE_IPC_BACKEND:
+except Exception as e:
+    logger.error(f"Unexpected error importing pcbnew: {e}")
+    logger.error(traceback.format_exc())
     error_response = {
         "success": False,
-        "message": "IPC backend requested but not available",
-        "errorDetails": "KiCAD must be running with IPC API enabled. Enable at: Preferences > Plugins > Enable IPC API Server",
+        "message": "Error importing pcbnew module",
+        "errorDetails": str(e),
     }
     print(json.dumps(error_response))
     sys.exit(1)
 
-from commands.board.origin import BoardOriginCommands
-
 # The legacy handler bundle imports pcbnew, including the schematic mixin.
 # IPC dispatch must be able to start without that bundle on KiCad 11.
+from commands.board.origin import BoardOriginCommands
 from commands.board.outline import TEXT_STYLES
 from commands.schematic import SchematicLoadError, SchematicManager
 from utils.geometry import requested_position
 
-try:
-    logger.info("Importing command handlers...")
-    from commands.add_library_symbol_property import add_library_symbol_property
-    from commands.add_symbol_property import add_symbol_property
-    from commands.backannotate_footprints import backannotate_footprints
-    from commands.board import BoardCommands
-    from commands.component import ComponentCommands
-    from commands.connection_schematic import ConnectionManager
-    from commands.datasheet_manager import DatasheetManager
-    from commands.design_rules import DesignRuleCommands
-    from commands.digikey import (
-        digikey_check_library_availability,
-        digikey_search_parts,
-        digikey_test_connection,
-    )
-    from commands.eagle import EagleCommands
-    from commands.export import ExportCommands
-    from commands.find_duplicate_symbols import find_duplicate_symbols
-    from commands.footprint import FootprintCreator
-    from commands.freerouting import FreeroutingCommands
-    from commands.gui_driver import GuiDriverCommands
-    from commands.hierarchical_place import HierarchicalPlaceCommands
-    from commands.jlcpcb import JLCPCBClient, test_jlcpcb_connection
-    from commands.jlcpcb_parts import JLCPCBPartsManager
-    from commands.library import (
-        LibraryCommands,
-    )
-    from commands.library import LibraryManager as FootprintLibraryManager
-    from commands.library_management import LibraryManagementCommands
-    from commands.library_schematic import LibraryManager as SchematicLibraryManager
-    from commands.library_symbol import SymbolLibraryCommands, SymbolLibraryManager
-    from commands.library_tables import (
-        list_library_table,
-        remove_library_table_entry,
-        set_library_table_uri,
-    )
-    from commands.net_copper import NetCopperCommands
-    from commands.pcb_import import PcbImportCommands
-    from commands.project import ProjectCommands
-    from commands.routing import RoutingCommands
-    from commands.schematic_batch import SchematicBatchCommands
-    from commands.schematic_declutter import SchematicDeclutterCommands
-    from commands.schematic_field_layout import SchematicFieldLayoutCommands
-    from commands.schematic_handlers import SchematicHandlersMixin
-    from commands.schematic_hierarchy import SchematicHierarchyCommands
-    from commands.schematic_lint import SchematicLintCommands
-    from commands.schematic_rectangles import (
-        list_schematic_rectangles,
-        set_schematic_rectangle,
-    )
-    from commands.set_symbol_pin_type import set_symbol_pin_type
-    from commands.stackup import StackupCommands
-    from commands.symbol_creator import SymbolCreator
-    from commands.symbol_pins import SymbolPinCommands
-    from commands.symbol_repair import SymbolRepairCommands
-    from commands.symbol_schematic import SymbolSchematicCommands
-    from commands.update_symbol_from_library import update_symbol_from_library
-    from commands.validate_kicad_files import validate_schematic, validate_symbol_library
-    from commands.variant_bom import export_variant_bom
-    from commands.variant_components import get_component_variant, set_component_variant
-    from commands.variant_registry import create_variant, list_variants
-    from commands.via_summary import ViaSummaryCommands
+if IPC_ONLY:
+    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
+else:
+    try:
+        logger.info("Importing command handlers...")
+        from commands.add_library_symbol_property import add_library_symbol_property
+        from commands.add_symbol_property import add_symbol_property
+        from commands.backannotate_footprints import backannotate_footprints
+        from commands.board import BoardCommands
+        from commands.component import ComponentCommands
+        from commands.connection_schematic import ConnectionManager
+        from commands.datasheet_manager import DatasheetManager
+        from commands.design_rules import DesignRuleCommands
+        from commands.digikey import (
+            digikey_check_library_availability,
+            digikey_search_parts,
+            digikey_test_connection,
+        )
+        from commands.eagle import EagleCommands
+        from commands.export import ExportCommands
+        from commands.find_duplicate_symbols import find_duplicate_symbols
+        from commands.footprint import FootprintCreator
+        from commands.freerouting import FreeroutingCommands
+        from commands.gui_driver import GuiDriverCommands
+        from commands.hierarchical_place import HierarchicalPlaceCommands
+        from commands.jlcpcb import JLCPCBClient, test_jlcpcb_connection
+        from commands.jlcpcb_parts import JLCPCBPartsManager
+        from commands.library import (
+            LibraryCommands,
+        )
+        from commands.library import LibraryManager as FootprintLibraryManager
+        from commands.library_management import LibraryManagementCommands
+        from commands.library_schematic import LibraryManager as SchematicLibraryManager
+        from commands.library_symbol import SymbolLibraryCommands, SymbolLibraryManager
+        from commands.library_tables import (
+            list_library_table,
+            remove_library_table_entry,
+            set_library_table_uri,
+        )
+        from commands.net_copper import NetCopperCommands
+        from commands.pcb_import import PcbImportCommands
+        from commands.project import ProjectCommands
+        from commands.routing import RoutingCommands
+        from commands.schematic_batch import SchematicBatchCommands
+        from commands.schematic_declutter import SchematicDeclutterCommands
+        from commands.schematic_field_layout import SchematicFieldLayoutCommands
+        from commands.schematic_handlers import SchematicHandlersMixin
+        from commands.schematic_hierarchy import SchematicHierarchyCommands
+        from commands.schematic_lint import SchematicLintCommands
+        from commands.schematic_rectangles import (
+            list_schematic_rectangles,
+            set_schematic_rectangle,
+        )
+        from commands.set_symbol_pin_type import set_symbol_pin_type
+        from commands.stackup import StackupCommands
+        from commands.symbol_creator import SymbolCreator
+        from commands.symbol_pins import SymbolPinCommands
+        from commands.symbol_repair import SymbolRepairCommands
+        from commands.symbol_schematic import SymbolSchematicCommands
+        from commands.update_symbol_from_library import update_symbol_from_library
+        from commands.validate_kicad_files import validate_schematic, validate_symbol_library
+        from commands.variant_bom import export_variant_bom
+        from commands.variant_components import get_component_variant, set_component_variant
+        from commands.variant_registry import create_variant, list_variants
+        from commands.via_summary import ViaSummaryCommands
 
-    logger.info("Successfully imported all command handlers")
-except ImportError as e:
-    if not USE_IPC_BACKEND or e.name not in ("pcbnew", "_pcbnew"):
+        logger.info("Successfully imported all command handlers")
+    except ImportError as e:
         logger.error(f"Failed to import command handlers: {e}")
         print(
             json.dumps(
@@ -479,8 +468,6 @@ except ImportError as e:
             )
         )
         sys.exit(1)
-    logger.info("Starting IPC-only without legacy command handlers")
-    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
 
 
 class KiCADInterface(SchematicHandlersMixin):
@@ -518,14 +505,16 @@ class KiCADInterface(SchematicHandlersMixin):
             logger.info("Initializing with SWIG backend")
 
         self.board_origin_commands = BoardOriginCommands()
-        if SchematicHandlersMixin is object:
+        if IPC_ONLY:
             self.command_routes = dict(
                 _warmup=self._handle_warmup,
                 get_backend_info=self._handle_get_backend_info,
+                suggest_placement=self._ipc_suggest_placement,
                 set_board_origin=self.board_origin_commands.set_board_origin,
                 get_board_origin=self.board_origin_commands.get_board_origin,
                 get_component_list=self._ipc_get_component_list,
                 get_component_pads=self._ipc_get_component_pads,
+                route_differential_pair=self._ipc_route_differential_pair,
             )
             for name in self.OUTLINE_COMMANDS:
                 self.command_routes[name] = getattr(self, self.IPC_CAPABLE_COMMANDS[name])
@@ -912,6 +901,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "estimate_airwire_lengths": "_ipc_get_ratsnest",
         # Routing commands
         "route_trace": "_ipc_route_trace",
+        "route_differential_pair": "_ipc_route_differential_pair",
         "route_arc_trace": "_ipc_route_arc_trace",
         "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
@@ -919,6 +909,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "modify_trace": "_ipc_modify_trace",
         "delete_trace": "_ipc_delete_trace",
         "query_traces": "_ipc_query_traces",
+        "copy_routing_pattern": "_ipc_copy_routing_pattern",
         "get_nets_list": "_ipc_get_nets_list",
         # Read-only board analysis
         "summarize_vias": "_ipc_summarize_vias",
@@ -956,10 +947,12 @@ class KiCADInterface(SchematicHandlersMixin):
         "set_board_origin": "_ipc_set_board_origin",
         "get_board_origin": "_ipc_get_board_origin",
         "export_3d": "_ipc_export_3d",
+        "export_dsn": "_ipc_export_dsn",
         # Component commands
         "place_component": "_ipc_place_component",
         "batch_move_components": "_ipc_batch_move_components",
         "move_component": "_ipc_move_component",
+        "suggest_placement": "_ipc_suggest_placement",
         "rotate_component": "_ipc_rotate_component",
         "align_components": "_ipc_align_components",
         "delete_component": "_ipc_delete_component",
@@ -989,6 +982,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "check_placement_clearance",
         "estimate_airwire_lengths",
         "export_3d",
+        "export_dsn",
         "export_bom",
         "export_gerber",
         "export_pdf",
@@ -1022,6 +1016,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # IPC handlers that rewrite whole footprints with UpdateItems, which loses
     # footprint data inside KiCad (#569). Their replies carry a warning.
     IPC_FOOTPRINT_UPDATE_COMMANDS = {
+        "suggest_placement",
         "move_component",
         "batch_move_components",
         "rotate_component",
@@ -1079,6 +1074,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_drc_violations",
         "run_drc",
         "export_3d",
+        "export_dsn",
         "check_courtyard_overlaps",
         "check_clearance",
     }
@@ -1091,7 +1087,11 @@ class KiCADInterface(SchematicHandlersMixin):
             return
         from kicad_api.ipc_backend import footprint_update_loss_warning
 
-        if command == "add_component_3d_model":
+        if command == "suggest_placement":
+            if not result.get("applied"):
+                return
+            references = list(result["proposals"])
+        elif command == "add_component_3d_model":
             references = [
                 str(d.get("reference", ""))
                 for d in result.get("details") or []
@@ -1291,23 +1291,37 @@ class KiCADInterface(SchematicHandlersMixin):
         the file only once KiCad has closed the board. An edit also needs KiCad to have
         the pinned board open, not another one.
         """
-        if getattr(self, "session_backend", None) != "ipc":
+        pinned = getattr(self, "session_backend", None) == "ipc"
+        placement = command == "suggest_placement"
+        if not pinned and not (placement and (self.use_ipc or KICAD_BACKEND == "ipc")):
             return None
         alive = self._ipc_session_alive()
-        if not alive and self._kicad_closed_pinned_board():
+        # Placement proposals belong to the live snapshot. Even a confirmed
+        # editor close must not redirect an apply to the saved file.
+        if not alive and not placement and self._kicad_closed_pinned_board():
             self._downgrade_session_to_swig()
             return None
         path = getattr(self, "session_board_path", None)
         if not alive or not self.use_ipc or not self.ipc_board_api:
-            message = f"{command}: KiCad is not answering over IPC; nothing was done"
-            details = (
-                f"{path} is open in KiCad, so the file was not used instead: KiCad may hold "
-                "unsaved changes, and its next save would overwrite an edit to the file. "
-                "KiCad may be busy or showing a dialog; try again when it responds. If the "
-                "board is no longer open in KiCad, call open_project to work on the file."
-            )
+            if placement:
+                message = "IPC unavailable for suggest_placement: KiCad is not answering."
+                details = (
+                    "No file fallback attempted. Wait for KiCad and try again, or use "
+                    "open_project to select the board and preview the placement again."
+                )
+            else:
+                message = f"{command}: KiCad is not answering over IPC; nothing was done"
+                details = (
+                    f"{path} is open in KiCad, so the file was not used instead: KiCad may hold "
+                    "unsaved changes, and its next save would overwrite an edit to the file. "
+                    "KiCad may be busy or showing a dialog; try again when it responds. If the "
+                    "board is no longer open in KiCad, call open_project to work on the file."
+                )
         elif (
-            path and command not in self._IPC_BOARD_READS and not self._ipc_board_path_matches(path)
+            pinned
+            and path
+            and command not in self._IPC_BOARD_READS
+            and not self._ipc_board_path_matches(path)
         ):
             message = f"{command}: KiCad did not confirm over IPC that it has the board open; nothing was done"
             details = (
@@ -1443,6 +1457,18 @@ class KiCADInterface(SchematicHandlersMixin):
         logger.debug(f"Command parameters: {params}")
 
         try:
+            if (
+                IPC_ONLY
+                and command in TOOL_SCHEMAS
+                and command not in self.command_routes
+                and command not in self.IPC_CAPABLE_COMMANDS
+            ):
+                return {
+                    "success": False,
+                    "message": f"{command} needs the SWIG backend, which is unavailable in IPC-only mode.",
+                    "errorDetails": "See #681 for KiCad 11 IPC migration progress.",
+                }
+
             refusal = self._refuse_if_schematic_open(command, params)
             if refusal:
                 return refusal
@@ -1450,6 +1476,18 @@ class KiCADInterface(SchematicHandlersMixin):
             live_board_access = self._live_board_access(command, params)
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
+
+            if command == "export_dsn" and getattr(self, "session_backend", None) == "ipc":
+                pin = self._authoritative_board_path()
+                if pin:
+                    if params.get("boardPath") and self._normalize_board_path(
+                        params["boardPath"]
+                    ) != self._normalize_board_path(pin):
+                        return {
+                            "success": False,
+                            "message": "DSN target does not match the pinned board",
+                        }
+                    params = {**params, "boardPath": pin}
 
             # Capture the IPC pin before a downgrade can change the session identity.
             # Keep implicit targets implicit for IPC, but constrain any file retry.
@@ -1501,6 +1539,14 @@ class KiCADInterface(SchematicHandlersMixin):
                 and command in self.IPC_CAPABLE_COMMANDS
                 and self._session_allows_ipc()
             )
+
+            # KiCad 10 has IPC but no `pcb export specctra`. Keep its SWIG path.
+            if ipc_can_serve and command == "export_dsn":
+                version_probe = getattr(self.ipc_backend, "running_kicad_version", None)
+                version = version_probe() if version_probe else None
+                if version and version[:2] < (10, 99):
+                    ipc_can_serve = False
+                    swig_fallback_note = self._LIVE_BOARD_READ_NOTE
 
             # An explicit unrelated PCB is a CLI file read, not a live preview.
             if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
@@ -1556,6 +1602,18 @@ class KiCADInterface(SchematicHandlersMixin):
                         logger.debug(f"IPC command result: {result}")
                         return result
 
+            if command == "suggest_placement":
+                for key in self._BOARD_TARGET_PARAMS:
+                    if (
+                        params.get(key)
+                        and self._normalize_board_path(params[key])
+                        != self._authoritative_board_path()
+                    ):
+                        return {
+                            "success": False,
+                            "message": "Requested board does not match the loaded board",
+                        }
+
             # Fall back to SWIG-based handler
             if drc_pin:
                 params = {**params, "boardPath": drc_pin}
@@ -1563,6 +1621,20 @@ class KiCADInterface(SchematicHandlersMixin):
                 logger.warning(
                     f"IPC handler not available for {command}, falling back to SWIG (deprecated)"
                 )
+
+            # A CLI-only worker cannot load a SWIG board. An explicit saved-file
+            # export in that case must not change the session or need pcbnew.
+            if (
+                command == "export_dsn"
+                and params.get("boardPath")
+                and self.board is None
+                and sys.modules.get("pcbnew") is None
+            ):
+                from commands.specctra import export_specctra
+
+                result = export_specctra(Path(params["boardPath"]).absolute(), params)
+                result.update(_backend="cli", _realtime=False)
+                return result
 
             # A boardPath that is not the loaded board is loaded first, for the
             # whole interface, so every handler works on the board the caller named.
@@ -1780,6 +1852,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "group_components",
         "edit_component",
         "route_trace",
+        "route_differential_pair",
         "route_arc_trace",
         "route_pad_to_pad",
         "add_via",
@@ -1812,7 +1885,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_layer",
         "assign_net_to_class",
         "autoroute",
-        "copy_routing_pattern",
         "create_netclass",
         "edit_component",
         "group_components",
@@ -1820,11 +1892,9 @@ class KiCADInterface(SchematicHandlersMixin):
         "import_ses",
         "import_svg_logo",
         "move_footprint_text",
-        "route_differential_pair",
         "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
-        "suggest_placement",
         "sync_schematic_to_board",
     }
 
@@ -1832,13 +1902,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # does not is a preview and is answered as a read.
     _BOARD_WRITE_CONDITIONS = {
         "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
-        "suggest_placement": lambda p: bool(p.get("apply", False)),
         "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
-    }
-
-    # The IPC-capable way to do what a refused edit does, named in the refusal.
-    _IPC_ALTERNATIVES = {
-        "route_differential_pair": "route_trace for each trace of the pair",
     }
 
     # Board reads with no IPC route: they answer from the server's SWIG copy or
@@ -1847,7 +1911,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "audit_via_nets",
         "export_3d_cli",
         "export_drill",
-        "export_dsn",
         "export_gencad",
         "export_gerber_single",
         "export_gerbers",
@@ -1889,13 +1952,6 @@ class KiCADInterface(SchematicHandlersMixin):
 
     def _live_board_refusal(self, command: str) -> Dict[str, Any]:
         """Reply for a board edit that has no IPC route while IPC owns the live board."""
-        alternative = self._IPC_ALTERNATIVES.get(command)
-        remedy = (
-            f"Use {alternative} instead; it edits the board in KiCad."
-            if alternative
-            else "To edit the file instead, save the board (save_board), close it in "
-            "KiCad, then call open_project."
-        )
         return {
             "success": False,
             "message": (
@@ -1905,7 +1961,8 @@ class KiCADInterface(SchematicHandlersMixin):
             "errorDetails": (
                 "It would change only the server's copy of the board, or the board file "
                 "underneath KiCad: the editor would not show it, and KiCad's next save "
-                "would overwrite it. " + remedy
+                "would overwrite it. To edit the file instead, save the board (save_board), "
+                "close it in KiCad, then call open_project."
             ),
             "boardOpenInKicad": True,
         }
@@ -6391,6 +6448,46 @@ print("ok")
             logger.error(f"IPC route_trace error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_route_differential_pair(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Add both traces to the live board in one undo step."""
+        from kicad_api.ipc_backend import InvalidLayerError
+
+        positive = params.get("positiveNet") or params.get("netPos")
+        negative = params.get("negativeNet") or params.get("netNeg")
+        if not all(isinstance(n, str) and n.strip() for n in (positive, negative)):
+            return {
+                "success": False,
+                "message": "Missing parameters",
+                "errorDetails": "positiveNet and negativeNet are required",
+            }
+        try:
+            pair = self.ipc_board_api.add_differential_pair(
+                positive,
+                negative,
+                params.get("startPos"),
+                params.get("endPos"),
+                params.get("layer", "F.Cu"),
+                params.get("width"),
+                params.get("gap"),
+            )
+            result = {
+                "success": True,
+                "message": "Added differential pair traces",
+                "diffPair": pair,
+            }
+            if "warnings" in pair:
+                result["warnings"] = pair.pop("warnings")
+            return result
+        except InvalidLayerError as e:
+            return {"success": False, "message": "Invalid layer", "errorDetails": str(e)}
+        except Exception as e:
+            logger.error("IPC differential pair failed: %s", e)
+            return {
+                "success": False,
+                "message": "Failed to route differential pair",
+                "errorDetails": str(e),
+            }
+
     def _ipc_route_arc_trace(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for route_arc_trace - adds copper arc with real-time UI update"""
         try:
@@ -6780,20 +6877,13 @@ print("ok")
                     "message": "Missing parameters",
                     "errorDetails": "text and position (or x and y in mm) are required",
                 }
-            # ipc_board_api.add_text expects mm
-            to_mm = {"mm": 1.0, "mil": 0.0254, "inch": 25.4}.get(position["unit"])
-            if to_mm is None:
-                return {
-                    "success": False,
-                    "message": f"unit must be mm, mil or inch, got {position['unit']!r}",
-                }
-            x = position["x"] * to_mm
-            y = position["y"] * to_mm
+            from utils.geometry import nm, point_nm, unit_scale
+
+            scale = unit_scale(position["unit"])
+            x, y = point_nm(position, scale)
+            size = nm(params.get("size", 1.0), scale, positive=True)
+            thickness = nm(params.get("thickness", 0.15), scale, positive=True)
             layer = params.get("layer", "F.SilkS")
-            # Same units and defaults as the SWIG path (commands/board/outline.py):
-            # size and thickness are in the position's unit.
-            size = params.get("size", 1.0) * to_mm
-            thickness = params.get("thickness", 0.15) * to_mm
             rotation = params.get("rotation", 0)
             style = params.get("style") or "normal"
             if style not in TEXT_STYLES:
@@ -6804,14 +6894,14 @@ print("ok")
 
             success = self.ipc_board_api.add_text(
                 text=text,
-                x=x,
-                y=y,
+                x=x / 1_000_000,
+                y=y / 1_000_000,
                 layer=layer,
-                size=size,
+                size=size / 1_000_000,
                 rotation=rotation,
                 bold=style == "bold",
                 italic=style == "italic",
-                thickness=thickness,
+                thickness=thickness / 1_000_000,
                 mirror=params.get("mirror", False),
             )
 
@@ -7024,6 +7114,21 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC place_component error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_suggest_placement(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            from kicad_api.placement import suggest_placement
+
+            target = self._authoritative_board_path()
+            if self.session_backend == "ipc" and not target:
+                raise ValueError("Cannot identify the IPC session board")
+            return suggest_placement(self.ipc_board_api, params, target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "IPC suggest_placement failed",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_check_placement_clearance(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from kicad_api.base import ConnectionError as IPCConnectionError
@@ -7323,6 +7428,20 @@ print("ok")
             logger.error(f"IPC delete_trace error: {e}")
             return {"success": False, "message": str(e)}
 
+    def _ipc_copy_routing_pattern(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_routing_pattern import copy_live
+
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            target = Path(doc.project.path) / doc.board_filename
+        except Exception as exc:
+            return {"success": False, "message": "No live PCB", "errorDetails": str(exc)}
+        pinned = getattr(self, "session_board_path", None)
+        if pinned and self._normalize_board_path(target) != self._normalize_board_path(pinned):
+            return {"success": False, "message": "The live PCB does not match the pinned board"}
+        return copy_live(board, params)
+
     def _ipc_query_zones(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from kicad_api.base import ConnectionError as IPCConnectionError
         from utils.ipc_zones import query_zones
@@ -7434,6 +7553,35 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC query_traces error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_export_dsn(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.specctra import export_specctra
+
+        try:
+            api = self.ipc_board_api
+            active = api.get_open_board_path()
+            if not active:
+                from kipy.proto.common.types import DocumentType
+
+                if len(api._kicad.get_open_documents(DocumentType.DOCTYPE_PCB)) == 0:
+                    return self._ipc_no_open_board()
+                return {"success": False, "message": "Cannot identify the open PCB"}
+            target = self._normalize_board_path(active)
+            for path in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if path and self._normalize_board_path(path) != target:
+                    return {"success": False, "message": "DSN target does not match the live PCB"}
+            board = api._get_board()
+            doc = board.document
+            source = Path(doc.project.path) / doc.board_filename
+            if self._normalize_board_path(source) != target:
+                return {"success": False, "message": "Cached IPC board differs from the active PCB"}
+            return export_specctra(source, params, board)
+        except Exception as exc:
+            return {"success": False, "message": "DSN export failed", "errorDetails": str(exc)}
 
     def _ipc_export_3d(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from commands.export import ExportCommands
@@ -8181,6 +8329,18 @@ print("ok")
     # =========================================================================
     # Legacy IPC command handlers (explicit ipc_* commands)
 
+    def _backend_version(self) -> str:
+        backend = getattr(self, "ipc_backend", None)
+        if not backend:
+            return "N/A"
+        if IPC_ONLY:
+            # get_version() reports the client API version, which can be
+            # unknown on newer KiCad builds. Ask the running editor instead.
+            version = backend.running_kicad_version()
+            if version:
+                return ".".join(map(str, version))
+        return backend.get_version()
+
     def _handle_warmup(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Force full pcbnew/wxApp initialisation.
 
@@ -8195,6 +8355,13 @@ print("ok")
         """
         import time
 
+        if IPC_ONLY:
+            return {
+                "success": True,
+                "version": self._backend_version(),
+                "elapsed_s": 0,
+                "_backend": "ipc",
+            }
         start = time.monotonic()
         try:
             # pcbnew.BOARD() triggers wxApp creation on macOS.
@@ -8218,11 +8385,10 @@ print("ok")
         if KiCADProcessManager.is_running():
             self._try_enable_ipc_backend()
         status = self._backend_status()
-        ipc_backend = getattr(self, "ipc_backend", None)
         return {
             "success": True,
             **status,
-            "version": ipc_backend.get_version() if ipc_backend else "N/A",
+            "version": self._backend_version(),
             "message": (
                 "Using IPC backend with real-time UI sync"
                 if status["backend"] == "ipc"
@@ -8318,26 +8484,7 @@ print("ok")
         if not self.use_ipc or not self.ipc_board_api:
             return {"success": False, "message": "IPC backend not available"}
 
-        try:
-            success = self.ipc_board_api.add_text(
-                text=params.get("text", ""),
-                x=params.get("x", 0),
-                y=params.get("y", 0),
-                layer=params.get("layer", "F.SilkS"),
-                size=params.get("size", 1.0),
-                rotation=params.get("rotation", 0),
-                thickness=params.get("thickness", 0.15),
-            )
-            return {
-                "success": success,
-                "message": (
-                    "Text added (visible in KiCAD UI)" if success else "Failed to add text"
-                ),
-                "realtime": True,
-            }
-        except Exception as e:
-            logger.error(f"Error adding text via IPC: {e}")
-            return {"success": False, "message": str(e)}
+        return {**self._ipc_add_text(params), "realtime": True}
 
     def _handle_ipc_list_components(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """List components using IPC backend"""

@@ -37,6 +37,7 @@ export const LONG_RUNNING_COMMANDS = [
   "export_pdf",
   "export_svg",
   "export_3d",
+  "export_dsn",
   "sync_schematic_to_board",
   // Runs sync_schematic_to_board on a fresh board.
   "create_board_from_schematic",
@@ -102,6 +103,11 @@ export function computeCommandTimeout(
 }
 
 function policyTimeout(command: string, params?: unknown): number {
+  if (command === "copy_routing_pattern") {
+    // Three snapshots, two DRC runs and the trial server can exceed ten
+    // minutes before the live commit and verification even begin.
+    return 900_000;
+  }
   if (command === "autoroute") {
     const p = (params ?? {}) as Record<string, unknown>;
 
