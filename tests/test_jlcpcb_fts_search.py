@@ -118,3 +118,8 @@ def test_search_with_other_filters_and_hyphen(manager):
 )
 def test_build_fts_match_query(query, expected):
     assert _build_fts_match_query(query) == expected
+
+
+@pytest.mark.parametrize("package", ["SOT-23-5", "SOT-23-6"])
+def test_multi_pin_sot23_does_not_get_the_3_pin_footprint(manager, package):
+    assert manager.map_package_to_footprint(package) == [f"Package_TO_SOT_SMD:{package}"]
