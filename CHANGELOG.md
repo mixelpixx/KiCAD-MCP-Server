@@ -177,6 +177,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   install is now added only when its bundled Python has the same major.minor
   as the running one; if that cannot be told, it is added as before.
 
+- **Windows: the "No KiCAD Python paths found" warning says why.** When the only
+  installs found were built for another Python, the warning now names each one
+  with its Python version and the version the server runs on. The reason was only
+  logged at info level before.
+
 - **A failed `replace_schematic_component` keeps the component.** It removed
   the old symbol from the file before it looked up the new one, so a misspelled
   `newSymbol` answered "Failed" with the component already gone, along with its

@@ -56,6 +56,8 @@ class PlatformHelper:
             List of potential paths to check (in priority order)
         """
         paths = []
+        running = f"{sys.version_info[0]}.{sys.version_info[1]}"
+        skipped = []
 
         if PlatformHelper.is_windows():
             # Discover install roots (registry + Program Files + custom C:\KiCad
@@ -66,8 +68,10 @@ class PlatformHelper:
             for root in kicad_install_roots():
                 # Compiled packages (PIL, pcbnew) only load in the Python they
                 # were built for, so skip an install built for another one.
-                if not PlatformHelper._kicad_python_matches(root):
-                    logger.info(f"Skipping {root}: its Python differs from this one")
+                versions = PlatformHelper._kicad_python_versions(root)
+                if versions and running not in versions:
+                    skipped.append(f"{root} (Python {', '.join(versions)})")
+                    logger.info(f"Skipping {skipped[-1]}: this server runs on Python {running}")
                     continue
                 # KiCad 10.0+ Windows: bin/Lib/site-packages
                 path = root / "bin" / "Lib" / "site-packages"
@@ -147,27 +151,29 @@ class PlatformHelper:
                     paths.append(hp)
 
         if not paths:
-            logger.warning(f"No KiCAD Python paths found for {PlatformHelper.get_platform_name()}")
+            message = f"No KiCAD Python paths found for {PlatformHelper.get_platform_name()}"
+            if skipped:
+                message += (
+                    f". Skipped {'; '.join(skipped)}: this server runs on Python {running}, "
+                    "and KiCad's packages only load in the Python version they were built for"
+                )
+            logger.warning(message)
         else:
             logger.info(f"Found {len(paths)} potential KiCAD Python paths")
 
         return paths
 
     @staticmethod
-    def _kicad_python_matches(root: Path) -> bool:
-        """True unless the Windows install at *root* ships a Python whose
-        major.minor differs from the running one.
-
-        The version is read from ``bin/python311.dll`` and the like. An install
-        without such a DLL is accepted, since its version is unknown.
+    def _kicad_python_versions(root: Path) -> List[str]:
+        """The major.minor Python versions bundled with the Windows install at
+        *root*, read from ``bin/python311.dll`` and the like. Empty when there
+        is no such DLL, since the version is then unknown.
         """
-        versions = [
-            match.groups()
+        return sorted(
+            f"{match.group(1)}.{match.group(2)}"
             for dll in (root / "bin").glob("python*.dll")
             if (match := re.fullmatch(r"python(3)(\d+)\.dll", dll.name.lower()))
-        ]
-        current = (str(sys.version_info[0]), str(sys.version_info[1]))
-        return not versions or current in versions
+        )
 
     @staticmethod
     def get_kicad_python_path() -> Optional[Path]:
