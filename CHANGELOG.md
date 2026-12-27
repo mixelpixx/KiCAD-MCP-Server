@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live net class definitions (#681).** `create_netclass` edits the open project
+  and verifies the result. Save explicitly with `save_project`. Net assignment
+  and microvia settings still require file mode.
+
 - **`get_board_extents` and `get_board_2d_view` follow the board open in
   KiCad.** With KiCad running and the board open, extents are read over IPC
   and the preview renders a temporary copy of the board and its project, so

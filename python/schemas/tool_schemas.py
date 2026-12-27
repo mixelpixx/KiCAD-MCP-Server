@@ -1956,7 +1956,7 @@ ROUTING_TOOLS = [
     {
         "name": "create_netclass",
         "title": "Create Net Class",
-        "description": "Defines a net class with specific routing rules (trace width, clearance, etc.).",
+        "description": "Create or update a net class. Live IPC edits the open project; use save_project to persist it. Net assignments and microvia settings require file mode.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2476,7 +2476,7 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "assign_net_to_class",
         "title": "Assign Net to Class",
-        "description": "Assigns an existing net to an existing net class to apply its design rules.",
+        "description": "Assign a net to an existing class in file mode. KiCad 11 IPC cannot write membership; save and close the board first.",
         "inputSchema": {
             "type": "object",
             "properties": {

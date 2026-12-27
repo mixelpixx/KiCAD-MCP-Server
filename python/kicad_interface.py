@@ -916,6 +916,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
         "add_net": "_ipc_add_net",
+        "create_netclass": "_ipc_create_netclass",
         "modify_trace": "_ipc_modify_trace",
         "delete_trace": "_ipc_delete_trace",
         "query_traces": "_ipc_query_traces",
@@ -1447,7 +1448,25 @@ class KiCADInterface(SchematicHandlersMixin):
             if refusal:
                 return refusal
 
-            live_board_access = self._live_board_access(command, params)
+            # Neither net-class tool switches boards. An unrelated path must
+            # not bypass the guard on the project the file handler would edit.
+            if command in ("create_netclass", "assign_net_to_class"):
+                current = self._authoritative_board_path()
+                for key in self._BOARD_TARGET_PARAMS:
+                    if (
+                        current
+                        and params.get(key)
+                        and self._normalize_board_path(params[key])
+                        != self._normalize_board_path(current)
+                    ):
+                        return {
+                            "success": False,
+                            "message": "Net class target does not match the loaded board",
+                        }
+
+            live_board_access = self._live_board_access(
+                command, {} if command == "assign_net_to_class" else params
+            )
             if live_board_access == "edit":
                 return self._live_board_refusal(command)
 
@@ -1505,6 +1524,17 @@ class KiCADInterface(SchematicHandlersMixin):
             # An explicit unrelated PCB is a CLI file read, not a live preview.
             if ipc_can_serve and command == "get_board_2d_view" and params.get("pcbPath"):
                 ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
+
+            if (
+                command == "create_netclass"
+                and self._session_allows_ipc()
+                and self.use_ipc
+                and not ipc_can_serve
+            ):
+                return {
+                    "success": False,
+                    "message": "Cannot confirm the live project; no net class written",
+                }
 
             if command == "add_copper_keepout" and not ipc_can_serve:
                 return {
@@ -1813,7 +1843,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "assign_net_to_class",
         "autoroute",
         "copy_routing_pattern",
-        "create_netclass",
         "edit_component",
         "group_components",
         "hierarchical_place",
@@ -6629,6 +6658,38 @@ print("ok")
                 "success": False,
                 "message": "Failed to route pad to pad",
                 "errorDetails": str(e),
+            }
+
+    def _ipc_create_netclass(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_netclass import create_live_netclass
+
+        try:
+            api = self.ipc_board_api
+            board = api._kicad.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.project.name or not doc.board_filename:
+                raise ValueError("Open a named PCB project before creating a net class")
+            target = self._normalize_board_path(path)
+            for requested in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if requested and self._normalize_board_path(requested) != target:
+                    raise ValueError("Net class target does not match the live PCB")
+
+            def check_target():
+                if self._normalize_board_path(api.get_open_board_path()) != target:
+                    raise ValueError("Cannot confirm the active PCB project")
+
+            check_target()
+            return create_live_netclass(board, params, check_target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Cannot create live net class",
+                "errorDetails": str(exc),
             }
 
     def _ipc_add_net(self, params: Dict[str, Any]) -> Dict[str, Any]:
