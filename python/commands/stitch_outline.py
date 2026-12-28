@@ -108,9 +108,25 @@ def _edges(shape):
         raise ValueError("Missing Edge.Cuts point")
     points = [_xy(getattr(geometry, n)) for n in fields[kind]]
     if kind == "rectangle":
-        if geometry.corner_radius.value_nm:
-            raise ValueError("Unsupported rounded Edge.Cuts rectangle")
         (x, y), (u, v) = points
+        x, u = sorted((x, u))
+        y, v = sorted((y, v))
+        r = geometry.corner_radius.value_nm
+        if r:
+            if r < 0 or 2 * r > min(u - x, v - y):
+                raise ValueError("Invalid Edge.Cuts corner radius")
+            # Orient each chord with the circular cap on its positive side.
+            arcs = [
+                _Arc((x + r, y), (x, y + r), (x + r, y + r), r),
+                _Arc((u, y + r), (u - r, y), (u - r, y + r), r),
+                _Arc((u - r, v), (u, v - r), (u - r, v - r), r),
+                _Arc((x, v - r), (x + r, v), (x + r, v - r), r),
+            ]
+            for corner, following in zip(arcs, arcs[1:] + arcs[:1]):
+                yield corner
+                if corner.a != following.b:
+                    yield _Line(corner.a, following.b)
+            return
         corners = [(x, y), (u, y), (u, v), (x, v), (x, y)]
         for a, b in zip(corners, corners[1:]):
             yield _Line(a, b)
@@ -185,6 +201,19 @@ def _bounds(edge):
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _close_gaps(edges):
+    # Bridge only unique pairs of unmatched ends. Keep the original arc and
+    # line geometry for clearance and parity rather than moving endpoints.
+    degree = Counter(v for e in edges for v in (e.a, e.b))
+    loose = [v for v, count in degree.items() if count == 1]
+    for a in loose:
+        matches = [b for b in loose if b != a and dist(a, b) <= 10_000]
+        if len(matches) != 1:
+            raise ValueError("Missing, open or ambiguous Edge.Cuts contour")
+        if a < matches[0]:
+            edges.append(_Line(a, matches[0]))
+
+
 def outline(board, footprints, inset):
     """Return raw outline bounds and an even-odd test with edge clearance."""
     from kipy.board_types import BoardLayer
@@ -193,6 +222,7 @@ def outline(board, footprints, inset):
     for fp in footprints:
         shapes.extend(fp.definition.shapes)
     edges = [e for shape in shapes if shape.layer == BoardLayer.BL_Edge_Cuts for e in _edges(shape)]
+    _close_gaps(edges)
     degree = Counter(v for e in edges for v in (e.a, e.b))
     if (
         not edges

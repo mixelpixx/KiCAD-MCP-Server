@@ -34,6 +34,7 @@ def live(monkeypatch, tmp_path):
     iface.ipc_backend = MagicMock()
     iface.ipc_backend.get_open_board_path.return_value = str(path)
     iface.ipc_board_api = MagicMock()
+    monkeypatch.setattr("kipy.KiCad", MagicMock(return_value=iface.ipc_board_api._kicad))
     board = iface.ipc_board_api._kicad.get_board.return_value
     board.document = NS(project=NS(path=str(tmp_path), name="test"), board_filename=path.name)
     iface.command_routes = {CMD: MagicMock(return_value={"success": True})}
@@ -98,6 +99,7 @@ def test_preview_and_write(live):
         live, strategies=["around_refs", "grid"], densifyRefs=["U1"], densifyRadius=0, maxVias=2
     )
     assert result["success"] and result["committed"], result
+    assert "refill_zones" in result["message"]
     assert result["placed"] == [dict(x=4, y=5, unit="mm"), dict(x=0.8, y=0.8, unit="mm")]
     assert all(v.net.name == "VSS" and v.is_free for v in board.pending)
     board.push_commit.assert_called_once()
@@ -193,3 +195,21 @@ def test_transaction(live, mode):
     else:
         b.drop_commit.assert_called_once_with(b.begin_commit.return_value)
         assert result["committed"] is (None if mode == "drop" else False)
+
+
+def test_lost_push_reply_checks_new_ids_and_geometry(live):
+    import kipy
+
+    _, board = live
+
+    def lost(*args):
+        board.get_vias.return_value.extend(board.pending)
+        raise TimeoutError()
+
+    board.push_commit.side_effect = lost
+    board.drop_commit.side_effect = TimeoutError()
+    result = call(live, maxVias=3)
+    assert result["success"] and result["committed"]
+    assert kipy.KiCad.call_args.kwargs["timeout_ms"] == 60000
+    board.create_items.assert_called_once()
+    board.drop_commit.assert_not_called()

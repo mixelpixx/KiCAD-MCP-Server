@@ -21,6 +21,7 @@ from utils.sexpr_format import (
     escape_sexpr_string,
     match_paren,
     paren_delta,
+    prettify,
     unescape_sexpr_string,
 )
 from utils.sheet_tree import instance_paths, project_name
@@ -323,35 +324,37 @@ class DynamicSymbolLoader:
 
     def _extract_symbol_block(self, text: str, symbol_name: str) -> Optional[str]:
         """
-        Extract a complete symbol block from a library or schematic file by matching
-        parentheses depth. Returns the raw text of the symbol definition.
+        Extract a complete symbol block from a library file by matching parentheses.
+        Returns the raw text of the symbol definition.
+
+        The file does not have to be laid out the way KiCad writes it. Other
+        programs put a symbol behind the previous one's closing parenthesis, or
+        all of it on one line (#748). Such a block is returned in KiCad's own
+        layout, because the code that works on it goes line by line.
         """
-        lines = text.split("\n")
-        start = None
-        for i, line in enumerate(lines):
-            stripped = line.strip()
-            # Match exact symbol name (not sub-symbols like Name_0_1)
-            if stripped.startswith(f'(symbol "{symbol_name}"') and not re.match(
-                r'.*_\d+_\d+"', stripped
-            ):
-                start = i
-                break
+        pattern = re.compile(r'\(symbol\s+"' + re.escape(symbol_name) + '"')
+        for match in pattern.finditer(text):
+            start = match.start()
+            # A unit or body style of another symbol ("Name_0_1") is not a symbol.
+            if re.search(r"_\d+_\d+$", symbol_name) and paren_delta(text[:start]) > 1:
+                continue
+            end = match_paren(text, start)
+            if end == -1:
+                return None
+            block = text[start : end + 1]
 
-        if start is None:
-            return None
-
-        depth = 0
-        end = None
-        for i in range(start, len(lines)):
-            depth += paren_delta(lines[i])
-            if depth <= 0:
-                end = i
-                break
-
-        if end is None:
-            return None
-
-        return "\n".join(lines[start : end + 1])
+            indent = text[text.rfind("\n", 0, start) + 1 : start]
+            lines = block.split("\n")
+            line_by_line = (
+                not indent.strip()
+                and block.startswith(f'(symbol "{symbol_name}"')
+                and not re.search(r'\((?:property|symbol)\s+"', lines[0][1:])
+                and lines[-1].strip() == ")"
+            )
+            if not line_by_line:
+                return prettify(block).rstrip("\n")
+            return indent + block
+        return None
 
     def _iter_top_level_items(self, symbol_block: str) -> list:
         """

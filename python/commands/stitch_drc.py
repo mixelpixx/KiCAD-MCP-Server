@@ -7,12 +7,12 @@ from collections import Counter
 from pathlib import Path
 from uuid import uuid4
 
+from commands.routing_preflight import _full_lists
 from utils.kicad_cli import resolve_kicad_cli
 from utils.sexpr_format import escape_sexpr_string
 from utils.subprocess_flags import windows_no_console_flags
 
 # Include all errors naming proposed vias, plus traditional clearance warnings.
-_TYPE_LIMIT = 199
 _VIA_TYPES = {
     "assertion_failure",
     "physical_clearance",
@@ -122,7 +122,7 @@ def verify(path: Path, vias):
                 copy.write(")\n")
             runs += 1
             for kind, ids in _violations(cli, path, deadline):
-                counts[kind] += 1
+                counts[(kind,)] += 1
                 for uid in ids:
                     via = pending.pop(uid, None)
                     if via is not None:
@@ -133,7 +133,7 @@ def verify(path: Path, vias):
             _remaining(deadline)
             # KiCad caps each rule independently. Remove known offenders to
             # expose hidden violations; existing board errors can block progress.
-            if not pending or not any(count >= _TYPE_LIMIT for count in counts.values()):
+            if not pending or not _full_lists(counts):
                 break
             if len(pending) == previous:
                 raise RuntimeError("verifyWithDrc: truncated DRC report, no new vias identified")

@@ -760,6 +760,9 @@ BOARD_TOOLS = [
                     "minimum": 0.1,
                     "default": 1.0,
                 },
+                "rotation": {"type": "number", "description": "Text rotation in degrees"},
+                "style": {"type": "string", "enum": ["normal", "italic", "bold"]},
+                "mirror": {"type": "boolean", "description": "Mirror the text"},
                 "thickness": {
                     "type": "number",
                     "description": "Text thickness in millimeters",
@@ -1106,12 +1109,13 @@ COMPONENT_TOOLS = [
     {
         "name": "move_footprint_text",
         "title": "Move Footprint Text",
-        "description": "Moves a footprint Reference/Value/user text field without moving the footprint.",
+        "description": "Move footprint Reference, Value, named fields or plain user text without moving the footprint. IPC supports board coordinates, layers and named-field visibility. Rotation changes require file mode. Use save_project to save live edits.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "reference": {"type": "string"},
                 "field": {"type": "string"},
+                "unit": {"type": "string", "enum": ["mm", "mil", "inch"]},
                 "x": {"type": "number"},
                 "y": {"type": "number"},
                 "rotation": {"type": "number"},
@@ -1764,7 +1768,9 @@ ROUTING_TOOLS = [
             "Approach ported from morningfire-pcb-automation "
             "(https://github.com/NiNjA-CodE/morningfire-pcb-automation, "
             "scripts/ground/add_gnd_vias.py). Live IPC adds free through vias "
-            "in one edit. Use save_project to persist the change. "
+            "in one edit. Run refill_zones before saving or exporting. Live stitching avoids copper "
+            "graphics and text. Without verifyWithDrc, net class clearances are not checked. "
+            "Grid vias may be dangling; in_zones only needs ground fill on one layer. "
             "Limit live jobs to 250,000 candidates and 10,000 placements."
         ),
         "inputSchema": {
@@ -1907,7 +1913,7 @@ ROUTING_TOOLS = [
     {
         "name": "copy_routing_pattern",
         "title": "Copy Routing Pattern",
-        "description": "Copies routing pattern from source components to target components. Enables routing replication between identical component groups by calculating and applying position offset.",
+        "description": "Translate entire source nets. Live IPC matches numbered pads, skips matching target copper and checks DRC on a copy. Inspect warnings and check KiCad before retrying an unknown commit (committed: null). File mode does not remap nets or run DRC.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1926,8 +1932,14 @@ ROUTING_TOOLS = [
                     "description": "Include vias in the pattern copy",
                     "default": True,
                 },
+                "allowSharedNets": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Allow entire nets connected to pads outside sourceRefs, including power rails",
+                },
                 "traceWidth": {
                     "type": "number",
+                    "exclusiveMinimum": 0,
                     "description": "Override trace width in mm (uses original if not specified)",
                 },
             },
@@ -1956,7 +1968,7 @@ ROUTING_TOOLS = [
     {
         "name": "create_netclass",
         "title": "Create Net Class",
-        "description": "Defines a net class with specific routing rules (trace width, clearance, etc.).",
+        "description": "Create or update a net class. Live IPC edits the open project; use save_project to persist it. Net assignments and microvia settings require file mode.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1990,10 +2002,15 @@ ROUTING_TOOLS = [
     {
         "name": "set_net_color",
         "title": "Set Net Color",
-        "description": "Sets or clears a net's display color override (PCB editor's 'Net colors' panel). Cosmetic only — does not affect routing or design rules.",
+        "description": "Sets or clears a net's display color override (PCB editor's 'Net colors' panel). File-only: close the target project first. Does not affect routing or design rules.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "boardPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Saved PCB path; required without a loaded board.",
+                },
                 "net": {"type": "string", "description": "Name of the net"},
                 "color": {
                     "type": "string",
@@ -2476,7 +2493,7 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "assign_net_to_class",
         "title": "Assign Net to Class",
-        "description": "Assigns an existing net to an existing net class to apply its design rules.",
+        "description": "Assign a net to an existing class in file mode. KiCad 11 IPC cannot write membership; save and close the board first.",
         "inputSchema": {
             "type": "object",
             "properties": {

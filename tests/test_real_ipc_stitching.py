@@ -62,6 +62,44 @@ def worker(socket, **params):
     return json.loads(proc.stdout.splitlines()[-1])
 
 
+@pytest.mark.parametrize("verify", [False, True])
+def test_foreign_polygon_and_copper_text(tmp_path, verify):
+    path = tmp_path / "copper.kicad_pcb"
+    copper = b"""(gr_poly (pts (xy 3 3) (xy 17 3) (xy 17 17) (xy 3 17))
+      (stroke (width 0.1) (type solid)) (fill yes) (layer "B.Cu") (net 2))
+      (gr_text "SIG" (at 10.8 18.8) (layer "F.Cu")
+      (effects (font (size 1 1) (thickness 0.15))))"""
+    original = BOARD[:-1] + copper + b")"
+    path.write_bytes(original)
+    with opened(path) as (b, socket):
+
+        def polygon_net():
+            return next(s.net.name for s in b.get_shapes() if s.layer == 34)
+
+        assert polygon_net() == "SIG"
+        result = worker(socket, spacing=2, verifyWithDrc=verify)
+        assert result["success"] and result["committed"], result
+        points = [(v.position.x / 1e6, v.position.y / 1e6) for v in b.get_vias()]
+        assert points and not any(2.5 < x < 17.5 and 2.5 < y < 17.5 for x, y in points)
+        assert (10.8, 18.8) not in points
+        assert polygon_net() == "SIG" and path.read_bytes() == original
+
+
+def test_footprint_copper_and_ground_smd_pad(tmp_path):
+    path = tmp_path / "footprint.kicad_pcb"
+    original = BOARD[:-2] + b"""(fp_rect (start 2 2) (end 7 7) (layer "F.Cu")
+      (stroke (width 0.1) (type solid)) (fill yes))
+      (fp_text user "GND" (at 9 9) (layer "B.Cu")
+      (effects (font (size 1 1) (thickness 0.12))))))"""
+    path.write_bytes(original)
+    with opened(path) as (b, socket):
+        result = worker(socket, spacing=1)
+        assert result["success"] and result["committed"], result
+        points = {(v.position.x / 1e6, v.position.y / 1e6) for v in b.get_vias()}
+        assert points and not points.intersection({(10.8, 10.8), (14.8, 14.8), (8.8, 5.8)})
+        assert path.read_bytes() == original
+
+
 def test_cancel_incomplete_batch(tmp_path, monkeypatch):
     from commands.ipc_stitching import _apply
     from kipy.board_types import Via

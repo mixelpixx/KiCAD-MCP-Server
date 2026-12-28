@@ -15,6 +15,8 @@ def board(tracks=(), vias=(), zones=(), boxes=()):
         get_vias=lambda: vias,
         get_zones=lambda: zones,
         get_item_bounding_box=Mock(return_value=boxes),
+        get_shapes=Mock(return_value=[]),
+        get_text=Mock(return_value=[]),
     )
 
 
@@ -133,6 +135,8 @@ def test_pad_batch_bounds_and_same_net_slot():
 
 def test_board_and_footprint_keepouts_cover_every_outline_and_via_rim():
     bt = pytest.importorskip("kipy.board_types")
+    if not hasattr(bt.Zone, "rule_area_settings"):
+        pytest.skip("needs kicad-python with rule area settings")
 
     def rule(*offsets):
         zone = bt.Zone()

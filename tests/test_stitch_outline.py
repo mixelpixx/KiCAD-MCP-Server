@@ -121,6 +121,33 @@ def test_unknown_fill_is_not_usable(missing):
         filled(board(zones=[item]), "GND")
 
 
+@pytest.mark.parametrize("gap", [1, 33, 904, 3500, 10000, 10001])
+def test_small_unique_gap_only(gap):
+    from commands.stitch_outline import outline
+
+    points = [(gap, 0), (1000000, 0), (1000000, 1000000), (0, 1000000), (0, 0)]
+    edges = [shape(bt.BoardSegment, start=a, end=b) for a, b in zip(points, points[1:])]
+    if gap > 10000:
+        with pytest.raises(ValueError, match="open"):
+            outline(board(*edges), [], 500)
+    else:
+        _, inside = outline(board(*edges), [], 500)
+        assert inside(500000, 500000) and not inside(2000, 100)
+
+
+def test_rounded_rectangle_corners():
+    from commands.stitch_outline import outline
+
+    rect = shape(bt.BoardRectangle, top_left=(0, 0), bottom_right=(100, 100))
+    rect.proto.shape.rectangle.corner_radius.value_nm = 20
+    bounds, inside = outline(board(rect), [], 2)
+    assert bounds == (0, 0, 100, 100)
+    assert inside(50, 50) and inside(10, 10)
+    for x in (3, 97):
+        for y in (3, 97):
+            assert not inside(x, y)
+
+
 def test_reject_invalid_geometry_before_sampling():
     from commands.stitch_outline import outline
 

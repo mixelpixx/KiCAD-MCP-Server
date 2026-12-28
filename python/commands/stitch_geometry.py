@@ -1,6 +1,7 @@
 """Snapshot all-layer IPC obstacles for through-via stitching (integer nm)."""
 
 import math
+from collections import defaultdict
 
 
 def _near_segment(x, y, ax, ay, bx, by, distance):
@@ -53,6 +54,8 @@ def _via_size(stack):
 def _forbids_vias(zone):
     if not zone.is_rule_area():
         return False
+    if not hasattr(type(zone), "rule_area_settings"):
+        raise ValueError("Via keepouts require kicad-python with Zone.rule_area_settings (0.9.3+)")
     if not zone.proto.HasField("rule_area_settings"):
         raise ValueError("Missing rule area settings")
     return zone.rule_area_settings.keepout_vias
@@ -83,6 +86,66 @@ def _keepouts(zones, radius, fp=None):
             yield min(xs) - radius, min(ys) - radius, max(xs) + radius, max(ys) + radius
 
 
+def _graphics(board, footprints, net_name):
+    from kipy.board_types import BoardLayer, Field
+
+    def copper(items):
+        for item in items:
+            if isinstance(item, Field) and not item.visible:
+                continue
+            if BoardLayer.BL_F_Cu <= item.layer <= BoardLayer.BL_B_Cu:
+                if getattr(getattr(item, "net", None), "name", None) != net_name:
+                    yield item
+
+    yield from copper(board.get_shapes())
+    yield from copper(board.get_text())
+    for fp in footprints:
+        yield from copper(fp.definition.shapes)
+        yield from copper(fp.texts_and_fields)
+
+
+def _index(boxes, circles, segments):
+    # Index expanded obstacles, not just their centres. Bound memory for long
+    # diagonals and board-sized graphics by testing those in every cell.
+    step = 2_000_000
+    cells = defaultdict(lambda: ([], [], []))
+    large = ([], [], [])
+
+    def add(kind, item, left, top, right, bottom):
+        xs = range(left // step, right // step + 1)
+        ys = range(top // step, bottom // step + 1)
+        if len(xs) * len(ys) > 256:
+            large[kind].append(item)
+            return
+        for i in xs:
+            for j in ys:
+                cells[i, j][kind].append(item)
+
+    for box in boxes:
+        add(0, box, *box)
+    for circle in circles:
+        x, y, limit = circle
+        r = (math.isqrt(limit) + 1) // 2
+        add(1, circle, x - r, y - r, x + r, y + r)
+    for segment in segments:
+        x, y, u, v, diameter = segment
+        r = (diameter + 1) // 2
+        add(2, segment, min(x, u) - r, min(y, v) - r, max(x, u) + r, max(y, v) + r)
+
+    def hit(x, y, boxes, circles, segments):
+        if any(left < x < right and top < y < bottom for left, top, right, bottom in boxes):
+            return True
+        if any(4 * ((x - cx) ** 2 + (y - cy) ** 2) < limit for cx, cy, limit in circles):
+            return True
+        return any(_near_segment(x, y, *segment) for segment in segments)
+
+    def blocked(x, y):
+        local = cells.get((x // step, y // step))
+        return (local is not None and hit(x, y, *local)) or hit(x, y, *large)
+
+    return blocked
+
+
 def obstacles(board, footprints, net_name, radius, drill, clearance, hole_gap, hole_clearance=0):
     """Return blocked(x, y) for existing items; drill is the new hole diameter."""
     # Foreign copper must clear both the new annulus and the new drill.
@@ -90,7 +153,7 @@ def obstacles(board, footprints, net_name, radius, drill, clearance, hole_gap, h
     # Conversely, the new annulus must clear every foreign drill.
     drill_margin = radius + hole_clearance
     segments = []
-    bounded = []
+    bounded = list(_graphics(board, footprints, net_name))
     for track in board.get_tracks():
         if track.net.name == net_name:
             continue
@@ -130,7 +193,8 @@ def obstacles(board, footprints, net_name, radius, drill, clearance, hole_gap, h
                 pad.padstack, pad.pad_type not in (PadType.PT_SMD, PadType.PT_EDGE_CONNECTOR)
             )
             foreign = pad.net.name != net_name
-            if foreign:
+            # Do not drill through solder lands even when DRC allows the net.
+            if foreign or pad.pad_type in (PadType.PT_SMD, PadType.PT_EDGE_CONNECTOR):
                 bounded.append(pad)
             if hole:
                 distance = drill + hole + 2 * hole_gap
@@ -153,11 +217,4 @@ def obstacles(board, footprints, net_name, radius, drill, clearance, hole_gap, h
             pad_by = margin if index < copper_count else radius
             boxes.append((x - pad_by, y - pad_by, x + box.size.x + pad_by, y + box.size.y + pad_by))
 
-    def blocked(x, y):
-        if any(left < x < right and top < y < bottom for left, top, right, bottom in boxes):
-            return True
-        if any(4 * ((x - cx) ** 2 + (y - cy) ** 2) < limit for cx, cy, limit in circles):
-            return True
-        return any(_near_segment(x, y, *segment) for segment in segments)
-
-    return blocked
+    return _index(boxes, circles, segments)

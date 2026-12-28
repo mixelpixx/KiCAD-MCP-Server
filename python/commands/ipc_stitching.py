@@ -5,6 +5,7 @@ import json
 import math
 import time
 from collections import Counter
+from contextlib import contextmanager, suppress
 from itertools import product
 from pathlib import Path
 from typing import Any, Dict
@@ -14,6 +15,21 @@ from utils.ipc_snapshot import board_snapshot
 NM = 1_000_000
 MAX_CANDIDATES = 250_000
 MAX_BATCH = 10_000
+
+
+@contextmanager
+def stitching_client(shared):
+    from kipy import KiCad
+
+    source = shared._client
+    client = KiCad(
+        socket_path=source._socket_path, kicad_token=source._kicad_token, timeout_ms=60000
+    )
+    try:
+        yield client
+    finally:
+        with suppress(Exception):
+            client._client._conn.close()
 
 
 def _nm(value):
@@ -85,6 +101,8 @@ def _plan(board, params, rules, deadline):
     from kipy.board_types import Via
     from kipy.geometry import Vector2
 
+    if not hasattr(Via, "is_free"):
+        raise ValueError("Live stitching requires free via support (kicad-python 0.9.3+)")
     strategies = params.get("strategies") or ["grid"]
     if not isinstance(strategies, list) or not set(strategies) <= {
         "grid",
@@ -100,12 +118,13 @@ def _plan(board, params, rules, deadline):
         _count(limit)
     if not spacing or not 0 < drill < size:
         raise ValueError("Use positive spacing and a drill smaller than the via")
-    if (
-        size < _nm(rules["min_via_diameter"])
-        or drill < _nm(rules["min_through_hole_diameter"])
-        or size - drill < 2 * _nm(rules["min_via_annular_width"])
+    for label, value, key in (
+        ("Via diameter", size, "min_via_diameter"),
+        ("Drill", drill, "min_through_hole_diameter"),
+        ("Annular width", (size - drill) / 2, "min_via_annular_width"),
     ):
-        raise ValueError("Via diameter, drill or annular width below board minimum")
+        if value < _nm(rules[key]):
+            raise ValueError(f"{label} {value / NM:g} mm below board minimum {rules[key]} mm")
     radius = (size + 1) // 2
     clearance = max(_nm(params.get("clearance", 0.2)), _nm(rules["min_clearance"]))
     inset = radius + max(
@@ -193,14 +212,20 @@ def _geometry(v):
 
 def _apply(board, vias, check_target):
     expected = Counter(map(_geometry, vias))
+    existing = {v.id.value for v in board.get_vias()}
     check_target()
     commit = board.begin_commit()
     try:
         created = list(board.create_items(vias))
         ids = {v.id.value for v in created}
-        if not all(ids) or len(ids) != len(vias) or Counter(map(_geometry, created)) != expected:
+        if (
+            ids & existing
+            or not all(ids)
+            or len(ids) != len(vias)
+            or Counter(map(_geometry, created)) != expected
+        ):
             raise RuntimeError("KiCad returned incomplete or altered stitching vias")
-        board.push_commit(commit, "Add ground stitching vias")
+        requested = {v.id.value: _geometry(v) for v in created}
     except Exception as exc:
         try:
             board.drop_commit(commit)
@@ -208,7 +233,8 @@ def _apply(board, vias, check_target):
             return {
                 "success": False,
                 "committed": None,
-                "message": "Rollback unconfirmed. Inspect KiCad before retrying.",
+                "message": "Rollback unconfirmed. Inspect KiCad before retrying. "
+                "Run refill_zones before saving or exporting.",
                 "errorDetails": f"{exc}; {rollback}",
             }
         return {
@@ -217,17 +243,31 @@ def _apply(board, vias, check_target):
             "message": "Stitching cancelled",
             "errorDetails": str(exc),
         }
+    push_error = None
+    try:
+        board.push_commit(commit, "Add ground stitching vias")
+    except Exception as exc:
+        push_error = str(exc)
     try:
         check_target()
         actual = {v.id.value: _geometry(v) for v in board.get_vias() if v.id.value in ids}
-        if actual != {v.id.value: _geometry(v) for v in created}:
+        if push_error is not None and not actual:
+            board.drop_commit(commit)
+            return {
+                "success": False,
+                "committed": False,
+                "message": "Stitching cancelled; no new vias found.",
+                "errorDetails": push_error,
+            }
+        if actual != requested:
             raise RuntimeError("Missing or altered vias after commit")
     except Exception as exc:
         return {
             "success": False,
-            "committed": True,
-            "message": "Could not verify stitching. Inspect KiCad before saving or retrying.",
-            "errorDetails": str(exc),
+            "committed": True if push_error is None else None,
+            "message": "Could not verify stitching. Inspect KiCad before retrying. "
+            "Run refill_zones before saving or exporting.",
+            "errorDetails": str(exc) if push_error is None else f"EndCommit: {push_error}; {exc}",
         }
     return None
 
@@ -276,7 +316,11 @@ def stitch(board: Any, params: Dict[str, Any], check_target) -> Dict[str, Any]:
     return {
         "success": True,
         "committed": committed,
-        "message": "Use save_project to persist the vias." if committed else "No changes made.",
+        "message": (
+            "Run refill_zones before saving or exporting. Use save_project to persist the vias."
+            if committed
+            else "No changes made."
+        ),
         "summary": summary,
         "placed": [dict(x=v.position.x / NM, y=v.position.y / NM, unit="mm") for v in vias],
     }

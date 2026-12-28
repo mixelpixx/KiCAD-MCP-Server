@@ -104,7 +104,7 @@ def fake_cli(monkeypatch):
         {"violations": {}},
         {"violations": [{"type": "clearance", "items": []}]},
         {"violations": [{"type": "clearance", "items": [{}]}]},
-        {"violations": [{"type": "clearance", "items": [{"uuid": "other"}]}] * 199},
+        {"violations": [{"type": "clearance", "items": [{"uuid": "other"}]}] * 499},
         "timeout",
         "failed",
     ],
@@ -122,6 +122,17 @@ def test_incomplete_check_never_returns_survivors(fake_cli, board, monkeypatch, 
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(RuntimeError, match="verifyWithDrc"):
         fake_cli.verify(board, [_via(0)])
+
+
+def test_complete_clearance_list_above_199(fake_cli, board, monkeypatch):
+    def run(args, **kwargs):
+        report = Path(args[args.index("-o") + 1])
+        entry = {"type": "clearance", "items": [{"uuid": "other"}]}
+        report.write_bytes(json.dumps({"violations": [entry] * 259}).encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    via = _via(0)
+    assert fake_cli.verify(board, [via]) == ([via], [], 1)
 
 
 def test_missing_cli_fails_closed(board, monkeypatch, fake_cli):
@@ -149,7 +160,7 @@ def test_one_budget_and_fresh_report_across_runs(board, monkeypatch, fake_cli):
         ids = re.findall(r'\(uuid "([^"]+)"\)', board.read_text())
         assert len(ids) == 3 - len(timeouts)
         violation = {"type": "clearance", "items": [{"uuid": ids[0]}]}
-        report.write_text(json.dumps({"violations": [violation] * 199}))
+        report.write_text(json.dumps({"violations": [violation] * 499}))
         now[0] += 160
 
     monkeypatch.setattr(subprocess, "run", run)

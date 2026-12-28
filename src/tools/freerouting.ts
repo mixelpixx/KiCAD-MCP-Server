@@ -134,7 +134,7 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
   // Export DSN only
   server.tool(
     "export_dsn",
-    "Export the current PCB to Specctra DSN format. Useful for manual Freerouting workflow or external autorouters.",
+    "Export a Specctra DSN for manual routing. KiCad 11 IPC includes unsaved board and project changes. Use a .dsn output path. This does not run the router or import SES.",
     {
       boardPath: z.string().optional().describe("Path to .kicad_pcb file (default: current board)"),
       outputPath: z
