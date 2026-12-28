@@ -227,14 +227,27 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "edit_component",
-    "Edit properties of an existing PCB component (reference, value, footprint).",
+    "Edit PCB reference and value in one unsaved live edit. Footprint replacement requires file mode. Does not update the schematic.",
     {
-      reference: z.string().describe("Reference designator of the component (e.g., 'R5')"),
-      newReference: z.string().optional().describe("Optional new reference designator"),
-      value: z.string().optional().describe("Optional new component value"),
-      footprint: z.string().optional().describe("Optional new footprint"),
+      reference: z
+        .string()
+        .regex(/^\S+$/)
+        .describe("Reference designator of the component (e.g., 'R5')"),
+      newReference: z
+        .string()
+        .regex(/^\S+$/)
+        .optional()
+        .describe("Optional new reference designator"),
+      value: z.string().regex(/\S/).optional().describe("Optional new component value"),
+      footprint: z.string().regex(/\S/).optional().describe("New footprint (file mode only)"),
     },
     async ({ reference, newReference, value, footprint }) => {
+      if (!newReference && !value && !footprint) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Provide newReference, value or footprint." }],
+        };
+      }
       logger.debug(`Editing component: ${reference}`);
       const result = await callKicadScript("edit_component", {
         reference,

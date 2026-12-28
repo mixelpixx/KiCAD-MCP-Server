@@ -901,21 +901,29 @@ COMPONENT_TOOLS = [
     {
         "name": "edit_component",
         "title": "Edit Component Properties",
-        "description": "Modifies properties of an existing component (value, footprint, etc.).",
+        "description": "Edit PCB reference and value in one unsaved live edit. Footprint replacement requires file mode. Does not update the schematic.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "reference": {
                     "type": "string",
-                    "description": "Component reference designator",
+                    "pattern": r"^\S+$",
+                    "description": "PCB reference designator",
                 },
-                "value": {"type": "string", "description": "New component value"},
+                "newReference": {
+                    "type": "string",
+                    "pattern": r"^\S+$",
+                    "description": "New PCB reference designator",
+                },
+                "value": {"type": "string", "pattern": r"\S", "description": "New component value"},
                 "footprint": {
                     "type": "string",
-                    "description": "New footprint library:name",
+                    "pattern": r"\S",
+                    "description": "New footprint library:name (file mode only)",
                 },
             },
             "required": ["reference"],
+            "anyOf": [{"required": [k]} for k in ("newReference", "value", "footprint")],
         },
     },
     {

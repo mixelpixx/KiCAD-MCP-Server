@@ -94,6 +94,7 @@ def _iface(
         return handler
 
     iface.command_routes = {
+        "add_layer": edit("add_layer"),
         "edit_component": edit("edit_component"),
         "batch_move_components": edit("batch_move_components"),
         "suggest_placement": edit("suggest_placement"),
@@ -121,9 +122,9 @@ def _refused(result: Dict[str, Any], command: str) -> None:
 @pytest.mark.parametrize("session", ["ipc", None])
 def test_edit_without_ipc_route_is_refused(tmp_path, session):
     iface = _iface(tmp_path, session=session, loaded=session == "ipc")
-    result = iface.handle_command("edit_component", {"reference": "R2", "value": "9k"})
+    result = iface.handle_command("add_layer", {"name": "Inner1", "type": "signal"})
 
-    _refused(result, "edit_component")
+    _refused(result, "add_layer")
     assert "open_project" in result["errorDetails"]
     assert iface.calls == []
     assert iface.board is None or iface.board.value == "1k"
@@ -278,7 +279,7 @@ def test_no_change_unless_ipc_owns_the_live_board(tmp_path, state, monkeypatch):
     iface._safe_load_board = _Board
     iface._update_command_handlers = lambda: None
 
-    edit = iface.handle_command("edit_component", {"reference": "R2", "value": "9k"})
+    edit = iface.handle_command("add_layer", {"name": "Inner1", "type": "signal"})
     read = iface.handle_command("audit_via_nets", {})
 
     assert edit["success"] is True
@@ -286,7 +287,7 @@ def test_no_change_unless_ipc_owns_the_live_board(tmp_path, state, monkeypatch):
     iface._auto_save_board.assert_called_once()
     assert read["success"] is True
     assert "_backend_note" not in read
-    assert iface.calls == ["edit_component", "audit_via_nets"]
+    assert iface.calls == ["add_layer", "audit_via_nets"]
 
 
 @pytest.mark.parametrize(

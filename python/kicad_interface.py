@@ -515,6 +515,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 get_board_origin=self.board_origin_commands.get_board_origin,
                 set_net_color=self._set_net_color,
                 get_component_list=self._ipc_get_component_list,
+                edit_component=self._ipc_edit_component,
                 get_component_pads=self._ipc_get_component_pads,
                 route_differential_pair=self._ipc_route_differential_pair,
             )
@@ -960,6 +961,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "align_components": "_ipc_align_components",
         "group_components": "_ipc_group_components",
         "move_footprint_text": "_ipc_move_footprint_text",
+        "edit_component": "_ipc_edit_component",
         "delete_component": "_ipc_delete_component",
         "get_component_list": "_ipc_get_component_list",
         "get_component_geometry": "_ipc_get_component_geometry",
@@ -1586,6 +1588,15 @@ class KiCADInterface(SchematicHandlersMixin):
                     "message": "Cannot confirm the live project; no net class written",
                 }
             if (
+                command == "edit_component"
+                and not ipc_can_serve
+                and (
+                    getattr(self, "session_backend", None) == "ipc"
+                    or (self.use_ipc and self._session_allows_ipc())
+                )
+            ):
+                return {"success": False, "message": "Live PCB unavailable; no fields changed"}
+            if (
                 command == "move_footprint_text"
                 and self.use_ipc
                 and self._session_allows_ipc()
@@ -1933,7 +1944,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_layer",
         "assign_net_to_class",
         "autoroute",
-        "edit_component",
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
@@ -7277,9 +7287,17 @@ print("ok")
                 "errorDetails": str(exc),
             }
 
+    def _ipc_edit_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.ipc_edit_component import edit_live_fields
+
+        return self._ipc_footprint_field_edit(params, edit_live_fields, "edit component")
+
     def _ipc_move_footprint_text(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from commands.ipc_footprint_text import move_live_text
 
+        return self._ipc_footprint_field_edit(params, move_live_text, "move footprint text")
+
+    def _ipc_footprint_field_edit(self, params, handler, action):
         try:
             board = self.ipc_board_api._kicad.get_board()
             doc = board.document
@@ -7299,11 +7317,11 @@ print("ok")
                 if not self._ipc_board_path_matches(path):
                     raise ValueError("Cannot confirm the active PCB")
 
-            return move_live_text(board, params, check_target)
+            return handler(board, params, check_target)
         except Exception as exc:
             return {
                 "success": False,
-                "message": "Failed to move footprint text",
+                "message": f"Failed to {action}",
                 "errorDetails": str(exc),
             }
 
