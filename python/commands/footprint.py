@@ -20,7 +20,12 @@ from commands.library_tables import (
     no_global_table_message,
     project_library_uri,
 )
-from utils.sexpr_format import escape_sexpr_string, match_paren, paren_delta
+from utils.sexpr_format import (
+    blank_comment_lines,
+    escape_sexpr_string,
+    iter_child_offsets,
+    match_paren,
+)
 
 logger = logging.getLogger("kicad_interface")
 
@@ -210,11 +215,6 @@ class FootprintCreator:
         content = path.read_text(encoding="utf-8")
         updated: List[str] = []
 
-        # Find the pad block for pad_number and apply modifications
-        # Strategy: locate "(pad "<pad_number>"" line and patch individual fields
-        # We use a simple line-by-line state machine that tracks brace depth
-        # to stay inside the correct pad block.
-
         def patch_pad_block(block: str) -> str:
             nonlocal updated
             changes = []
@@ -241,7 +241,7 @@ class FootprintCreator:
                     changes.append(f"drill→{new_drill}")
                 else:
                     # Insert drill before closing paren of pad block
-                    block = block.rstrip().rstrip(")") + f"\n    {new_drill}\n  )"
+                    block = block[:-1].rstrip() + f"\n    {new_drill}\n  )"
                     changes.append(f"drill (inserted)→{new_drill}")
             if shape:
                 block, n = re.subn(
@@ -255,32 +255,15 @@ class FootprintCreator:
             updated.extend(changes)
             return block
 
-        # Parse blocks
-        result_lines = []
-        in_target_pad = False
-        pad_depth = 0
-        pad_block_lines: List[str] = []
-
-        for line in content.split("\n"):
-            stripped = line.strip()
-            if not in_target_pad:
-                # Detect start of target pad
-                if re.match(rf'\(pad\s+"{re.escape(pad_number)}"\s+', stripped):
-                    in_target_pad = True
-                    pad_depth = paren_delta(stripped)
-                    pad_block_lines = [line]
-                else:
-                    result_lines.append(line)
-            else:
-                pad_block_lines.append(line)
-                pad_depth += paren_delta(stripped)
-                if pad_depth <= 0:
-                    # End of pad block – patch and flush
-                    block = "\n".join(pad_block_lines)
-                    block = patch_pad_block(block)
-                    result_lines.extend(block.split("\n"))
-                    in_target_pad = False
-                    pad_block_lines = []
+        # A pad ends at its own closing paren, not at a line end: KiCad 7 writes
+        # the whole pad on one line. Back to front, so the offsets stay valid.
+        pad_start = re.compile(rf'\(pad\s+"{re.escape(pad_number)}"\s')
+        code = blank_comment_lines(content)
+        for start in reversed(list(iter_child_offsets(code))):
+            if pad_start.match(code, start):
+                end = match_paren(code, start) + 1
+                if end:
+                    content = content[:start] + patch_pad_block(content[start:end]) + content[end:]
 
         if not updated:
             return {
@@ -288,7 +271,7 @@ class FootprintCreator:
                 "error": f'Pad "{pad_number}" not found or no changes made in {footprint_path}',
             }
 
-        path.write_bytes("\n".join(result_lines).encode("utf-8"))
+        path.write_bytes(content.encode("utf-8"))
         logger.info(f"Edited pad {pad_number} in {path.name}: {updated}")
 
         return {

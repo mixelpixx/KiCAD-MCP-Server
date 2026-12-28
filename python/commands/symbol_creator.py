@@ -26,7 +26,12 @@ from commands.library_tables import (
     no_global_table_message,
     project_library_uri,
 )
-from utils.sexpr_format import escape_sexpr_string, paren_delta
+from utils.sexpr_format import (
+    blank_comment_lines,
+    escape_sexpr_string,
+    iter_child_offsets,
+    match_paren,
+)
 from utils.sheet_tree import root_candidates
 
 logger = logging.getLogger("kicad_interface")
@@ -276,10 +281,10 @@ class SymbolCreator:
             return {"success": False, "error": f"Library not found: {library_path}"}
 
         content = lib_path.read_text(encoding="utf-8")
-        if f'(symbol "{name}"' not in content:
+        new_content = self._remove_symbol(content, name)
+        if new_content == content:
             return {"success": False, "error": f'Symbol "{name}" not found in {library_path}'}
 
-        new_content = self._remove_symbol(content, name)
         lib_path.write_bytes(new_content.encode("utf-8"))
         _invalidate_symbol_caches()
         return {"success": True, "library_path": str(lib_path), "deleted": name}
@@ -451,28 +456,24 @@ class SymbolCreator:
         return "\n".join(lines)
 
     def _remove_symbol(self, content: str, name: str) -> str:
-        """Remove a complete symbol block from library content."""
-        lines = content.split("\n")
-        result = []
-        skip = False
-        depth = 0
+        """Remove a library symbol; *content* comes back unchanged if there is none.
 
-        for line in lines:
-            stripped = line.strip()
-            if not skip:
-                if re.match(rf'^\s*\(symbol "{re.escape(name)}"', line) and not re.search(
-                    r'_\d+_\d+"', line
-                ):
-                    skip = True
-                    depth = paren_delta(stripped)
+        Goes by parentheses, not lines: programs other than KiCad put a symbol on
+        one line, or start it behind the previous one's closing paren (#748).
+        """
+        symbol_start = re.compile(rf'\(symbol "{re.escape(name)}"')
+        code = blank_comment_lines(content)
+        # Back to front, so the offsets stay valid.
+        for start in reversed(list(iter_child_offsets(code))):
+            if symbol_start.match(code, start):
+                end = match_paren(code, start) + 1
+                if not end:
                     continue
-                result.append(line)
-            else:
-                depth += paren_delta(stripped)
-                if depth <= 0:
-                    skip = False
-
-        return "\n".join(result)
+                line_start = content.rfind("\n", 0, start) + 1
+                if not content[line_start:start].strip() and content[end : end + 1] == "\n":
+                    start, end = line_start, end + 1
+                content = content[:start] + content[end:]
+        return content
 
 
 # ------------------------------------------------------------------ #
