@@ -445,7 +445,24 @@ class LibraryCommands:
     def list_libraries(self, params: Dict) -> Dict:
         """List all available footprint libraries"""
         try:
-            libraries = self.library_manager.list_libraries()
+            libraries = list(self.library_manager.list_libraries())
+            seen = set(libraries)
+            search_paths = params.get("search_paths") or params.get("searchPaths") or []
+            for raw_path in search_paths:
+                if not raw_path:
+                    continue
+                path = Path(raw_path).expanduser()
+                if not path.is_dir():
+                    continue
+                if path.suffix == ".pretty":
+                    if path.stem not in seen:
+                        libraries.append(path.stem)
+                        seen.add(path.stem)
+                    continue
+                for entry in sorted(path.glob("*.pretty")):
+                    if entry.is_dir() and entry.stem not in seen:
+                        libraries.append(entry.stem)
+                        seen.add(entry.stem)
             return {"success": True, "libraries": libraries, "count": len(libraries)}
         except Exception as e:
             logger.error(f"Error listing libraries: {e}")
