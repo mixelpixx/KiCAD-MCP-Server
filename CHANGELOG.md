@@ -626,6 +626,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   pass it to `execFile` as the program, so a value with quotes or `&` is
   looked up as a file name instead of being run (#712).
 
+- **`check_kicad_ui` no longer counts other programs as KiCad on Linux and
+  macOS.** Any process with a KiCad path in its command line counted, such as
+  `kicad-cli`, another script on KiCad's Python, or an editor with a file from
+  a `kicad` folder, so it could say KiCad was running when it was closed. Now
+  only `kicad`, `pcbnew` and `eeschema` themselves count.
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
