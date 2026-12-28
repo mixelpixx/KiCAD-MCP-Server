@@ -6,6 +6,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live footprint text (#681).** `move_footprint_text` edits a single field or
+  plain text item without rewriting its footprint. Use file mode to change rotation.
+
 - **Live Specctra export (#681).** `export_dsn` uses a copy of the open board and
   project on KiCad 11, including unsaved edits. KiCad 10 keeps its SWIG exporter.
 

@@ -1109,12 +1109,13 @@ COMPONENT_TOOLS = [
     {
         "name": "move_footprint_text",
         "title": "Move Footprint Text",
-        "description": "Moves a footprint Reference/Value/user text field without moving the footprint.",
+        "description": "Move footprint Reference, Value, named fields or plain user text without moving the footprint. IPC supports board coordinates, layers and named-field visibility. Rotation changes require file mode. Use save_project to save live edits.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "reference": {"type": "string"},
                 "field": {"type": "string"},
+                "unit": {"type": "string", "enum": ["mm", "mil", "inch"]},
                 "x": {"type": "number"},
                 "y": {"type": "number"},
                 "rotation": {"type": "number"},
