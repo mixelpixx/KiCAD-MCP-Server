@@ -410,7 +410,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
         .boolean()
         .optional()
         .describe(
-          "Check the placed vias with kicad-cli DRC (all rules, custom .kicad_dru ones included) and remove the ones it flags, running DRC again while a type is at kicad-cli's 199-per-type report limit. Live IPC checks a disposable board and project snapshot with the saved .kicad_dru before editing; file mode uses saved project rules. Not run for dryRun (default false).",
+          "Check the placed vias with kicad-cli DRC (including custom .kicad_dru rules) and remove the ones it flags. Repeat DRC when a report reaches its per-type limit. Live IPC checks a disposable board and project snapshot with the saved .kicad_dru before editing; file mode uses saved project rules. Not run for dryRun (default false).",
         ),
       maxVias: z
         .number()

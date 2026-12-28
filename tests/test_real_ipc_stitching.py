@@ -23,7 +23,7 @@ def opened(path):
     server = KiCadServer(CLI, str(path))
     server.start()
     try:
-        client = KiCad(socket_path=server.socket_url)
+        client = KiCad(socket_path=server.socket_url, timeout_ms=60000)
         deadline = time.monotonic() + 15
         while True:
             try:
@@ -97,6 +97,26 @@ def test_footprint_copper_and_ground_smd_pad(tmp_path):
         assert result["success"] and result["committed"], result
         points = {(v.position.x / 1e6, v.position.y / 1e6) for v in b.get_vias()}
         assert points and not points.intersection({(10.8, 10.8), (14.8, 14.8), (8.8, 5.8)})
+        assert path.read_bytes() == original
+
+
+def test_large_batch_and_copper_text_box(tmp_path):
+    path = tmp_path / "large batch.kicad_pcb"
+    original = BOARD.replace(b"(end 20 20)", b"(end 200 200)")[:-1] + b"""(gr_text_box "SIG"
+        (start 40 40) (end 50 50) (layer "B.Cu")
+        (effects (font (size 1 1) (thickness 0.15)))))"""
+    path.write_bytes(original)
+    with opened(path) as (board, socket):
+        assert any(item.value == "SIG" for item in board.get_text())
+        result = worker(socket, spacing=2, maxVias=9900)
+        assert result["success"] and result["committed"], result
+        assert "refill_zones" in result["message"]
+        vias = board.get_vias()
+        assert len(vias) == result["summary"]["placed_count"] == 9900
+        assert not any(
+            40_000_000 < v.position.x < 50_000_000 and 40_000_000 < v.position.y < 50_000_000
+            for v in vias
+        )
         assert path.read_bytes() == original
 
 

@@ -2907,7 +2907,7 @@ _DRC_VIA_TYPES = {
 
 
 # Wall-clock budget for verifyWithDrc's kicad-cli runs, all of them together. The Node bridge
-# gives add_gnd_stitching_vias LONG_COMMAND_TIMEOUT_MS (600 s, src/command-timeout.ts);
+# gives verified stitching 900 s (src/command-timeout.ts);
 # the budget leaves room for the stitching itself and the reply.
 _DRC_VERIFY_BUDGET_S = 480.0
 
