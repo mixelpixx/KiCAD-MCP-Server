@@ -96,3 +96,34 @@ def test_ipc_refuses_without_text_position_or_known_unit(params) -> None:
 
     assert result["success"] is False
     iface.ipc_board_api.add_text.assert_not_called()
+
+
+@pytest.mark.parametrize("handler", ["_ipc_add_text", "_handle_ipc_add_text"])
+def test_ipc_text_dimensions_follow_position_units(handler):
+    iface = _ipc_iface()
+    iface.use_ipc = True
+    result = getattr(iface, handler)(
+        {
+            "text": "REV A",
+            "position": {"x": 1, "y": 2, "unit": "inch"},
+            "size": 0.05,
+            "thickness": 0.008,
+            "rotation": 30,
+            "style": "italic",
+            "mirror": True,
+            "layer": "B.SilkS",
+        }
+    )
+    assert result["success"], result
+    iface.ipc_board_api.add_text.assert_called_once_with(
+        text="REV A",
+        x=25.4,
+        y=50.8,
+        size=1.27,
+        thickness=0.2032,
+        rotation=30,
+        bold=False,
+        italic=True,
+        mirror=True,
+        layer="B.SilkS",
+    )

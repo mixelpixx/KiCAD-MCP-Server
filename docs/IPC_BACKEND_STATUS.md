@@ -35,6 +35,7 @@ The following MCP commands have IPC handlers:
 
 | Command                    | IPC Handler                     | Status               |
 | -------------------------- | ------------------------------- | -------------------- |
+| `route_differential_pair`  | `_ipc_route_differential_pair`  | Implemented          |
 | `route_trace`              | `_ipc_route_trace`              | Implemented          |
 | `route_pad_to_pad`         | `_ipc_route_pad_to_pad`         | Implemented          |
 | `add_via`                  | `_ipc_add_via`                  | Implemented          |
@@ -61,6 +62,7 @@ The following MCP commands have IPC handlers:
 | `get_layer_list`           | `_ipc_get_layer_list`           | Implemented          |
 | `place_component`          | `_ipc_place_component`          | Implemented (hybrid) |
 | `move_component`           | `_ipc_move_component`           | Implemented          |
+| `suggest_placement`        | `_ipc_suggest_placement`        | Implemented          |
 | `batch_move_components`    | `_ipc_batch_move_components`    | Implemented          |
 | `rotate_component`         | `_ipc_rotate_component`         | Implemented          |
 | `delete_component`         | `_ipc_delete_component`         | Implemented          |
@@ -68,6 +70,44 @@ The following MCP commands have IPC handlers:
 | `get_component_properties` | `_ipc_get_component_properties` | Implemented          |
 | `get_component_pads`       | `_ipc_get_component_pads`       | Implemented          |
 | `save_project`             | `_ipc_save_project`             | Implemented          |
+
+### Placement on a live board
+
+`suggest_placement` reads the open board, including unsaved edits. Use a dry
+run first (the default). With `apply=true`, it checks the board path, rejects
+stale snapshots and unresolved overlaps involving movers, and sends one
+undoable update. It verifies the result by reading the board after commit.
+It never saves the file. If verification fails after commit, inspect the
+editor and undo the placement before retrying. An IPC session that loses
+its connection refuses placement. File sessions keep their legacy handler.
+
+The solver uses the combined front courtyard box, then the back courtyard
+box, then KiCad's own item box if neither exists. Board containment uses
+the Edge.Cuts bounding rectangle or an explicit `board_outline`. Cutouts
+and concave edges still require a DRC check. Custom rotations can produce
+conservative boxes. Use this tool before routing, since tracks do not follow
+moved pads. Unsupported geometry or footprint children that kipy cannot
+transform safely cause an error. The existing KiCad footprint rewrite
+warning (#569) applies even after readback, since IPC cannot verify fields
+absent from its messages.
+
+**Real KiCad validation.** Run the following with kicad-python 0.9.3 and
+a nightly that supports `api-server`. It starts a private server on a copy
+of the test board and sends commands through the Python worker.
+
+```sh
+KICAD_PLACEMENT_CLI=/path/to/kicad-cli pytest --no-cov -qs tests/test_real_ipc_placement.py
+```
+
+On Linux with 10.99.0 build `4fe1ca2060`, the two movers went from 90° to
+180° and −90° to 0°. Pad HPWL fell from 149.5 to 70.0 mm with no overlaps.
+Readback confirmed the pad coordinates, net membership, custom field, models,
+and unchanged locked and excluded parts. The board file stayed byte-identical.
+A separate PCB Editor run confirmed that one Undo restored both placements.
+
+**Offline validation.** `tests/test_suggest_placement.py` exercises the solver
+with plain Python data. `tests/test_ipc_placement.py` uses kipy messages and
+a mock editor for geometry, targeting, partial updates and commit failures.
 
 ### Board outlines and graphics
 
@@ -96,6 +136,11 @@ inspect the board before retrying.
   `F.Silkscreen` and `B.Silkscreen` as aliases for `F.SilkS` and `B.SilkS`.
   Custom layer names require board layer lookup support in kipy and KiCad.
   Unknown or disabled layers return an error before editing.
+- Text size and thickness use the position unit. For rotated text, the
+  handler verifies the serialized angle after commit using a separate
+  client with a 60-second timeout. Some KiCad builds report the requested
+  angle but save zero. If verification fails, the handler attempts to remove
+  the new text by UUID in a second undoable operation and reports the error.
   The drawing API requires the corresponding item types and transaction
   support in both kipy and KiCad. Older IPC versions may lack these.
 
@@ -168,6 +213,16 @@ library, which produces two library warnings for the generated footprints.
 - Begin transaction
 - Commit transaction (with description for undo)
 - Rollback transaction
+
+`route_differential_pair` creates two straight tracks in one IPC commit. Both
+nets must already exist. The Python handler defaults to F.Cu and a 0.2 mm
+edge gap. IPC cannot read the editor's current track width, so an omitted
+width uses 0.25 mm as in `route_trace`. SWIG uses the board setting.
+The tool rejects coordinates outside KiCad's range, including the offsets.
+With kicad-python 0.7 or newer it checks the two track IDs after commit.
+The reply keeps the requested nets in `diffPair` and adds `warnings` if KiCad
+reassigned a net or the check failed. The tracks have already been committed.
+The tool does not tune lengths, avoid obstacles or check clearance rules.
 
 ## Usage
 
@@ -277,10 +332,9 @@ KiCad has the board open without an `open_project`):
   SWIG, these commands and `is_dirty` connect to it first, as IPC-capable
   commands do.
 - a board **edit** with no IPC route is refused before it runs, so neither the
-  server's copy nor the file changes. The reply names the IPC-capable tool
-  that does the same job where there is one (`route_trace` for `route_differential_pair`); otherwise, to work on the
-  file, save the board, close it in KiCad and call `open_project`. A preview
-  (`dryRun`, or `suggest_placement` without `apply`) still runs, as a read.
+  server's copy nor the file changes. To work on the file, save the board,
+  close it in KiCad and call `open_project`. A preview with `dryRun` still
+  runs as a read.
 - a board **read** with no IPC route, exports included, still answers, and its
   `_backend_note` says it reflects the board file (or the server's copy of
   it), not the editor; `save_board` first includes the editor's changes.

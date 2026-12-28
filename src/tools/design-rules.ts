@@ -104,7 +104,7 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "assign_net_to_class",
-    "Assign a net to an existing net class to apply its specific design rules.",
+    "Assign a net to an existing class in file mode. KiCad 11 IPC cannot write membership; save and close the board first.",
     {
       net: z.string().describe("Name of the net"),
       netClass: z.string().describe("Name of the net class"),

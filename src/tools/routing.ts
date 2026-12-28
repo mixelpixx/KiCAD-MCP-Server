@@ -490,7 +490,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Create netclass tool
   server.tool(
     "create_netclass",
-    "Create a new net class with custom design rules, optionally assigning nets to it immediately.",
+    "Create or update a net class. Live IPC edits the open project; use save_project to persist it. Net assignments and microvia settings require file mode.",
     {
       name: z.string().describe("Net class name"),
       traceWidth: z.number().optional().describe("Default trace width in mm"),
@@ -501,10 +501,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
       uviaDrill: z.number().optional().describe("Micro via drill size in mm"),
       diffPairWidth: z.number().optional().describe("Differential pair trace width in mm"),
       diffPairGap: z.number().optional().describe("Differential pair gap in mm"),
-      nets: z
-        .array(z.string())
-        .optional()
-        .describe("Net names to assign to this class immediately"),
+      nets: z.array(z.string()).optional().describe("File mode only: nets to assign to this class"),
     },
     async (args: any) => {
       const result = await callKicadScript("create_netclass", args);
@@ -523,8 +520,14 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   server.tool(
     "set_net_color",
     "Set or clear a net's display color override (the PCB editor's 'Net colors' panel). " +
-      "Persisted to the project's net_settings.net_colors; does not affect routing or design rules.",
+      "File-only: close the target project first. Writes net_settings.net_colors, not class colors or routing rules.",
     {
+      boardPath: z
+        .string()
+        .optional()
+        .describe(
+          "Saved .kicad_pcb path; required without a loaded board. Does not switch projects.",
+        ),
       net: z.string().describe("Name of the net"),
       color: z
         .string()
@@ -635,7 +638,7 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
   // Copy routing pattern tool
   server.tool(
     "copy_routing_pattern",
-    "Copy routing pattern (traces and vias) from a group of source components to a matching group of target components. The offset is calculated automatically from the position difference between the first source and first target component. Useful for replicating routing between identical circuit blocks.",
+    "Translate routing between matching component groups. Live IPC matches numbered pads, checks DRC on a copy, and rejects unmapped copper. Matching tracks and vias already on the target nets are skipped. Selection covers entire source nets. Check warnings for incomplete connectivity checks. If committed is null, inspect KiCad before retrying. File mode does not remap nets or run DRC.",
     {
       sourceRefs: z
         .array(z.string())
@@ -646,8 +649,15 @@ export function registerRoutingTools(server: McpServer, callKicadScript: Functio
           "References of the target components in same order as sourceRefs (e.g. ['U2', 'R2', 'C2'])",
         ),
       includeVias: z.boolean().optional().describe("Also copy vias (default: true)"),
+      allowSharedNets: z
+        .boolean()
+        .optional()
+        .describe(
+          "Allow entire nets connected to pads outside sourceRefs, including power rails (default false)",
+        ),
       traceWidth: z
         .number()
+        .positive()
         .optional()
         .describe("Override trace width in mm (default: keep original width)"),
     },

@@ -77,13 +77,30 @@ class InvalidLayerError(IPCRequestError):
     """A layer name that does not fit the request (not copper, not a side, unknown)."""
 
 
+# KiCad's default display names that differ from the canonical name kipy's enum
+# is built from. KiCad 10.0.6+ resolves them itself through get_layer_by_name.
+_KICAD_DEFAULT_LAYER_NAMES = {
+    "F.Silkscreen": "F.SilkS",
+    "B.Silkscreen": "B.SilkS",
+    "F.Courtyard": "F.CrtYd",
+    "B.Courtyard": "B.CrtYd",
+    "F.Adhesive": "F.Adhes",
+    "B.Adhesive": "B.Adhes",
+    "User.Drawings": "Dwgs.User",
+    "User.Comments": "Cmts.User",
+    "User.Eco1": "Eco1.User",
+    "User.Eco2": "Eco2.User",
+}
+
+
 def _lookup_board_layer(board: Any, layer_name: str) -> int:
     """Resolve a layer name to kipy's BoardLayer value, or BL_UNDEFINED.
 
     ``board.get_layer_by_name`` also resolves the board's own names for its
     layers (e.g. "top_layer" on KiCad's pic_programmer demo), but only on
-    KiCad 10.0.6+. Older versions fall back to KiCad's canonical names, whose
-    kipy enum names follow them (In3.Cu -> BL_In3_Cu).
+    KiCad 10.0.6+. Older versions fall back to KiCad's default display names
+    (F.Silkscreen) and canonical names (F.SilkS), whose kipy enum names follow
+    the latter (In3.Cu -> BL_In3_Cu).
     """
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
@@ -94,15 +111,14 @@ def _lookup_board_layer(board: Any, layer_name: str) -> int:
             return int(layer)
     except Exception:
         pass
-    # Older kipy has no board lookup. KiCad displays SilkS as Silkscreen.
-    name = {"F.Silkscreen": "F.SilkS", "B.Silkscreen": "B.SilkS"}.get(name, name)
+    name = _KICAD_DEFAULT_LAYER_NAMES.get(name, name)
     enum_name = "BL_" + name.replace(".", "_")
     if enum_name in BoardLayer.keys():
         return int(BoardLayer.Value(enum_name))
     return int(BoardLayer.BL_UNDEFINED)
 
 
-def _copper_layer(board: Any, layer_name: str) -> int:
+def _copper_layer(board: Any, layer_name: str, *, require_enabled: bool = False) -> int:
     """BoardLayer value of an enabled copper layer, or raise InvalidLayerError."""
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
@@ -115,8 +131,10 @@ def _copper_layer(board: Any, layer_name: str) -> int:
     try:
         enabled = {int(lid) for lid in board.get_enabled_layers()}
     except Exception:
+        if require_enabled:
+            raise
         enabled = set()
-    if enabled and layer not in enabled:
+    if (enabled or require_enabled) and layer not in enabled:
         raise InvalidLayerError(f"Layer '{layer_name}' is not enabled on this board")
     return layer
 
@@ -663,6 +681,34 @@ class IPCBackend(KiCADBackend):
             raise ConnectionError("Not connected to KiCAD")
 
         return IPCBoardAPI(self._kicad, self._notify_change)
+
+
+def _check_text_rotation(board, uid: str, rotation: float) -> None:
+    # Some nightlies echo the requested angle over IPC but serialize it as zero.
+    import sexpdata
+    from utils.ipc_snapshot import board_as_string
+    from utils.sexpr_format import match_paren
+
+    # Avoid constructing a Python tree for the whole board just to read one label.
+    data = board_as_string(board)
+    # Searching is much faster than walking a large board one character at a time.
+    start = -1
+    while (start := data.find("(gr_text ", start + 1)) != -1:
+        end = match_paren(data, start)
+        if end == -1:
+            continue
+        if data.find(uid, start, end) == -1:
+            continue
+        item = sexpdata.loads(data[start : end + 1])
+        fields = {str(v[0]): v[1:] for v in item if isinstance(v, list)}
+        if fields.get("uuid") == [uid]:
+            at = fields["at"]
+            angle = at[2] if len(at) == 3 else 0
+            # KiCad writes ten significant digits.
+            if abs(math.remainder(angle - rotation, 360)) > 1e-6:
+                raise ValueError(f"KiCad serialized text rotation as {angle} instead of {rotation}")
+            return
+    raise RuntimeError("Cannot verify text rotation in the serialized board")
 
 
 class IPCBoardAPI(BoardAPI):
@@ -1657,6 +1703,114 @@ class IPCBoardAPI(BoardAPI):
             logger.error(f"Failed to delete component: {e}")
             return False
 
+    def add_differential_pair(
+        self,
+        positive: str,
+        negative: str,
+        start: Any,
+        end: Any,
+        layer: str,
+        width: Optional[float],
+        gap: Optional[float],
+    ) -> Dict[str, Any]:
+        """Create both members together, including net assignments, or drop the edit."""
+        from kipy.board_types import Track
+        from kipy.geometry import Vector2
+        from utils.differential_pair import pair_offset
+        from utils.geometry import nm, point_nm, unit_scale
+
+        board = self._get_board()
+        layer_id = _copper_layer(board, layer, require_enabled=True)
+        if positive == negative:
+            raise ValueError("positiveNet and negativeNet must be different")
+        nets = {net.name: net for net in board.get_nets()}
+        for name in (positive, negative):
+            if name not in nets:
+                raise ValueError(f"Net '{name}' not found")
+
+        def point(spec: Any) -> Tuple[int, int]:
+            if isinstance(spec, dict):
+                if "x" in spec and "y" in spec:
+                    return point_nm(spec, unit_scale(spec.get("unit", "mm")))
+                if "componentRef" in spec and "pad" in spec:
+                    ref = spec["componentRef"]
+                    for fp in board.get_footprints():
+                        if not fp.reference_field or fp.reference_field.text.value != ref:
+                            continue
+                        for pad in fp.definition.pads:
+                            if pad.number == str(spec["pad"]):
+                                return pad.position.x, pad.position.y
+                    raise ValueError(f"Pad {spec['pad']} not found on {ref}")
+            raise ValueError("startPos and endPos require x and y or componentRef and pad")
+
+        x, y = point(start)
+        u, v = point(end)
+        width_nm = nm(0.25 if width is None else width, MM_TO_NM, positive=True)
+        gap_nm = nm(0.2 if gap is None else gap, MM_TO_NM, positive=True)
+        ox, oy, length = pair_offset(u - x, v - y, width_nm, gap_nm)
+        # Both signs occur at each endpoint. Check the outermost coordinate
+        # on each axis before KiCad can narrow it to a signed 32-bit integer.
+        if max(max(abs(x), abs(u)) + abs(ox), max(abs(y), abs(v)) + abs(oy)) > 2_147_483_647:
+            raise ValueError(
+                "Differential pair offset puts a track outside KiCad's coordinate range"
+            )
+
+        tracks = []
+        for name, sign in ((positive, 1), (negative, -1)):
+            track = Track()
+            track.start = Vector2.from_xy(x + sign * ox, y + sign * oy)
+            track.end = Vector2.from_xy(u + sign * ox, v + sign * oy)
+            track.width = width_nm
+            track.layer = layer_id  # type: ignore[assignment]
+            track.net = nets[name]
+            tracks.append(track)
+
+        def endpoints(track: Track) -> Tuple[str, int, int, int, int]:
+            return track.net.name, track.start.x, track.start.y, track.end.x, track.end.y
+
+        expected = {endpoints(track) for track in tracks}
+        commit = board.begin_commit()
+        try:
+            created = board.create_items(tracks)
+            if len(created) != 2 or {endpoints(item) for item in created} != expected:
+                raise RuntimeError(
+                    "KiCad did not create both tracks with the requested endpoints and nets"
+                )
+            assigned = [(item.id, item.net.name) for item in created]
+            board.push_commit(commit, "Added differential pair traces")
+        except Exception:
+            board.drop_commit(commit)
+            raise
+
+        pair: Dict[str, Any] = {
+            "posNet": positive,
+            "negNet": negative,
+            "layer": layer,
+            "width": width_nm / MM_TO_NM,
+            "gap": gap_nm / MM_TO_NM,
+            "length": length / MM_TO_NM,
+        }
+
+        # Connectivity can change at push time. A read failure after a successful
+        # push must not look like a failed edit that the caller should repeat.
+        if hasattr(board, "get_items_by_id"):  # kicad-python >= 0.7
+            try:
+                saved = board.get_items_by_id([uid for uid, _ in assigned])
+                nets_by_id = {item.id.value: item.net.name for item in saved}
+                for uid, requested in assigned:
+                    actual = nets_by_id[uid.value]
+                    if actual != requested:
+                        pair.setdefault("warnings", []).append(
+                            f"KiCad changed the track net from {requested!r} to {actual!r} at commit. "
+                            "Check for overlapping copper."
+                        )
+            except Exception as e:
+                logger.warning("Could not verify committed differential pair nets: %s", e)
+                pair["warnings"] = [
+                    "Tracks were committed but their final nets could not be verified."
+                ]
+        return pair
+
     def add_track(
         self,
         start_x: float,
@@ -2197,21 +2351,24 @@ class IPCBoardAPI(BoardAPI):
         from kicad_api.outline import enabled_layer, transaction
         from kipy.board_types import BoardText
         from kipy.geometry import Vector2
-        from kipy.util.units import from_mm
         from utils.geometry import nm
 
         board = self._get_board()
 
-        # Create text
+        if not isinstance(text, str) or not text:
+            raise ValueError("Expected nonempty board text")
+        if not all(isinstance(flag, bool) for flag in (bold, italic, mirror)):
+            raise ValueError("bold, italic and mirror must be boolean")
         board_text = BoardText()
         board_text.value = text
-        board_text.position = Vector2.from_xy(from_mm(x), from_mm(y))
-        if not math.isfinite(rotation):
+        board_text.position = Vector2.from_xy(nm(x, MM_TO_NM), nm(y, MM_TO_NM))
+        if type(rotation) not in (int, float) or not math.isfinite(rotation):
             raise ValueError("Invalid text angle")
         board_text.attributes.angle = rotation
         side = nm(size, MM_TO_NM, positive=True)
         board_text.attributes.size = Vector2.from_xy(side, side)
-        board_text.attributes.stroke_width = nm(thickness, MM_TO_NM, positive=True)
+        stroke = nm(thickness, MM_TO_NM, positive=True)
+        board_text.attributes.stroke_width = stroke
         board_text.attributes.mirrored = mirror
         board_text.attributes.bold = bold
         board_text.attributes.italic = italic
@@ -2221,12 +2378,33 @@ class IPCBoardAPI(BoardAPI):
         # Add text with transaction
         with transaction(board, f"Added text: {text}"):
             (created,) = board.create_items(board_text)
+            attrs = created.attributes
             if (
                 not created.id.value
+                or created.value != text
                 or created.layer != board_text.layer
                 or created.position != board_text.position
+                or (attrs.size.x, attrs.size.y) != (side, side)
+                or attrs.stroke_width != stroke
+                or math.remainder(attrs.angle - rotation, 360) != 0
+                or (attrs.bold, attrs.italic, attrs.mirrored) != (bold, italic, mirror)
             ):
                 raise RuntimeError("KiCad returned a different text item")
+
+        # The serialized board only includes committed items.
+        if rotation % 360:
+            try:
+                _check_text_rotation(board, created.id.value, rotation)
+            except Exception as error:
+                from kicad_api.outline import delete_graphic
+
+                try:
+                    delete_graphic(board, {"uuid": created.id.value})
+                except Exception as cleanup:
+                    raise RuntimeError(
+                        f"{error}. Could not confirm removal of {created.id.value}: {cleanup}"
+                    ) from error
+                raise
 
         self._notify("text_added", {"text": text, "position": {"x": x, "y": y}, "layer": layer})
 

@@ -23,7 +23,7 @@ import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger("kicad_interface")
 
@@ -90,7 +90,9 @@ def require_unlocked_files(*targets: Path) -> None:
             raise ValueError(f"Close KiCad before editing: {target.name} has an editor lock")
 
 
-def write_project_json_atomic(path: str, data: Dict[str, Any]) -> None:
+def write_project_json_atomic(
+    path: str, data: Dict[str, Any], *, before_replace: Optional[Callable[[], None]] = None
+) -> None:
     directory = os.path.dirname(path) or "."
     fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".prosettings-", suffix=".kicad_pro")
     try:
@@ -102,6 +104,8 @@ def write_project_json_atomic(path: str, data: Dict[str, Any]) -> None:
             # KiCad's ordering with any restored keys appended.
             json.dump(data, handle, indent=2, ensure_ascii=False)
             handle.write("\n")
+        if before_replace is not None:
+            before_replace()
         os.replace(tmp_path, path)
     except Exception:
         try:

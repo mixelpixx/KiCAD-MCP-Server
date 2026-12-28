@@ -30,10 +30,23 @@ def _field(node, key):
     return child[1:]
 
 
-def test_nightly_outline(tmp_path, monkeypatch):
+def _connect(server):
     from kipy import KiCad
-    from kipy.board_types import BoardArc, BoardLayer
     from kipy.errors import ApiError, ConnectionError
+
+    client = KiCad(socket_path=server.socket_url)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            return client, client.get_board()
+        except (ApiError, ConnectionError):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+
+
+def test_nightly_outline(tmp_path, monkeypatch):
+    from kipy.board_types import BoardArc, BoardLayer
     from kipy.server import KiCadServer
 
     path = tmp_path / "outline.kicad_pcb"
@@ -79,16 +92,7 @@ def test_nightly_outline(tmp_path, monkeypatch):
         return sexpdata.loads(path.read_text())
 
     try:
-        client = KiCad(socket_path=server.socket_url)
-        deadline = time.monotonic() + 15
-        while True:
-            try:
-                board = client.get_board()
-                break
-            except (ApiError, ConnectionError):
-                if time.monotonic() > deadline:
-                    raise
-                time.sleep(0.1)
+        client, board = _connect(server)
         print(client.get_version())
         (silk,) = board.get_shapes()
         uid = silk.id.value
@@ -163,9 +167,9 @@ def test_nightly_outline(tmp_path, monkeypatch):
         (edited,) = [i for i in board.get_shapes() if i.id.value == uid]
         assert edited.layer == BoardLayer.BL_B_SilkS and edited.start == silk.start
         assert edited.attributes.stroke.width == 254000 and edited.end.x == 17780000
-        call("add_board_text", text="REV A", x=20, y=15, size=1.2, rotation=30, thickness=0.2)
+        call("add_board_text", text="REV A", x=20, y=15, size=1.2, thickness=0.2)
         (text,) = board.get_text()
-        assert text.attributes.size.x == 1200000 and text.attributes.angle == 30
+        assert text.attributes.size.x == 1200000 and text.attributes.stroke_width == 200000
         call("update_graphic", uuid=text.id.value, text="REV B")
         assert board.get_text()[0].value == "REV B"
         call("delete_graphic", uuid=text.id.value)
@@ -209,5 +213,57 @@ def test_nightly_outline(tmp_path, monkeypatch):
             assert str(pad[2]) == ("thru_hole" if x == 30 else "np_thru_hole")
             assert _field(pad, "layers") == (["*.Cu", "*.Mask"] if x == 30 else ["*.Mask"])
 
+    finally:
+        server.stop()
+
+
+def test_board_text_survives_reload(tmp_path):
+    from kicad_api.ipc_backend import IPCBoardAPI
+    from kicad_interface import KiCADInterface
+    from kipy.board_types import BoardLayer
+    from kipy.server import KiCadServer
+
+    path = tmp_path / "text.kicad_pcb"
+    path.write_text(BOARD)
+    server = KiCadServer(CLI, str(path))
+    try:
+        server.start()
+        client, board = _connect(server)
+        iface = KiCADInterface.__new__(KiCADInterface)
+        iface.ipc_board_api = IPCBoardAPI(client, lambda *_: None)
+        params = {
+            "text": "REV A",
+            "position": {"x": 800, "y": 600, "unit": "mil"},
+            "size": 50,
+            "thickness": 8,
+            "rotation": 30,
+            "style": "italic",
+            "mirror": True,
+            "layer": "B.SilkS",
+        }
+        result = iface._ipc_add_text(params)
+        if not result["success"]:
+            # Some KiCad 10.99 builds report 30 degrees but write zero.
+            assert result["message"] == "KiCad serialized text rotation as 0 instead of 30", result
+            assert not board.get_text()
+            params["rotation"] = 0
+            result = iface._ipc_add_text(params)
+        assert result["success"], result
+        board.save()
+    finally:
+        server.stop()
+
+    server = KiCadServer(CLI, str(path))
+    try:
+        server.start()
+        client, board = _connect(server)
+        (item,) = board.get_text()
+        assert item.value == "REV A" and item.layer == BoardLayer.BL_B_SilkS
+        assert (item.position.x, item.position.y) == (20320000, 15240000)
+        attrs = item.attributes
+        assert (attrs.size.x, attrs.size.y) == (1270000, 1270000)
+        assert attrs.stroke_width == 203200
+        assert attrs.angle == params["rotation"]
+        assert attrs.italic and attrs.mirrored and not attrs.bold
     finally:
         server.stop()

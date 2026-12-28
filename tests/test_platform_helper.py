@@ -289,6 +289,17 @@ class TestAddKicadToPythonPath:
         assert PlatformHelper.add_kicad_to_python_path() is False
         assert sys.path == ["/venv/site-packages"]
 
+    def test_warning_names_the_skipped_install_and_its_python(self, monkeypatch, tmp_path, caplog):
+        major, minor = sys.version_info[:2]
+        self._windows_install(monkeypatch, tmp_path, f"python{major}{minor + 1}.dll")
+
+        with caplog.at_level("WARNING"):
+            assert PlatformHelper.get_kicad_python_paths() == []
+
+        assert f"(Python {major}.{minor + 1})" in caplog.text
+        assert str(tmp_path) in caplog.text
+        assert f"this server runs on Python {major}.{minor}," in caplog.text
+
     def test_windows_install_with_unknown_python_is_added(self, monkeypatch, tmp_path):
         site_packages = self._windows_install(monkeypatch, tmp_path, None)
 
