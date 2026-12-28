@@ -307,3 +307,40 @@ def test_existing_delete_symbol_preserves_structure(tmp_path):
     assert '(symbol "C_100nF_0603"' not in content
     assert '(symbol "R_10K_0603"' in content  # other symbols remain
     assert content.count("(") == content.count(")")
+
+
+# ── list_libraries(search_paths) ─────────────────────────────────────
+
+
+def test_list_libraries_with_search_paths(tmp_path, monkeypatch):
+    """search_paths adds .pretty directories that are not in fp-lib-table."""
+    from commands.library import LibraryManager
+
+    extra_dir = tmp_path / "ExtraLib.pretty"
+    extra_dir.mkdir()
+    # A subdirectory without .pretty is not a library.
+    (tmp_path / "NoSuchLib").mkdir()
+
+    # Stub the global table so only our project-level state is visible.
+    monkeypatch.setattr(
+        "commands.library_tables.global_table_for_reading",
+        lambda _: None,
+    )
+
+    mgr = LibraryManager(project_path=tmp_path)
+
+    # Baseline: no libraries registered.
+    assert mgr.list_libraries() == []
+
+    # search_paths brings in ExtraLib.pretty (named by its directory stem).
+    result = mgr.list_libraries(search_paths=[str(extra_dir)])
+    assert result == ["ExtraLib"]
+
+    # A path that is not a directory logs and is skipped; the base list stays empty.
+    result2 = mgr.list_libraries(search_paths=[str(tmp_path / "nonexistent")])
+    assert result2 == []
+
+    # A .pretty dir already registered in libraries is not duplicated.
+    mgr.libraries["ExtraLib"] = str(extra_dir)
+    result3 = mgr.list_libraries(search_paths=[str(extra_dir)])
+    assert result3.count("ExtraLib") == 1

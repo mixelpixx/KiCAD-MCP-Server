@@ -157,6 +157,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`list_libraries` honours `search_paths`.** The Node tool declared an
+  optional `search_paths` parameter that the Python handler never read, so
+  extra footprint library folders were silently ignored. The handler now
+  forwards it (accepting the `searchPaths` spelling too) and
+  `LibraryManager.list_libraries()` reports `.pretty` directories found there.
 - **Newly added library symbols are found without a restart.** `search_symbols`,
   `list_library_symbols` and `get_symbol_info` kept the list from the first time a
   library was read, so a symbol added by KiCad or by a parts plugin stayed
