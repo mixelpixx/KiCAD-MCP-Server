@@ -20,7 +20,6 @@ import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import pcbnew
 import sexpdata
 from commands.library_schematic import LibraryManager as SchematicLibraryManager
 from commands.schematic import SchematicLoadError, SchematicManager
@@ -37,6 +36,13 @@ from utils.sexpr_format import escape_sexpr_string, unescape_sexpr_string
 from utils.skip_items import skip_items
 from utils.subprocess_flags import windows_no_console_flags
 from utils.symbol_instances import annotate_sheet, instance_report
+
+try:
+    import pcbnew
+except ImportError:
+    # KiCad 11 has no pcbnew. Only sync_schematic_to_board needs it; the other
+    # handlers edit the .kicad_sch file or run kicad-cli.
+    pcbnew = None
 
 logger = logging.getLogger("kicad_interface")
 

@@ -382,17 +382,16 @@ except Exception as e:
     print(json.dumps(error_response))
     sys.exit(1)
 
-# The legacy handler bundle imports pcbnew, including the schematic mixin.
-# IPC dispatch must be able to start without that bundle on KiCad 11.
+# The legacy handler bundle imports pcbnew. IPC dispatch must be able to start
+# without that bundle on KiCad 11. The schematic mixin loads without pcbnew.
 from commands.board.origin import BoardOriginCommands
 from commands.board.outline import TEXT_STYLES
 from commands.net_color import set_color
 from commands.schematic import SchematicLoadError, SchematicManager
+from commands.schematic_handlers import SchematicHandlersMixin
 from utils.geometry import requested_position
 
-if IPC_ONLY:
-    SchematicHandlersMixin = object  # type: ignore[misc,assignment]
-else:
+if not IPC_ONLY:
     try:
         logger.info("Importing command handlers...")
         from commands.add_library_symbol_property import add_library_symbol_property
@@ -436,7 +435,6 @@ else:
         from commands.schematic_batch import SchematicBatchCommands
         from commands.schematic_declutter import SchematicDeclutterCommands
         from commands.schematic_field_layout import SchematicFieldLayoutCommands
-        from commands.schematic_handlers import SchematicHandlersMixin
         from commands.schematic_hierarchy import SchematicHierarchyCommands
         from commands.schematic_lint import SchematicLintCommands
         from commands.schematic_rectangles import (
@@ -520,6 +518,8 @@ class KiCADInterface(SchematicHandlersMixin):
             )
             for name in self.OUTLINE_COMMANDS:
                 self.command_routes[name] = getattr(self, self.IPC_CAPABLE_COMMANDS[name])
+            for name in self.SCHEMATIC_FILE_COMMANDS:
+                self.command_routes[name] = getattr(self, f"_handle_{name}")
             return
 
         logger.info("Initializing command handlers...")
@@ -884,6 +884,45 @@ class KiCADInterface(SchematicHandlersMixin):
         }
 
         logger.info(f"KiCAD interface initialized (backend: {'IPC' if self.use_ipc else 'SWIG'})")
+
+    # Schematic commands that need neither pcbnew nor an open board, so they also
+    # work in IPC-only mode (KiCad 11). Handled by SchematicHandlersMixin.
+    SCHEMATIC_FILE_COMMANDS = {
+        "create_schematic",
+        "add_schematic_component",
+        "delete_schematic_component",
+        "edit_schematic_component",
+        "set_schematic_component_property",
+        "remove_schematic_component_property",
+        "get_schematic_component",
+        "add_schematic_wire",
+        "add_schematic_net_label",
+        "get_schematic_pin_locations",
+        "get_wire_connections",
+        "get_schematic_view",
+        "list_schematic_components",
+        "list_schematic_nets",
+        "list_schematic_wires",
+        "list_schematic_labels",
+        "move_schematic_component",
+        "rotate_schematic_component",
+        "annotate_schematic",
+        "delete_schematic_wire",
+        "delete_schematic_net_label",
+        "move_schematic_net_label",
+        "export_schematic_pdf",
+        "export_schematic_svg",
+        "find_wires_crossing_symbols",
+        "find_orphaned_wires",
+        "list_floating_labels",
+        "snap_to_grid",
+        "lint_offgrid",
+        "add_schematic_hierarchical_label",
+        "add_schematic_text",
+        "list_schematic_texts",
+        "set_schematic_paper",
+        "add_sheet_pin",
+    }
 
     # Commands that can be handled via IPC for real-time updates
     OUTLINE_COMMANDS = {
@@ -1425,6 +1464,9 @@ class KiCADInterface(SchematicHandlersMixin):
 
         if command in self.IPC_DIRECT_COMMANDS:
             return "ipc" if self.use_ipc else "unavailable"
+
+        if IPC_ONLY and command in self.SCHEMATIC_FILE_COMMANDS:
+            return "file"
 
         # Wrapper commands such as save_board/save_as may deliberately route
         # through handle_command("save_project", ...). Preserve the backend

@@ -523,9 +523,9 @@ DOCTYPE_SCHEMATIC = 1
 
 
 class _FakeDoc:
-    def __init__(self, board_filename, project_path):
+    def __init__(self, board_filename, project_path, project_name=""):
         self.board_filename = board_filename
-        self.project = types.SimpleNamespace(path=project_path)
+        self.project = types.SimpleNamespace(path=project_path, name=project_name)
 
 
 class _FakeKiCad:
@@ -571,6 +571,16 @@ def test_get_open_schematics_with_project_path(monkeypatch):
 
     assert backend.get_open_schematics() == [
         _open("proj.kicad_sch", os.path.join(project_dir, "proj.kicad_sch"))
+    ]
+
+
+def test_get_open_schematics_without_file_name(monkeypatch):
+    """KiCad 11.0.0-rc1 reports the project name and path, but no file name."""
+    project_dir = os.path.join("home", "u", "proj")
+    backend = _backend_with(monkeypatch, [_FakeDoc("", project_dir, "board")])
+
+    assert backend.get_open_schematics() == [
+        _open("board.kicad_sch", os.path.join(project_dir, "board.kicad_sch"))
     ]
 
 
