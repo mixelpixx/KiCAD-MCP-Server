@@ -59,3 +59,19 @@ def test_ipc_only_startup(mode, missing):
     assert board["boardInfo"]["size"]["width"] == 50
     assert not refused["success"]
     assert "create_project" in refused["message"] and "SWIG" in refused["message"]
+
+
+def test_ipc_only_lists_edit_component():
+    proc = subprocess.run(
+        [sys.executable, "-c", _WORKER, "pcbnew"],
+        cwd=Path(__file__).resolve().parents[1] / "python",
+        env=dict(os.environ, KICAD_BACKEND="ipc"),
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n",
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    reply = json.loads(proc.stdout.splitlines()[-1])
+    (tool,) = [t for t in reply["result"]["tools"] if t["name"] == "edit_component"]
+    assert {"reference", "newReference", "value"} <= tool["inputSchema"]["properties"].keys()

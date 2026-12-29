@@ -62,6 +62,7 @@ The following MCP commands have IPC handlers:
 | `get_layer_list`           | `_ipc_get_layer_list`           | Implemented          |
 | `place_component`          | `_ipc_place_component`          | Implemented (IPC 11) |
 | `move_component`           | `_ipc_move_component`           | Implemented          |
+| `edit_component`           | `_ipc_edit_component`           | Reference and value  |
 | `suggest_placement`        | `_ipc_suggest_placement`        | Implemented          |
 | `batch_move_components`    | `_ipc_batch_move_components`    | Implemented          |
 | `rotate_component`         | `_ipc_rotate_component`         | Implemented          |
@@ -179,6 +180,8 @@ library, which produces two library warnings for the generated footprints.
 - Add mounting holes
 
 **Component Operations:**
+
+`edit_component` changes `newReference` and/or `value` on the PCB, not the schematic. Live edits update only the fields in one transaction. Use `save_project` to persist them. Footprint swaps require file mode; a mixed live request is rejected before either field is changed. If `committed` is `null`, inspect the editor before retrying: seeing the requested fields does not prove that the transaction closed.
 
 - List all components
 - Place a library component in one unsaved IPC transaction (KiCad 11 CLI required)
