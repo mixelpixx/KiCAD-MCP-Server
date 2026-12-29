@@ -162,6 +162,14 @@ All notable changes to the KiCAD MCP Server project are documented here.
   extra footprint library folders were silently ignored. The handler now
   forwards it (accepting the `searchPaths` spelling too) and
   `LibraryManager.list_libraries()` reports `.pretty` directories found there.
+
+- **`edit_footprint_pad` changes only the pad it is asked to.** In a footprint
+  that keeps each pad on one line, as KiCad 7 writes them, a new position, size
+  or drill also went to the next pad: moving pad 1 put pad 2 on the same spot.
+  Adding a drill to such a pad left a file KiCad could not load.
+- **`delete_symbol` removes only the named symbol when symbols are on one line.**
+  It could delete the next symbol too, or delete nothing and still report success.
+  `create_symbol` with `overwrite` had the same problem.
 - **Newly added library symbols are found without a restart.** `search_symbols`,
   `list_library_symbols` and `get_symbol_info` kept the list from the first time a
   library was read, so a symbol added by KiCad or by a parts plugin stayed
