@@ -60,7 +60,7 @@ The following MCP commands have IPC handlers:
 | `delete_graphic`           | `_ipc_delete_graphic`           | Implemented          |
 | `add_mounting_hole`        | `_ipc_add_mounting_hole`        | Implemented          |
 | `get_layer_list`           | `_ipc_get_layer_list`           | Implemented          |
-| `place_component`          | `_ipc_place_component`          | Implemented (hybrid) |
+| `place_component`          | `_ipc_place_component`          | Implemented (IPC 11) |
 | `move_component`           | `_ipc_move_component`           | Implemented          |
 | `suggest_placement`        | `_ipc_suggest_placement`        | Implemented          |
 | `batch_move_components`    | `_ipc_batch_move_components`    | Implemented          |
@@ -181,7 +181,7 @@ library, which produces two library warnings for the generated footprints.
 **Component Operations:**
 
 - List all components
-- Place component (hybrid: SWIG for library loading, IPC for placement)
+- Place a library component in one unsaved IPC transaction (KiCad 11 CLI required)
 - Move component
 - Rotate component
 - Delete component
@@ -387,7 +387,7 @@ Run the test script to verify IPC functionality:
 
 1. **KiCAD must be running**: Unlike SWIG, IPC requires KiCAD to be open
 2. **Project creation**: Not supported via IPC, uses file system
-3. **Footprint library access**: Uses hybrid approach (SWIG loads from library, IPC places)
+3. **Footprint library access**: `place_component` accepts `componentId` or `footprint` and either `position` or flat `x`/`y` (`mm`, `inch`, `mil`). Use `Library:Footprint` to disambiguate local modules. A private KiCad 11 `kicad-cli api-server` loads the versioned `.kicad_mod` and flips back-side templates before placement. Missing libraries fail without creating placeholders. KiCad 10 users without this CLI can still use the SWIG file backend with the PCB closed. Live placement never saves or reloads the board. If verification fails after a commit, inspect the editor before retrying.
 4. **Delete trace**: Falls back to SWIG (IPC API doesn't support direct deletion)
 5. **Reconnect still requires IPC prerequisites**: Runtime reconnect only
    succeeds when KiCAD is running with IPC enabled and a board is available

@@ -24,21 +24,27 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
   // ------------------------------------------------------
   server.tool(
     "place_component",
-    "Place a footprint component onto the PCB at the specified position. Optionally set reference, value, footprint, rotation and layer.",
+    "Place a library footprint using componentId or footprint, and position or flat x/y (default mm). Live placement requires a local library and KiCad 11 CLI; save explicitly.",
     {
       componentId: z
         .string()
-        .describe("Identifier for the component to place (e.g., 'R_0603_10k')"),
+        .min(1)
+        .optional()
+        .describe("Library:Footprint or an unambiguous footprint name"),
       position: z
         .object({
           x: z.number().describe("X coordinate"),
           y: z.number().describe("Y coordinate"),
-          unit: z.enum(["mm", "inch", "mil"]).describe("Unit of measurement"),
+          unit: z.enum(["mm", "inch", "mil"]).optional().describe("Default mm"),
         })
+        .optional()
         .describe("Position coordinates and unit"),
+      x: z.number().optional(),
+      y: z.number().optional(),
+      unit: z.enum(["mm", "inch", "mil"]).optional().describe("Unit for flat x/y, default mm"),
       reference: z.string().optional().describe("Optional desired reference (e.g., 'R5')"),
       value: z.string().optional().describe("Optional component value (e.g., '10k')"),
-      footprint: z.string().optional().describe("Optional specific footprint name"),
+      footprint: z.string().min(1).optional().describe("Alias for componentId"),
       rotation: z.number().optional().describe("Optional rotation in degrees"),
       layer: z
         .string()
@@ -49,24 +55,25 @@ export function registerComponentTools(server: McpServer, callKicadScript: Comma
       boardPath: z
         .string()
         .optional()
-        .describe(
-          "Path to the .kicad_pcb file – required when using project-local footprint libraries",
-        ),
+        .describe("Target PCB path. In live mode this must match the open board."),
     },
-    async ({ componentId, position, reference, value, footprint, rotation, layer, boardPath }) => {
-      logger.debug(
-        `Placing component: ${componentId} at ${position.x},${position.y} ${position.unit}`,
-      );
-      const result = await callKicadScript("place_component", {
-        componentId,
-        position,
-        reference,
-        value,
-        footprint,
-        rotation,
-        layer,
-        boardPath,
-      });
+    async (args) => {
+      const { componentId, footprint, position, x, y, unit } = args;
+      if (
+        (!componentId && !footprint) ||
+        (componentId && footprint && componentId !== footprint) ||
+        (position
+          ? x !== undefined || y !== undefined || unit !== undefined
+          : x === undefined || y === undefined)
+      ) {
+        return {
+          isError: true,
+          content: [
+            { type: "text", text: "Use componentId or footprint and either position or flat x/y." },
+          ],
+        };
+      }
+      const result = await callKicadScript("place_component", args);
 
       return {
         content: [

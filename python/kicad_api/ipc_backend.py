@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from kicad_api.base import APINotAvailableError, BoardAPI, ConnectionError, KiCADBackend
-from utils.project_settings_guard import preserve_project_settings
 from utils.trace import check_trace_point
 
 logger = logging.getLogger(__name__)
@@ -1215,51 +1214,24 @@ class IPCBoardAPI(BoardAPI):
         layer: str = "F.Cu",
         value: str = "",
     ) -> bool:
-        """
-        Place a component on the board.
+        """Place a real library footprint in one unsaved editor transaction."""
+        from commands.ipc_place import place_live
 
-        The component appears immediately in the KiCAD UI.
-
-        This method uses a hybrid approach:
-        1. Load the footprint definition from the library using pcbnew (SWIG)
-        2. Place it on the board via IPC for real-time UI updates
-
-        Args:
-            reference: Component reference designator (e.g., "R1", "U1")
-            footprint: Footprint path in format "Library:FootprintName" or just "FootprintName"
-            x: X position in mm
-            y: Y position in mm
-            rotation: Rotation angle in degrees
-            layer: "F.Cu" or "B.Cu", or the board's own name for either
-            value: Component value (optional)
-
-        Raises InvalidLayerError, before anything is placed, for any other layer.
-        """
-        # The board may have renamed its copper layers, so resolve the side
-        # first and hand the canonical name to the placement helpers.
-        layer = "B.Cu" if _footprint_side_is_back(self._get_board(), layer) else "F.Cu"
-        try:
-            # First, try to load the footprint from library using pcbnew SWIG
-            loaded_fp = self._load_footprint_from_library(footprint)
-
-            if loaded_fp:
-                # We have the footprint from the library - place it via SWIG
-                # then sync to IPC for UI update
-                return self._place_loaded_footprint(
-                    loaded_fp, reference, x, y, rotation, layer, value
-                )
-            else:
-                # Fallback: Create a basic placeholder footprint via IPC
-                logger.warning(
-                    f"Could not load footprint '{footprint}' from library, creating placeholder"
-                )
-                return self._place_placeholder_footprint(
-                    reference, footprint, x, y, rotation, layer, value
-                )
-
-        except Exception as e:
-            logger.error(f"Failed to place component: {e}")
-            return False
+        board = self._get_board()
+        back = _footprint_side_is_back(board, layer)
+        placed = place_live(self._kicad, board, footprint, reference, value, x, y, rotation, back)
+        self._notify(
+            "component_placed",
+            {
+                "reference": placed.reference_field.text.value,
+                "footprint": str(placed.definition.id),
+                "position": {"x": x, "y": y},
+                "rotation": rotation,
+                "layer": "B.Cu" if back else "F.Cu",
+                "loaded_from_library": True,
+            },
+        )
+        return True
 
     def _board_file_path(self) -> Optional[str]:
         """Absolute path of the board this API is bound to, or None.
@@ -1278,208 +1250,6 @@ class IPCBoardAPI(BoardAPI):
         if not name:
             return None
         return os.path.join(root, name) if root else name
-
-    def _load_footprint_from_library(self, footprint_path: str) -> Any:
-        """
-        Load a footprint from the library using pcbnew SWIG API.
-
-        The library is resolved through the same fp-lib-table parsing the SWIG
-        path uses (``commands.library.LibraryManager``: the global table plus the
-        bound project's own table), then loaded with ``FootprintLoad(path, name)``.
-        The previous lookup went through ``pcbnew.GetGlobalFootprintLib()``, which
-        KiCad 10 removed, so every call raised AttributeError and place_component
-        quietly fell back to a placeholder footprint (#378).
-
-        Args:
-            footprint_path: Either "Library:FootprintName" or just "FootprintName"
-
-        Returns:
-            pcbnew.FOOTPRINT object or None if not found
-        """
-        try:
-            import pcbnew
-            from commands.library import LibraryManager
-        except ImportError:
-            logger.warning("pcbnew not available - cannot load footprints from library")
-            return None
-
-        try:
-            board_path = self._board_file_path()
-            project_dir = Path(board_path).parent if board_path else None
-            found = LibraryManager(project_dir).find_footprint(footprint_path)
-            if not found:
-                logger.warning(f"Footprint '{footprint_path}' not found in any library")
-                return None
-            library_path, fp_name = found
-            loaded_fp = pcbnew.FootprintLoad(library_path, fp_name)
-            if not loaded_fp:
-                logger.warning(f"FootprintLoad returned nothing for '{fp_name}' in {library_path}")
-                return None
-            logger.info(f"Loaded footprint '{fp_name}' from {library_path}")
-            return loaded_fp
-        except Exception as e:
-            logger.error(f"Error loading footprint from library: {e}")
-            return None
-
-    def _place_loaded_footprint(
-        self,
-        loaded_fp: Any,
-        reference: str,
-        x: float,
-        y: float,
-        rotation: float,
-        layer: str,
-        value: str,
-    ) -> bool:
-        """
-        Place a loaded pcbnew footprint onto the board.
-
-        Uses SWIG to add the footprint, then notifies for IPC sync.
-        """
-        try:
-            import pcbnew
-
-            board = self._get_board()
-
-            # The board file behind the live document. This used to call
-            # get_open_documents() without a document type, which kipy rejects
-            # with a TypeError, so the path was never found and placement fell
-            # through to pcbnew.GetBoard() -- None outside KiCad's own process --
-            # and from there to a placeholder footprint (#378).
-            board_path = self._board_file_path()
-
-            if board_path and os.path.exists(board_path):
-                # Load board via pcbnew
-                pcb_board = pcbnew.LoadBoard(board_path)
-            else:
-                # Try to get from pcbnew directly
-                pcb_board = pcbnew.GetBoard()
-
-            if not pcb_board:
-                logger.error("Could not get pcbnew board instance")
-                return self._place_placeholder_footprint(
-                    reference, "", x, y, rotation, layer, value
-                )
-
-            # Set footprint position and properties
-            scale = MM_TO_NM
-            loaded_fp.SetPosition(pcbnew.VECTOR2I(int(x * scale), int(y * scale)))
-            loaded_fp.SetOrientationDegrees(rotation)
-
-            # Set reference if provided; otherwise keep the library's own
-            if reference:
-                loaded_fp.SetReference(reference)
-
-            # Set value if provided
-            if value:
-                loaded_fp.SetValue(value)
-
-            # Set layer (flip if bottom)
-            if layer == "B.Cu":
-                if not loaded_fp.IsFlipped():
-                    loaded_fp.Flip(loaded_fp.GetPosition(), False)
-
-            # Add to board
-            pcb_board.Add(loaded_fp)
-
-            # Save the board so IPC can see the changes
-            with preserve_project_settings(board_path):
-                pcbnew.SaveBoard(board_path, pcb_board)
-
-            # Refresh IPC view
-            try:
-                board.revert()  # Reload from disk to sync IPC
-            except Exception as e:
-                logger.debug(f"Could not refresh IPC board: {e}")
-
-            self._notify(
-                "component_placed",
-                {
-                    "reference": reference,
-                    "footprint": loaded_fp.GetFPIDAsString(),
-                    "position": {"x": x, "y": y},
-                    "rotation": rotation,
-                    "layer": layer,
-                    "loaded_from_library": True,
-                },
-            )
-
-            logger.info(
-                f"Placed component {reference} ({loaded_fp.GetFPIDAsString()}) at ({x}, {y}) mm"
-            )
-            return True
-
-        except Exception as e:
-            logger.error(f"Error placing loaded footprint: {e}")
-            # Fall back to placeholder
-            return self._place_placeholder_footprint(reference, "", x, y, rotation, layer, value)
-
-    def _place_placeholder_footprint(
-        self,
-        reference: str,
-        footprint: str,
-        x: float,
-        y: float,
-        rotation: float,
-        layer: str,
-        value: str,
-    ) -> bool:
-        """
-        Place a placeholder footprint when library loading fails.
-
-        Creates a basic footprint via IPC with just reference/value fields.
-        """
-        try:
-            from kipy.board_types import FootprintInstance
-            from kipy.geometry import Angle, Vector2
-            from kipy.proto.board.board_types_pb2 import BoardLayer
-            from kipy.util.units import from_mm
-
-            board = self._get_board()
-
-            # A footprint on a board is a FootprintInstance; kipy's Footprint is the
-            # library definition and has no reference or value field, so this
-            # path always failed with AttributeError.
-            fp = FootprintInstance()
-            fp.position = Vector2.from_xy(from_mm(x), from_mm(y))
-            fp.orientation = Angle.from_degrees(rotation)
-
-            # Set layer
-            if layer == "B.Cu":
-                fp.layer = BoardLayer.BL_B_Cu
-            else:
-                fp.layer = BoardLayer.BL_F_Cu
-
-            # Set reference and value
-            if fp.reference_field:
-                fp.reference_field.text.value = reference
-            if fp.value_field:
-                fp.value_field.text.value = value if value else footprint
-
-            # Begin transaction
-            commit = board.begin_commit()
-            board.create_items(fp)
-            board.push_commit(commit, f"Placed component {reference}")
-
-            self._notify(
-                "component_placed",
-                {
-                    "reference": reference,
-                    "footprint": footprint,
-                    "position": {"x": x, "y": y},
-                    "rotation": rotation,
-                    "layer": layer,
-                    "loaded_from_library": False,
-                    "is_placeholder": True,
-                },
-            )
-
-            logger.info(f"Placed placeholder component {reference} at ({x}, {y}) mm")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to place placeholder component: {e}")
-            return False
 
     def move_component(
         self,

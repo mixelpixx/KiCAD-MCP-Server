@@ -1576,6 +1576,15 @@ class KiCADInterface(SchematicHandlersMixin):
                 ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
             if (
+                command == "place_component"
+                and not ipc_can_serve
+                and (
+                    getattr(self, "session_backend", None) == "ipc"
+                    or (self.use_ipc and self._session_allows_ipc())
+                )
+            ):
+                return {"success": False, "message": "Live PCB unavailable; nothing placed"}
+            if (
                 command == "create_netclass"
                 and self._session_allows_ipc()
                 and self.use_ipc
@@ -2614,7 +2623,7 @@ class KiCADInterface(SchematicHandlersMixin):
     # was accepted and then ignored: with nothing loaded, autoroute refused with
     # "No board is loaded" even though boardPath was given, and with a different
     # board loaded it routed that board and saved it over boardPath.
-    _BOARD_PATH_COMMANDS = {"autoroute", "export_dsn", "import_ses"}
+    _BOARD_PATH_COMMANDS = {"autoroute", "export_dsn", "import_ses", "place_component"}
 
     def _load_board_named_by_params(
         self, command: str, params: Dict[str, Any]
@@ -3275,40 +3284,14 @@ class KiCADInterface(SchematicHandlersMixin):
         return result
 
     def _handle_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Place a component on the PCB, with project-local fp-lib-table support.
-        If boardPath is given and differs from the currently loaded board, the
-        board is reloaded from boardPath before placing — prevents silent failures
-        when Claude provides a boardPath that was not yet loaded.
-        """
-        from pathlib import Path
-
+        """The dispatcher switches file boards through _load_board_named_by_params."""
         board_path = params.get("boardPath")
         if board_path:
-            board_path_norm = str(Path(board_path).resolve())
-            current_board_file = str(Path(self.board.GetFileName()).resolve()) if self.board else ""
-            if board_path_norm != current_board_file:
-                logger.info(f"boardPath differs from current board — reloading: {board_path}")
-                reloaded = self._safe_load_board(board_path)
-                if reloaded is None:
-                    return {
-                        "success": False,
-                        "message": f"Could not load board from boardPath: {board_path}",
-                        "errorDetails": (
-                            "pcbnew.LoadBoard failed or returned a dehydrated "
-                            "SWIG proxy that could not be recovered"
-                        ),
-                    }
-                self.board = reloaded
-                self._update_command_handlers()
-                logger.info("Board reloaded from boardPath")
-
-            project_path = Path(board_path).parent
-            current_lib = getattr(self.component_commands, "library_manager", None)
-            if getattr(current_lib, "project_path", None) != project_path:
-                self._current_project_path = project_path
-                local_lib = FootprintLibraryManager(project_path=project_path)
-                self.component_commands = ComponentCommands(self.board, local_lib)
-                logger.info(f"Reloaded FootprintLibraryManager with project_path={project_path}")
+            if self._normalize_board_path(board_path) != self._normalize_board_path(
+                self._current_board_path()
+            ):
+                return {"success": False, "message": "Placement target differs from loaded PCB"}
+            self._refresh_project_context_for_board(board_path)
 
         return self.component_commands.place_component(params)
 
@@ -7163,12 +7146,22 @@ print("ok")
 
     def _ipc_place_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for place_component - places component with real-time UI update"""
+        from commands.ipc_place import PlacementUncertain
+        from utils.geometry import placement_position
+
         try:
-            # componentId is the footprint to load (zod schema); the JSON-RPC
-            # schema calls it footprint. Neither is a reference designator.
             reference = params.get("reference") or ""
             footprint = params.get("footprint") or params.get("componentId") or ""
-            position = requested_position(params)
+            position = placement_position(params)
+            targets = [
+                getattr(self, "session_board_path", None),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ]
+            if any(targets):
+                path = self._normalize_board_path(self.ipc_board_api._board_file_path())
+                if not path or any(self._normalize_board_path(t) != path for t in targets if t):
+                    raise ValueError("Placement target does not match the live PCB")
             if not footprint or position is None:
                 return {
                     "success": False,
@@ -7217,6 +7210,8 @@ print("ok")
                     "layer": layer,
                 },
             }
+        except PlacementUncertain as exc:
+            return {"success": False, "message": str(exc), "committed": exc.committed}
         except Exception as e:
             logger.error(f"IPC place_component error: {e}")
             return {"success": False, "message": str(e)}
