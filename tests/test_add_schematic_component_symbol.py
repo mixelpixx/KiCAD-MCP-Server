@@ -27,7 +27,10 @@ def _run_add(tmp_path: Path, params: dict) -> tuple[dict, MagicMock]:
         patch("commands.dynamic_symbol_loader.DynamicSymbolLoader", return_value=loader),
         patch(
             "commands.schematic_handlers.resolve_placement_reference",
-            return_value=(params.get("reference") or params.get("component", {}).get("reference", "R1"), None),
+            return_value=(
+                params.get("reference") or params.get("component", {}).get("reference", "R1"),
+                None,
+            ),
         ),
         patch("commands.schematic_handlers.instance_report", return_value={}),
     ):
