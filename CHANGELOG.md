@@ -142,6 +142,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   Boards in KiCad 9's net-code format and KiCad 10's net-by-name format are
   both read; KiCad 5 boards are refused with an error (#681).
 
+- **Live library footprint placement (#681).** `place_component` places a real
+  library footprint on the board open in KiCad 11 over IPC, without reloading
+  the board, taking `componentId` or `footprint` and either `position` or flat
+  `x`/`y`. A missing footprint fails without leaving a placeholder, and live
+  placement needs a local library and the KiCad 11 CLI. Save explicitly.
+
+- **Live reference and value edits (#681).** `edit_component` changes a
+  footprint's reference and value in one unsaved live edit over IPC, without
+  rewriting the footprint: pads, 3D models, position and orientation are left
+  untouched. Footprint replacement still requires file mode, and the schematic
+  is not updated.
+
 ### New Tools
 
 - **`create_footprint_from_image`** converts a PNG or JPEG logo into a reusable
@@ -156,6 +168,16 @@ All notable changes to the KiCAD MCP Server project are documented here.
   - The KiCad round-trip test finds the footprint inside the `kicad_footprint_lib` container that KiCad 10.99's `fp upgrade` writes.
 
 ### Bug Fixes
+
+- **`KICAD_BACKEND=ipc` skips the `pcbnew` prerequisite check (#681).** The
+  server no longer blocks startup on a missing `pcbnew` import when the IPC
+  backend is selected, so it runs on a KiCad 11 install without SWIG.
+
+- **`add_schematic_component` accepts a flat `symbol` parameter (#766).** The
+  tool declared a top-level `symbol` (with `x`/`y`) that the handler ignored
+  unless it was wrapped in `component`. The handler now builds the component
+  from the flat parameters, with `Lib:Name` or a bare name defaulting to
+  the `Device` library.
 
 - **`list_libraries` honours `search_paths`.** The Node tool declared an
   optional `search_paths` parameter that the Python handler never read, so
