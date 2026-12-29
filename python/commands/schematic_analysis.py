@@ -922,17 +922,18 @@ def find_wires_crossing_symbols(schematic_path: Path) -> List[Dict[str, Any]]:
 
 def find_pins_on_wire_interiors(schematic_path: Path) -> List[Dict[str, Any]]:
     """
-    Find symbol pins drawn on the interior of a wire segment without being connected to it.
+    Find symbol pins drawn on the interior of a wire segment with no junction on the pin.
 
-    KiCad joins a pin to a wire only where the wire ends, or where a junction sits
-    on the pin. A wire drawn straight through a pin leaves the pin unconnected,
-    but the drawing reads as if it were on the wire's net (#522).
+    Whether KiCad joins such a pin to the wire depends on the version. KiCad 10
+    joins them only where the wire ends or where a junction sits on the pin, so the
+    drawing reads as if the pin were on the wire's net when it is not (#522).
+    KiCad 11 (checked with 11.0.0-rc1) joins them without a junction.
 
     A pin is reported for each wire whose interior it lies on, unless a junction
     sits on it. A wire that ends at the pin can't have it on its interior, so it is
     never reported for that wire. Another wire ending there, a label, a no-connect
-    flag or another pin at that point joins the pin but does not split the wire, so
-    they don't count (kicad-cli 10.0.7 netlists in #522 and #533). Power symbols are
+    flag or another pin at that point joins the pin but does not split the wire in
+    KiCad 10, so they don't count (kicad-cli 10.0.7 netlists in #522 and #533). Power symbols are
     included; template symbols are not.
 
     Uses exact KiCad IU matching, like find_orphaned_wires.

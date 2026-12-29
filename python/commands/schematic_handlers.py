@@ -4391,7 +4391,8 @@ class SchematicHandlersMixin:
                 "pinsOnWireInteriorCount": len(pins_on_wire),
                 "message": (
                     f"Found {len(result)} wire(s) crossing symbols and "
-                    f"{len(pins_on_wire)} pin(s) on a wire's interior, not connected to it"
+                    f"{len(pins_on_wire)} pin(s) on a wire's interior without a junction "
+                    "(KiCad 10 leaves them unconnected, KiCad 11 connects them)"
                 ),
             }
         except Exception as e:

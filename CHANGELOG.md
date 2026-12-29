@@ -157,6 +157,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`find_wires_crossing_symbols` no longer tells KiCad 11 users that a connected
+  pin is unconnected.** KiCad 11 (checked with 11.0.0-rc1) joins a pin to a wire that
+  runs through it without a junction; KiCad 10 does not. The pins are still listed
+  under `pinsOnWireInterior`, and the text now says what each version does.
 - **Newly added library symbols are found without a restart.** `search_symbols`,
   `list_library_symbols` and `get_symbol_info` kept the list from the first time a
   library was read, so a symbol added by KiCad or by a parts plugin stayed
