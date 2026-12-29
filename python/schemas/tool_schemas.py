@@ -3419,9 +3419,10 @@ SCHEMATIC_TOOLS = [
             "unacceptable in schematics — they indicate routing mistakes where a wire was drawn across "
             "a component instead of around it. "
             "Also lists, under pinsOnWireInterior (with pinsOnWireInteriorCount), every symbol pin, "
-            "power pins included, that lies on the middle of a wire without being connected to it: "
-            "KiCad joins a pin to a wire only where the wire ends or where a junction sits on the pin, "
-            "so a label there does not connect it to the wire. collisions and count are unchanged."
+            "power pins included, that lies on the middle of a wire without a junction on the pin: "
+            "KiCad 10 leaves such a pin unconnected, even with a label there, while KiCad 11 connects "
+            "it to the wire. Add a junction if they should connect, or move the wire if not. "
+            "collisions and count are unchanged."
         ),
         "inputSchema": {
             "type": "object",
