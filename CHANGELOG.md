@@ -167,6 +167,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
   line, was listed but could not be added: "Symbol not found in library" (#748).
 - **`get_jlcpcb_part` suggests the right footprint for SOT-23-5 and SOT-23-6.**
   Both matched the `SOT-23` entry first and got the 3-pin footprints.
+- **`suggest_jlcpcb_alternatives` finds alternatives again.** It looked for the
+  part's subcategory in the category column, so for most parts it found nothing. It
+  now lists parts with the same category, subcategory and package.
 - **`get_board_info` and `get_board_extents` count only Edge.Cuts over IPC.**
   The board size used to include every drawing; it now uses Edge.Cuts shapes
   at board level and inside footprints, as KiCad does (#692).

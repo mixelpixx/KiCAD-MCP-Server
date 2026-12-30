@@ -123,3 +123,34 @@ def test_build_fts_match_query(query, expected):
 @pytest.mark.parametrize("package", ["SOT-23-5", "SOT-23-6"])
 def test_multi_pin_sot23_does_not_get_the_3_pin_footprint(manager, package):
     assert manager.map_package_to_footprint(package) == [f"Package_TO_SOT_SMD:{package}"]
+
+
+# ---------------------------------------------------------------------------
+# suggest_alternatives
+# ---------------------------------------------------------------------------
+
+
+def _insert_resistor(
+    mgr: JLCPCBPartsManager,
+    lcsc,
+    package="SOT-23",
+    category="Resistors",
+    subcategory="Resistor Networks",
+    stock=1000,
+):
+    mgr.conn.execute(
+        "INSERT INTO components"
+        " (lcsc, category, subcategory, package, library_type, stock, price_json)"
+        " VALUES (?, ?, ?, ?, 'Extended', ?, '[]')",
+        (lcsc, category, subcategory, package, stock),
+    )
+
+
+def test_alternatives_share_category_subcategory_and_package(manager):
+    _insert_resistor(manager, "C1")
+    _insert_resistor(manager, "C2")
+    _insert_resistor(manager, "C3", package="SOT-23-5")
+    _insert_resistor(manager, "C4", subcategory="Through Hole Resistors")
+    _insert_resistor(manager, "C5", category="Resistor Networks")
+    _insert_resistor(manager, "C6", stock=0)
+    assert [p["lcsc"] for p in manager.suggest_alternatives("C1")] == ["C2"]
