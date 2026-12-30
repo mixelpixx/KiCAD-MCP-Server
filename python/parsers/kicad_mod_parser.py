@@ -84,8 +84,10 @@ def parse_kicad_mod(file_path: str) -> Optional[Dict[str, Any]]:
     m = re.search(r"\(attr\s+([^)]+)\)", content)
     if m:
         tokens = m.group(1).split()
+        # TYPE is optional: a footprint with only flags, like a mounting hole, has none
+        kinds = [t for t in tokens if t in ("smd", "through_hole", "virtual")]
         result["attributes"] = {
-            "type": tokens[0] if tokens else "unspecified",
+            "type": kinds[0] if kinds else "unspecified",
             "board_only": "board_only" in tokens,
             "exclude_from_pos_files": "exclude_from_pos_files" in tokens,
             "exclude_from_bom": "exclude_from_bom" in tokens,

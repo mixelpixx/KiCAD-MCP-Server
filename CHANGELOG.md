@@ -173,6 +173,9 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **Non-ASCII footprint libraries load on Windows.** `fp-lib-table` was read with
   the locale encoding, so a non-ASCII name or path was garbled, and some characters
   dropped every library in the table. It is now read as UTF-8.
+- **`get_footprint_info` no longer reports a flag as the footprint type.** For a
+  footprint with only flags in `(attr ...)`, such as a mounting hole, `type` was the
+  first flag, for example `exclude_from_pos_files`. It is now `unspecified`.
 - **Schematic field edits keep values with escaped quotes intact.** Field
   writes matched a quoted value only up to its first escaped quote. Changing a
   field that held one (every power symbol's Description) with
