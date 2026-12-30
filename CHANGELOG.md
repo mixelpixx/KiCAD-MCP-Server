@@ -186,6 +186,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **Schematic field edits keep backslashes.** Editing a field that was already
   there halved every backslash in the new value, so `C:\new` was read back with a
   line break in it. The value is now written as given.
+- **`enrich_datasheets` fills datasheets in schematics saved by KiCad.** It only
+  recognised a placed symbol when `(symbol` and `(lib_id` were on one line. KiCad
+  10 writes them on two, so the tool changed nothing and reported that no changes
+  were needed. Both layouts are read now, as are symbols with a `(lib_name ...)` first.
 - **Live edits no longer go to the file while KiCad is busy.** When KiCad
   stopped answering for a few seconds, for example behind a dialog, `route_trace`
   and other live-board tools edited the file on disk and reported success. KiCad's

@@ -161,8 +161,8 @@ class DatasheetManager:
                     i += 1
                     continue
 
-            # Detect placed symbol: (symbol (lib_id "...")
-            if re.match(r"\s*\(symbol\s+\(lib_id\s+\"", line):
+            # Detect placed symbol. KiCad puts (lib_id ...) on the line after (symbol
+            if re.match(r"\s*\(symbol(?:\s*$|\s+\(lib_)", line):
                 block_start = i
                 block_depth = paren_delta(line)
 
