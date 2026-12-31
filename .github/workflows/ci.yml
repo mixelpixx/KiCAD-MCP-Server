@@ -382,7 +382,7 @@ jobs:
       # versions whose kicad-cli can't run them.
       - name: Run kicad-cli integration tests
         run: |
-          pytest tests/test_eagle_import.py -m integration
+          pytest tests/test_eagle_import.py tests/test_eagle_board_link.py -m integration
 
   # Docker build test
   docker-build:
