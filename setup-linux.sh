@@ -156,9 +156,9 @@ else
     "/usr/lib/kicad/bin/python3"
     "/usr/local/lib/kicad/bin/python3"
     "/opt/kicad/bin/python3"
-    "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/bin/python3"
-    "$HOME/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/bin/python3"
-    "/app/bin/python3"
+    "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/bin/python"
+    "$HOME/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/bin/python"
+    "/app/bin/python"
     "$HELPER_PYTHON"
     "/usr/bin/python3"
     "/bin/python3"
@@ -173,8 +173,11 @@ BASE_PYTHONPATH_CANDIDATES=(
   "/usr/lib/python3/dist-packages"
   "/usr/local/lib/python3/dist-packages"
   "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages"
+  "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.14/site-packages"
   "$HOME/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages"
+  "$HOME/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.14/site-packages"
   "/app/lib/python3/dist-packages"
+  "/app/lib/python3.14/site-packages"
 )
 
 detect_pcbnew() {
@@ -239,6 +242,22 @@ for candidate in "${PYTHON_CANDIDATES[@]}"; do
 
   candidate_version="$("$candidate" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
   candidate_pythonpaths=("" "${BASE_PYTHONPATH_CANDIDATES[@]}")
+  if [[ "$candidate" == *org.kicad.KiCad* ]]; then
+    candidate_pythonpaths+=(
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.14/site-packages"
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.13/site-packages"
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.12/site-packages"
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.11/site-packages"
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.10/site-packages"
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3.9/site-packages"
+      "/app/lib/python3.14/site-packages"
+      "/app/lib/python3.13/site-packages"
+      "/app/lib/python3.12/site-packages"
+      "/app/lib/python3.11/site-packages"
+      "/app/lib/python3.10/site-packages"
+      "/app/lib/python3.9/site-packages"
+    )
+  fi
   if [[ -n "$candidate_version" ]]; then
     candidate_pythonpaths+=(
       "/usr/lib/python${candidate_version}/dist-packages"
@@ -256,7 +275,13 @@ for candidate in "${PYTHON_CANDIDATES[@]}"; do
       continue
     fi
 
-    attempt_json="$(detect_pcbnew "$candidate" "$candidate_pythonpath" 2>/dev/null || true)"
+    if [[ "$candidate" == *org.kicad.KiCad* ]]; then
+      flatpak_ld_libs="/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib:$(find /var/lib/flatpak/runtime -name 'libjpeg.so.62' -printf '%h:' 2>/dev/null)"
+      flatpak_ld_libs="${flatpak_ld_libs%:}"
+      attempt_json="$(LD_LIBRARY_PATH="$flatpak_ld_libs" detect_pcbnew "$candidate" "$candidate_pythonpath" 2>/dev/null || true)"
+    else
+      attempt_json="$(detect_pcbnew "$candidate" "$candidate_pythonpath" 2>/dev/null || true)"
+    fi
     if [[ -n "$attempt_json" ]] && "$HELPER_PYTHON" -c \
       'import json,sys; value=json.loads(sys.argv[1]); assert value["python_executable"]' \
       "$attempt_json" 2>/dev/null; then
@@ -281,6 +306,13 @@ PYTHON_VERSION="$($HELPER_PYTHON -c 'import json,sys; print(json.loads(sys.argv[
 PYTHONPATH_VALUE="$($HELPER_PYTHON -c 'import json,sys; print(json.loads(sys.argv[1])["pythonpath"])' "$DETECT_JSON")"
 PCBNEW_VERSION="$($HELPER_PYTHON -c 'import json,sys; print(json.loads(sys.argv[1])["pcbnew_version"])' "$DETECT_JSON")"
 PCBNEW_MODULE="$($HELPER_PYTHON -c 'import json,sys; print(json.loads(sys.argv[1])["pcbnew_module"] or "")' "$DETECT_JSON")"
+
+LD_LIBRARY_PATH_VALUE=""
+if [[ "$KICAD_PYTHON" == *org.kicad.KiCad* ]]; then
+  flatpak_ld_libs="/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib:$(find /var/lib/flatpak/runtime -name 'libjpeg.so.62' -printf '%h:' 2>/dev/null)"
+  LD_LIBRARY_PATH_VALUE="${flatpak_ld_libs%:}"
+  export LD_LIBRARY_PATH="$LD_LIBRARY_PATH_VALUE"
+fi
 
 # Import in a fresh process with the exact PYTHONPATH written to the client
 # config: a successful discovery probe alone does not verify this environment.
@@ -322,7 +354,7 @@ show_dependency_errors() {
   printf '  %q -m pip install -r %q\n' "$KICAD_PYTHON" "$REPO_ROOT/requirements.txt"
 }
 
-CONFIG_FRAGMENT_JSON="$($HELPER_PYTHON - "$NODE_PATH" "$DIST_JS" "$KICAD_PYTHON" "$PYTHONPATH_VALUE" <<'PY'
+CONFIG_FRAGMENT_JSON="$($HELPER_PYTHON - "$NODE_PATH" "$DIST_JS" "$KICAD_PYTHON" "$PYTHONPATH_VALUE" "$LD_LIBRARY_PATH_VALUE" <<'PY'
 import json
 import sys
 
@@ -335,6 +367,8 @@ fragment = {
         "LOG_LEVEL": "info",
     },
 }
+if len(sys.argv) > 5 and sys.argv[5]:
+    fragment["env"]["LD_LIBRARY_PATH"] = sys.argv[5]
 print(json.dumps(fragment, indent=2))
 PY
 )"
@@ -359,6 +393,9 @@ show_detected() {
   echo "  Python version:    $PYTHON_VERSION"
   echo "  pcbnew module:     $PCBNEW_MODULE"
   echo "  PYTHONPATH:        $PYTHONPATH_VALUE"
+  if [[ -n "$LD_LIBRARY_PATH_VALUE" ]]; then
+    echo "  LD_LIBRARY_PATH:   $LD_LIBRARY_PATH_VALUE"
+  fi
   echo "  Claude config:     $CLAUDE_CONFIG_PATH"
 }
 
