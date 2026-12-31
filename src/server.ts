@@ -203,6 +203,10 @@ function findPythonExecutable(scriptPath: string): string {
       "/usr/lib/kicad/bin/python3",
       "/usr/local/lib/kicad/bin/python3",
       "/opt/kicad/bin/python3",
+      // Flatpak installs keep KiCad under a versioned app directory.
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/bin/python3",
+      `${process.env.HOME}/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/bin/python3`,
+      "/app/bin/python3", // Running inside the Flatpak sandbox.
     ];
 
     for (const path of linuxKicadPaths) {

@@ -156,6 +156,9 @@ else
     "/usr/lib/kicad/bin/python3"
     "/usr/local/lib/kicad/bin/python3"
     "/opt/kicad/bin/python3"
+    "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/bin/python3"
+    "$HOME/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/bin/python3"
+    "/app/bin/python3"
     "$HELPER_PYTHON"
     "/usr/bin/python3"
     "/bin/python3"
@@ -169,6 +172,9 @@ BASE_PYTHONPATH_CANDIDATES=(
   "$HOME/.local/lib/kicad/lib/python3/dist-packages"
   "/usr/lib/python3/dist-packages"
   "/usr/local/lib/python3/dist-packages"
+  "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages"
+  "$HOME/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages"
+  "/app/lib/python3/dist-packages"
 )
 
 detect_pcbnew() {
