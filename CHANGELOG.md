@@ -672,6 +672,11 @@ All notable changes to the KiCAD MCP Server project are documented here.
   a `kicad` folder, so it could say KiCad was running when it was closed. Now
   only `kicad`, `pcbnew` and `eeschema` themselves count.
 
+- **`launch_kicad_ui` no longer takes other programs for KiCad on Linux.** With
+  only `kicad-cli` or an editor with a file from a `kicad` folder running, it
+  said KiCad was already running, listed no processes and started nothing. It
+  now goes by the same list as `check_kicad_ui` (#769).
+
 ## [2.10.0] - 2026-12-02
 
 ### New Tools
