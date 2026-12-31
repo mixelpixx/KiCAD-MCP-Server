@@ -517,16 +517,16 @@ class JLCPCBPartsManager:
             List of alternative parts
         """
         part = self.get_part_info(lcsc_number)
-        if not part:
+        if not part or self.conn is None:
             return []
 
-        # Search for parts in same category with same package
-        alternatives = self.search_parts(
-            category=part["subcategory"], package=part["package"], in_stock=True, limit=limit * 3
+        # Other in-stock parts with the same category, subcategory and package
+        rows = self.conn.execute(
+            "SELECT * FROM components WHERE category IS ? AND subcategory IS ? AND package IS ?"
+            " AND stock > 0 AND lcsc != ? LIMIT ?",
+            (part["category"], part["subcategory"], part["package"], part["lcsc"], limit * 3),
         )
-
-        # Filter out the original part
-        alternatives = [p for p in alternatives if p["lcsc"] != lcsc_number]
+        alternatives = [dict(row) for row in rows]
 
         # Sort by: Basic first, then by price, then by stock
         def sort_key(p: Dict[str, Any]) -> Tuple[int, float, int]:
