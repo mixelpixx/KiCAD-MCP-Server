@@ -90,8 +90,11 @@ class PlatformHelper:
                 Path("/usr/local/lib/kicad/lib/python3/dist-packages"),
                 Path.home() / ".local/lib/kicad/lib/python3/dist-packages",
                 # Flatpak installs keep KiCad under a versioned app directory.
-                Path("/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages"),
-                Path.home() / ".local/share/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages",
+                Path(
+                    "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages"
+                ),
+                Path.home()
+                / ".local/share/flatpak/app/org.kicad.KiCad/current/active/files/lib/python3/dist-packages",
                 Path("/app/lib/python3/dist-packages"),  # Running inside the Flatpak sandbox.
             ]
 
