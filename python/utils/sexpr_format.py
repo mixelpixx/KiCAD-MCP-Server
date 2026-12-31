@@ -129,6 +129,18 @@ def iter_child_offsets(block: str, depth: int = 2):
         i += 1
 
 
+_COMMENT_LINE = re.compile(r"^[ \t]*#.*", re.MULTILINE)
+
+
+def blank_comment_lines(content: str) -> str:
+    """*content* with each comment line turned into spaces, so offsets stay the same.
+
+    KiCad skips a line that starts with ``#``. A paren or quote in it is not
+    structure, but ``iter_child_offsets`` and ``match_paren`` would count it.
+    """
+    return _COMMENT_LINE.sub(lambda m: " " * len(m.group()), content)
+
+
 # The four characters KiCad's writer escapes. A tab is written as it is.
 _ESCAPES = str.maketrans({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"})
 

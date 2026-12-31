@@ -12,7 +12,6 @@
 """
 
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -128,24 +127,24 @@ def test_ipc_without_footprint_or_position_is_refused(params) -> None:
     iface.ipc_board_api.place_component.assert_not_called()
 
 
-@pytest.mark.parametrize("reference, set_calls", [("R1", 1), ("", 0)])
+@pytest.mark.parametrize("reference, expected", [("R1", "R1"), ("", "REF**")])
 def test_ipc_backend_keeps_the_library_reference_when_none_is_given(
-    reference, set_calls, monkeypatch, tmp_path
+    reference, expected, monkeypatch, tmp_path
 ) -> None:
-    import kicad_api.ipc_backend as ipc_backend
-    from kicad_api.ipc_backend import IPCBoardAPI
+    from commands.ipc_place import place_live
 
-    (tmp_path / "demo.kicad_pcb").write_text("(kicad_pcb)")
+    bt = pytest.importorskip("kipy.board_types")
+    if not hasattr(bt.FootprintInstance, "clone"):
+        pytest.skip("needs footprint cloning")
     board = MagicMock(name="kipy.Board")
-    board.name = "demo.kicad_pcb"
-    board.get_project.return_value = SimpleNamespace(path=str(tmp_path))
-    api = IPCBoardAPI(MagicMock(name="kipy.KiCad"), notify_callback=MagicMock())
-    api._board = board
-    monkeypatch.setattr(ipc_backend, "preserve_project_settings", lambda path: nullcontext())
-    monkeypatch.setattr(_pcbnew_stub, "LoadBoard", MagicMock(return_value=MagicMock()))
-    monkeypatch.setattr(_pcbnew_stub, "SaveBoard", MagicMock())
-    footprint = MagicMock(name="FOOTPRINT")
-
-    assert api._place_loaded_footprint(footprint, reference, 1.0, 2.0, 0.0, "F.Cu", "")
-
-    assert footprint.SetReference.call_count == set_calls
+    board.document = SimpleNamespace(
+        board_filename="demo.kicad_pcb", project=SimpleNamespace(path=str(tmp_path))
+    )
+    client = MagicMock()
+    client.get_board.return_value = board
+    source = bt.FootprintInstance()
+    source.reference_field.text.value = "REF**"
+    monkeypatch.setattr("commands.ipc_place.library_item", lambda *_: source)
+    monkeypatch.setattr("commands.ipc_place._create", lambda b, fp, ids: fp)
+    placed = place_live(client, board, "Lib:R", reference, "", 1, 2, 0, False)
+    assert placed.reference_field.text.value == expected
