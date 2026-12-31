@@ -4,11 +4,13 @@ kicad-cli, editors and other servers can all have a KiCad path in their command
 line, so only the name of the running program decides.
 """
 
+import re
 import subprocess
+from pathlib import Path
 from typing import Tuple
 
 import pytest
-from utils.kicad_process import KiCADProcessManager
+from utils.kicad_process import KiCADProcessManager, check_and_launch_kicad
 
 from utils import kicad_process
 
@@ -26,7 +28,8 @@ def running(request, monkeypatch):
 
     def with_processes(*processes: Tuple[str, str, str]) -> None:
         def fake_ps(cmd, **_kwargs):
-            assert cmd == "ps axww -o pid= -o stat= -o ucomm= -o args=".split()
+            name = "comm=" if request.param == "Linux" else "ucomm="
+            assert cmd == f"ps axww -o pid= -o stat= -o {name} -o args=".split()
             lines = [
                 f"{pid:>5} {stat:<4} {ucomm:<16} {args}\n"
                 for pid, (stat, ucomm, args) in enumerate(processes, start=100)
@@ -80,3 +83,52 @@ def test_kicad_is_listed(running, ucomm, args) -> None:
 def test_other_programs_are_not_listed(running, stat, ucomm, args) -> None:
     running((stat, ucomm, args), KICAD)
     assert [p["pid"] for p in KiCADProcessManager.get_process_info()] == ["101"]
+
+
+def test_kicad_is_listed_next_to_undecodable_bytes(monkeypatch) -> None:
+    def fake_ps(cmd, errors="strict", **_kwargs):
+        output = b"100 S vim vim /home/me/pl\xe4tze.txt\n101 S kicad /usr/bin/kicad\n"
+        return subprocess.CompletedProcess(cmd, 0, output.decode("utf-8", errors), "")
+
+    monkeypatch.setattr(kicad_process.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(kicad_process.subprocess, "run", fake_ps)
+    assert [p["pid"] for p in KiCADProcessManager.get_process_info()] == ["101"]
+
+
+@pytest.mark.parametrize(
+    "ucomm, args, is_kicad",
+    [
+        pytest.param("kicad", "/usr/bin/kicad", True, id="kicad"),
+        pytest.param("eeschema", "/usr/bin/eeschema", True, id="eeschema"),
+        pytest.param(".kicad-wrapped", "/nix/store/abc-kicad/bin/kicad", True, id="renamed"),
+        pytest.param("kicad-cli", "/usr/bin/kicad-cli pcb drc a.kicad_pcb", False, id="cli"),
+        pytest.param("vim", "vim /home/me/kicad/notes.txt", False, id="editor"),
+    ],
+)
+def test_linux_launches_only_when_none_is_listed(monkeypatch, ucomm, args, is_kicad) -> None:
+    processes = {"100": (ucomm, args)}
+
+    def fake_run(cmd, **_kwargs):
+        # Answers pgrep too: is_running() would take an error here for "not running"
+        if cmd[0] == "pgrep":
+            match, column = (re.search, 1) if "-f" in cmd else (re.fullmatch, 0)
+            lines = [pid for pid, names in processes.items() if match(cmd[-1], names[column])]
+        elif "-p" in cmd:
+            lines = [processes[cmd[2]][1]]
+        else:
+            lines = [f"{pid:>5} S    {name:<16} {line}" for pid, (name, line) in processes.items()]
+        return subprocess.CompletedProcess(cmd, 0 if lines else 1, "\n".join(lines), "")
+
+    def fake_popen(cmd, **_kwargs):
+        processes["101"] = ("pcbnew", " ".join(cmd))
+
+    monkeypatch.setattr(kicad_process.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(kicad_process.subprocess, "run", fake_run)
+    monkeypatch.setattr(kicad_process.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(kicad_process.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(KiCADProcessManager, "get_executable_path", lambda: Path("/usr/bin/pcbnew"))
+
+    result = check_and_launch_kicad(Path("/home/me/a.kicad_pcb"))
+    assert result["running"] is True
+    assert result["launched"] is not is_kicad
+    assert [p["pid"] for p in result["processes"]] == ["100" if is_kicad else "101"]

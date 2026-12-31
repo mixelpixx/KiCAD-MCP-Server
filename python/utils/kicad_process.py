@@ -92,42 +92,8 @@ class KiCADProcessManager:
 
         try:
             if system == "Linux":
-                # Check for actual pcbnew/kicad binaries (not python scripts)
-                # Use exact process name matching to avoid matching our own kicad_interface.py
-                result = subprocess.run(
-                    ["pgrep", "-x", "pcbnew|kicad"],
-                    capture_output=True,
-                    text=True,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=windows_no_console_flags(),
-                )
-                if result.returncode == 0:
-                    return True
-                # Also check with -f for full path matching, but exclude our script
-                result = subprocess.run(
-                    ["pgrep", "-f", "/pcbnew|/kicad"],
-                    capture_output=True,
-                    text=True,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=windows_no_console_flags(),
-                )
-                # Double-check it's not our own process
-                if result.returncode == 0:
-                    pids = result.stdout.strip().split("\n")
-                    for pid in pids:
-                        try:
-                            cmdline = subprocess.run(
-                                ["ps", "-p", pid, "-o", "command="],
-                                capture_output=True,
-                                text=True,
-                                stdin=subprocess.DEVNULL,
-                                creationflags=windows_no_console_flags(),
-                            )
-                            if "kicad_interface.py" not in cmdline.stdout:
-                                return True
-                        except:
-                            pass
-                return False
+                # The list check_kicad_ui shows, so the two can't disagree
+                return bool(KiCADProcessManager.get_process_info())
 
             elif system == "Darwin":  # macOS
                 # Match the GUI binaries by exact process name. This server runs on
@@ -323,10 +289,13 @@ class KiCADProcessManager:
                 # Go by the program, not the whole command line: kicad-cli, editors
                 # and MCP servers can have a KiCad path in theirs.
                 names = {"kicad", "pcbnew", "eeschema"}
+                # busybox has no ucomm, and on macOS comm is the full path
+                column = "comm=" if system == "Linux" else "ucomm="
                 result = subprocess.run(
-                    ["ps", "axww", "-o", "pid=", "-o", "stat=", "-o", "ucomm=", "-o", "args="],
+                    ["ps", "axww", "-o", "pid=", "-o", "stat=", "-o", column, "-o", "args="],
                     capture_output=True,
                     text=True,
+                    errors="replace",  # busybox passes on any byte
                     stdin=subprocess.DEVNULL,
                     creationflags=windows_no_console_flags(),
                 )
@@ -335,10 +304,11 @@ class KiCADProcessManager:
                     # Z: already exited, only waiting for its parent
                     if len(parts) < 4 or parts[1].startswith("Z"):
                         continue
-                    pid, _, ucomm, command = parts
-                    # Only ucomm: a path in args can contain spaces. Nix and Guix can
-                    # rename a binary to .kicad-wrapped or .kicad-real.
-                    if re.sub(r"\.(\w+)-(real|wrap\w*)", r"\1", ucomm) in names:
+                    pid, _, name, command = parts
+                    # Only the name: a path in args can contain spaces. Nix and Guix can
+                    # rename a binary to .kicad-wrapped or .kicad-real. Any other name,
+                    # such as kicad-nightly, isn't found.
+                    if re.sub(r"\.(\w+)-(real|wrap\w*)", r"\1", name) in names:
                         program = command.split()[0]
                         processes.append({"pid": pid, "name": program, "command": command})
 
