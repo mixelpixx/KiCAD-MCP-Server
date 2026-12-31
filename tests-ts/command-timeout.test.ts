@@ -58,13 +58,15 @@ describe("computeCommandTimeout", () => {
     expect(computeCommandTimeout("export_variant_bom")).toBeGreaterThan(120_000);
   });
 
-  it("waits for add_gnd_stitching_vias' DRC verification", () => {
-    // verifyWithDrc runs kicad-cli DRC with a zone refill, budgeted at 480 s on the
-    // Python side; the 30 s default restarted the worker with the vias half-added.
-    expect(computeCommandTimeout("add_gnd_stitching_vias", { verifyWithDrc: true })).toBe(
-      LONG_COMMAND_TIMEOUT_MS,
-    );
-    expect(LONG_COMMAND_TIMEOUT_MS).toBeGreaterThan(480_000);
+  it("reserves time to commit and verify stitching after DRC", () => {
+    const planningMs = 2 * 60_000 + 90_000 + 300_000; // snapshots, plan and CLI
+    const editMs = 4 * 60_000; // begin, create, push and readback
+    expect(
+      computeCommandTimeout("add_gnd_stitching_vias", { verifyWithDrc: true }, {}),
+    ).toBeGreaterThanOrEqual(planningMs + editMs);
+    expect(
+      computeCommandTimeout("add_gnd_stitching_vias", { verifyWithDrc: true, dryRun: true }, {}),
+    ).toBe(LONG_COMMAND_TIMEOUT_MS);
   });
 
   it("gives size-bound commands the blanket long allowance", () => {

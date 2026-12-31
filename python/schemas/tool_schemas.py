@@ -1800,10 +1800,11 @@ ROUTING_TOOLS = [
             "without writing to the board. "
             "Approach ported from morningfire-pcb-automation "
             "(https://github.com/NiNjA-CodE/morningfire-pcb-automation, "
-            "scripts/ground/add_gnd_vias.py); this version reads "
-            "obstacles via the pcbnew API (handles rotation, picks up "
-            "net classes, integrates with the live in-memory board) "
-            "and adds the in-zones strategy + maxVias cap + dry-run."
+            "scripts/ground/add_gnd_vias.py). Live IPC adds free through vias "
+            "in one edit. Run refill_zones before saving or exporting. Live stitching avoids copper "
+            "graphics and text. Without verifyWithDrc, net class clearances are not checked. "
+            "Grid vias may be dangling; in_zones only needs ground fill on one layer. "
+            "Limit live jobs to 250,000 candidates and 10,000 placements."
         ),
         "inputSchema": {
             "type": "object",
@@ -1884,8 +1885,9 @@ ROUTING_TOOLS = [
                     "description": (
                         "Check the placed vias with kicad-cli DRC (all rules, custom "
                         ".kicad_dru ones included) and remove the ones it flags, running DRC "
-                        "again while a type is at kicad-cli's 199-per-type report limit. Rules "
-                        "come from the saved .kicad_pro / .kicad_dru. Default false."
+                        "again when a report reaches its per-type limit. Live IPC "
+                        "uses a private project snapshot and saved .kicad_dru before editing; "
+                        "file mode uses saved project rules. Skipped for dryRun. Default false."
                     ),
                     "default": False,
                 },

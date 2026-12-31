@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live ground stitching (#681).** `add_gnd_stitching_vias` previews and adds free
+  through vias on the open PCB. Optional DRC runs on a private copy before editing.
+  Run `refill_zones` before saving or exporting.
+
 - **Live footprint text (#681).** `move_footprint_text` edits a single field or
   plain text item without rewriting its footprint. Use file mode to change rotation.
 

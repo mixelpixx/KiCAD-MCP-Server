@@ -908,6 +908,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "route_arc_trace": "_ipc_route_arc_trace",
         "route_pad_to_pad": "_ipc_route_pad_to_pad",
         "add_via": "_ipc_add_via",
+        "add_gnd_stitching_vias": "_ipc_stitch",
         "add_net": "_ipc_add_net",
         "create_netclass": "_ipc_create_netclass",
         "modify_trace": "_ipc_modify_trace",
@@ -1578,6 +1579,13 @@ class KiCADInterface(SchematicHandlersMixin):
                 ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
             if (
+                command == "add_gnd_stitching_vias"
+                and self.use_ipc
+                and self._session_allows_ipc()
+                and not ipc_can_serve
+            ):
+                return {"success": False, "message": "Live PCB unavailable; no stitching attempted"}
+            if (
                 command == "place_component"
                 and not ipc_can_serve
                 and (
@@ -1949,7 +1957,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # board, or the board file underneath KiCad. Refused while IPC owns the live
     # board (#606).
     _BOARD_EDITS_WITHOUT_IPC = {
-        "add_gnd_stitching_vias",
         "add_layer",
         "assign_net_to_class",
         "autoroute",
@@ -1965,7 +1972,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # Whether a call edits, read with each handler's own defaults. A call that
     # does not is a preview and is answered as a read.
     _BOARD_WRITE_CONDITIONS = {
-        "add_gnd_stitching_vias": lambda p: not bool(p.get("dryRun", False)),
         "sync_schematic_to_board": lambda p: not bool(p.get("dryRun")),
     }
 
@@ -6603,6 +6609,44 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC route_arc_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _ipc_stitch(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from contextlib import ExitStack
+
+        from commands.ipc_stitching import stitch, stitching_client
+
+        stack = ExitStack()
+        try:
+            client = stack.enter_context(stitching_client(self.ipc_board_api._kicad))
+            board = client.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.board_filename:
+                raise ValueError("Open a named PCB before stitching")
+            target = self._normalize_board_path(path)
+            for requested in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if requested and self._normalize_board_path(requested) != target:
+                    raise ValueError("Stitching target does not match the live PCB")
+
+            def check_target():
+                active = client.get_board().document
+                current = Path(active.project.path) / active.board_filename
+                if self._normalize_board_path(current) != target:
+                    raise ValueError("Cannot confirm the active PCB")
+
+            return stitch(board, params, check_target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Cannot stitch ground vias",
+                "errorDetails": str(exc),
+            }
+        finally:
+            stack.close()
 
     def _set_net_color(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """KiCad exposes class colors over IPC but no per-net color setter."""

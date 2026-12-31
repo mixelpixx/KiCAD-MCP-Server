@@ -60,9 +60,7 @@ export const LONG_RUNNING_COMMANDS = [
   // had failed.
   "batch_move_components",
   "batch_set_schematic_property_positions",
-  // verifyWithDrc runs kicad-cli DRC with a zone refill on a copy of the board
-  // (budget 480 s in python/commands/routing.py). Cut off at 30 s, the worker
-  // was restarted with the vias already added and the call reported as failed.
+  // Large stitching batches need time even without the optional DRC pass.
   "add_gnd_stitching_vias",
 ] as const;
 
@@ -103,6 +101,12 @@ export function computeCommandTimeout(
 }
 
 function policyTimeout(command: string, params?: unknown): number {
+  if (command === "add_gnd_stitching_vias") {
+    const p = (params ?? {}) as Record<string, unknown>;
+    // Keep the full stitching allowance for snapshots, geometry, the live
+    // transaction and readback, in addition to the 300 s IPC DRC budget.
+    if (p.verifyWithDrc === true && !p.dryRun) return LONG_COMMAND_TIMEOUT_MS + 300_000;
+  }
   if (command === "copy_routing_pattern") {
     // Three snapshots, two DRC runs and the trial server can exceed ten
     // minutes before the live commit and verification even begin.
