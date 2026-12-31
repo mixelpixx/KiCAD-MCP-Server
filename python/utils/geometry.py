@@ -20,6 +20,25 @@ def requested_position(params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"x": x, "y": y, "unit": position.get("unit", "mm")}
 
 
+def placement_position(params):
+    """Accept either placement spelling, never a conflicting pair."""
+    if (
+        params.get("componentId")
+        and params.get("footprint")
+        and params["componentId"] != params["footprint"]
+    ):
+        raise ValueError("Conflicting componentId and footprint")
+    if "position" in params and any(k in params for k in ("x", "y", "unit")):
+        raise ValueError("Use position or flat x/y, not both")
+    point = requested_position(params)
+    if point and (
+        point["unit"] not in ("mm", "mil", "inch")
+        or any(type(point[k]) not in (int, float) for k in ("x", "y"))
+    ):
+        raise ValueError("Expected numeric coordinates in mm, mil or inch")
+    return point
+
+
 def validate_polygon(vertices: list[tuple[float, float]], label: str) -> None:
     """Require a simple polygon, after conversion to the backend's precision."""
     if len(vertices) < 3:

@@ -1,91 +1,29 @@
-"""IPC place_component on KiCad 10 / kipy 0.7+ (takes over the fixes in #378).
+"""Single placement must never save/revert a board or create a placeholder (#378)."""
 
-Two calls in the IPC placement path no longer exist in the form the code used:
-
-* ``pcbnew.GetGlobalFootprintLib()`` is gone in KiCad 10 (checked against the
-  KiCad 10.0.5 pcbnew module), so ``_load_footprint_from_library`` raised
-  AttributeError on every call, logged it, and returned None.
-* ``KiCad.get_open_documents()`` requires a document type (kicad-python 0.7.1
-  signature ``get_open_documents(self, doc_type)``), so the board path lookup in
-  ``_place_loaded_footprint`` raised TypeError, fell through to
-  ``pcbnew.GetBoard()`` (None outside KiCad's process), and gave up.
-
-Either way place_component ended in the placeholder path instead of placing the
-library footprint. These tests run without KiCad: the pcbnew stub refuses
-GetGlobalFootprintLib the way KiCad 10 does, and the fake kipy board exposes the
-same ``name`` / ``get_project().path`` a real kipy Board does.
-"""
-
-import sys
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from kicad_api.ipc_backend import IPCBoardAPI
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
-
-import kicad_api.ipc_backend as ipc_backend  # noqa: E402
-from kicad_api.ipc_backend import IPCBoardAPI  # noqa: E402
-
-pytestmark = [pytest.mark.unit, pytest.mark.stub_pcbnew]
+pytestmark = pytest.mark.unit
 
 
 def _board(name="demo.kicad_pcb", project_path="/projects/demo"):
     board = MagicMock(name="kipy.Board")
     board.name = name
     board.get_project.return_value = SimpleNamespace(path=project_path)
+    board.document = SimpleNamespace(board_filename=name, project=board.get_project())
     return board
 
 
 def _api(board):
     kicad = MagicMock(name="kipy.KiCad")
-    kicad.get_open_documents.side_effect = TypeError(
-        "get_open_documents() missing 1 required positional argument: 'doc_type'"
-    )
+    kicad.get_board.return_value = board
     api = IPCBoardAPI(kicad, notify_callback=MagicMock())
     api._board = board
     return api
-
-
-@pytest.fixture()
-def pcbnew_kicad10(monkeypatch):
-    """The session pcbnew stub, reshaped like KiCad 10 for one test."""
-    stub = sys.modules["pcbnew"]
-    monkeypatch.setattr(
-        stub,
-        "GetGlobalFootprintLib",
-        MagicMock(side_effect=AttributeError("module 'pcbnew' has no attribute")),
-    )
-    monkeypatch.setattr(stub, "FootprintLoad", MagicMock(name="FootprintLoad"))
-    monkeypatch.setattr(stub, "LoadBoard", MagicMock(name="LoadBoard"))
-    monkeypatch.setattr(stub, "SaveBoard", MagicMock(name="SaveBoard"))
-    monkeypatch.setattr(stub, "GetBoard", MagicMock(return_value=None))
-    return stub
-
-
-class _FakeLibraryManager:
-    instances: list = []
-
-    def __init__(self, project_path=None):
-        self.project_path = project_path
-        _FakeLibraryManager.instances.append(self)
-
-    def find_footprint(self, spec):
-        return {
-            "Resistor_SMD:R_0603_1608Metric": ("/libs/Resistor_SMD.pretty", "R_0603_1608Metric"),
-            "R_0603_1608Metric": ("/libs/Resistor_SMD.pretty", "R_0603_1608Metric"),
-        }.get(spec)
-
-
-@pytest.fixture()
-def fake_libraries(monkeypatch):
-    import commands.library
-
-    _FakeLibraryManager.instances = []
-    monkeypatch.setattr(commands.library, "LibraryManager", _FakeLibraryManager)
-    return _FakeLibraryManager
 
 
 class TestBoardFilePath:
@@ -99,51 +37,113 @@ class TestBoardFilePath:
 
     def test_none_when_no_board_is_open(self):
         api = _api(None)
-        api._board = None
         api._kicad.get_board.side_effect = RuntimeError("no board open")
         assert api._board_file_path() is None
 
 
-class TestLoadFootprintFromLibrary:
-    @pytest.mark.parametrize("spec", ["Resistor_SMD:R_0603_1608Metric", "R_0603_1608Metric"])
-    def test_loads_through_the_library_tables_not_the_removed_global_lib(
-        self, pcbnew_kicad10, fake_libraries, spec
-    ):
-        sentinel = object()
-        pcbnew_kicad10.FootprintLoad.return_value = sentinel
-        api = _api(_board("demo.kicad_pcb", "/projects/demo"))
+def test_unqualified_library_name(monkeypatch, tmp_path):
+    from commands.ipc_place import _qualified
 
-        assert api._load_footprint_from_library(spec) is sentinel
-        pcbnew_kicad10.FootprintLoad.assert_called_once_with(
-            "/libs/Resistor_SMD.pretty", "R_0603_1608Metric"
-        )
-        pcbnew_kicad10.GetGlobalFootprintLib.assert_not_called()
-        # the bound project's own fp-lib-table takes part in the lookup
-        assert fake_libraries.instances[-1].project_path == Path("/projects/demo")
-
-    def test_unknown_footprint_returns_none_without_loading(self, pcbnew_kicad10, fake_libraries):
-        api = _api(_board())
-        assert api._load_footprint_from_library("Nope:Missing") is None
-        pcbnew_kicad10.FootprintLoad.assert_not_called()
+    (tmp_path / "R.kicad_mod").touch()
+    manager = MagicMock()
+    manager.return_value.libraries = {"Local": str(tmp_path)}
+    monkeypatch.setattr("commands.library.LibraryManager", manager)
+    assert _qualified(str(tmp_path), "R") == "Local:R"
+    manager.assert_called_once_with(tmp_path)
+    manager.return_value.libraries["Other"] = str(tmp_path)
+    with pytest.raises(ValueError, match="ambiguous"):
+        _qualified(str(tmp_path), "R")
 
 
-class TestPlaceLoadedFootprint:
-    def test_loads_and_saves_the_bound_board_file(self, pcbnew_kicad10, monkeypatch, tmp_path):
-        board_file = tmp_path / "demo.kicad_pcb"
-        board_file.write_text("(kicad_pcb)")
-        board = _board("demo.kicad_pcb", str(tmp_path))
-        api = _api(board)
-        monkeypatch.setattr(ipc_backend, "preserve_project_settings", lambda path: nullcontext())
-        pcb = MagicMock(name="pcbnew.BOARD")
-        pcbnew_kicad10.LoadBoard.return_value = pcb
-        footprint = MagicMock(name="FOOTPRINT")
-        footprint.IsFlipped.return_value = False
+@pytest.mark.parametrize(
+    "mode", ["ok", "missing", "switched", "partial", "occupied", "lost", "cancel", "unknown"]
+)
+def test_live_placement(monkeypatch, mode):
+    bt = pytest.importorskip("kipy.board_types")
+    if not hasattr(bt.FootprintInstance, "clone"):
+        pytest.skip("needs footprint cloning")
+    board = _board()
+    board.get_layer_by_name.return_value = bt.BoardLayer.BL_F_Cu
+    api = _api(board)
+    src = bt.FootprintInstance()
+    src.layer = bt.BoardLayer.BL_F_Cu
+    src.reference_field.text.value = "R1"
+    src.definition.id.name = "R"
+    src.definition.id.library = "Lib"
+    load = MagicMock(return_value=src)
+    monkeypatch.setattr("commands.ipc_place.library_item", load)
+    if mode == "missing":
+        load.side_effect = ValueError("Missing")
+    if mode == "switched":
+        api._kicad.get_board.side_effect = [board, _board("other.kicad_pcb")]
+    board.get_footprints.return_value = [src] if mode == "occupied" else []
 
-        placed = api._place_loaded_footprint(footprint, "R1", 10.0, 20.0, 90.0, "F.Cu", "10k")
+    def create(items):
+        items[0].id.value = "fresh"
+        return [] if mode == "partial" else items
 
-        assert placed is True
-        pcbnew_kicad10.LoadBoard.assert_called_once_with(str(board_file))
-        pcb.Add.assert_called_once_with(footprint)
-        pcbnew_kicad10.SaveBoard.assert_called_once_with(str(board_file), pcb)
-        # the path came from the bound board, not the typeless document listing
-        api._kicad.get_open_documents.assert_not_called()
+    board.create_items.side_effect = create
+
+    def push(*args):
+        if mode not in ("cancel", "unknown"):
+            board.get_footprints.return_value = board.create_items.call_args.args[0]
+        if mode == "unknown":
+            board.get_footprints.side_effect = TimeoutError()
+        if mode != "ok":
+            raise TimeoutError()
+
+    board.push_commit.side_effect = push
+    if mode in ("ok", "lost"):
+        assert api.place_component("R1", "Lib:R", 1, 2, 90, "F.Cu", "10k")
+        board.push_commit.assert_called_once()
+        board.drop_commit.assert_not_called()
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            api.place_component("R1", "Lib:R", 1, 2)
+        if mode in ("partial", "cancel"):
+            board.drop_commit.assert_called_once()
+        elif mode == "unknown":
+            board.drop_commit.assert_not_called()
+            board.create_items.assert_called_once()
+        else:
+            board.begin_commit.assert_not_called()
+    board.save.assert_not_called()
+    board.revert.assert_not_called()
+
+
+def test_unnamed_net_code_is_not_unconnected():
+    from commands.ipc_place import _check_unconnected
+
+    net = SimpleNamespace(name="", proto=SimpleNamespace(code=SimpleNamespace(value=7)))
+    footprint = SimpleNamespace(definition=SimpleNamespace(pads=[SimpleNamespace(net=net)]))
+    with pytest.raises(ValueError, match="pad net"):
+        _check_unconnected(footprint)
+
+
+def test_board_path_does_not_discard_dirty_board(tmp_path):
+    from kicad_interface import KiCADInterface
+
+    iface = KiCADInterface.__new__(KiCADInterface)
+    iface._authoritative_board_path = MagicMock(return_value=str(tmp_path / "dirty.kicad_pcb"))
+    iface._last_auto_save_status = {"memChangesUnsaved": True}
+    iface._handle_open_board = MagicMock()
+    other = tmp_path / "other.kicad_pcb"
+    other.touch()
+    result = iface._load_board_named_by_params("place_component", {"boardPath": str(other)})
+    assert not result["success"] and "not saved" in result["message"]
+    iface._handle_open_board.assert_not_called()
+
+
+def test_json_schema_accepts_both_forms_but_not_partial_coordinates():
+    from schemas.tool_schemas import TOOL_SCHEMAS
+
+    validate = (
+        pytest.importorskip("jsonschema")
+        .Draft7Validator(TOOL_SCHEMAS["place_component"]["inputSchema"])
+        .is_valid
+    )
+    assert validate(dict(componentId="Lib:R", position=dict(x=1, y=2, unit="inch")))
+    assert validate(dict(footprint="Lib:R", x=1, y=2, unit="mil", layer="bottom"))
+    assert not validate(dict(componentId="Lib:R", x=1))
+    assert not validate(dict(footprint="Lib:R", position=dict(x=1, y=2), x=3))
+    assert not validate(dict(x=1, y=2))

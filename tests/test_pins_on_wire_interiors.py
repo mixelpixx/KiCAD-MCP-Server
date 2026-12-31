@@ -1,8 +1,9 @@
 """find_pins_on_wire_interiors: a pin drawn on the middle of a wire (#522).
 
-KiCad joins a pin to a wire only where the wire ends, or where a junction sits on
+KiCad 10 joins a pin to a wire only where the wire ends, or where a junction sits on
 the pin. A wire drawn straight through a pin leaves the pin unconnected while the
-drawing suggests otherwise. The maintainers checked this with kicad-cli 10.0.7 netlists (#522):
+drawing suggests otherwise. The maintainers checked this with kicad-cli 10.0.7 netlists (#522).
+KiCad 11 (checked with 11.0.0-rc1) puts R1.2 and R2.2 on one net in all four cases:
 
 | On R1 pin 2, mid-wire | Netlist                                   |
 |-----------------------|-------------------------------------------|
@@ -27,6 +28,7 @@ from tests.test_junction_wire_tee import (  # noqa: E402
     LIB,
     ROOT,
     _junction,
+    _kicad_joins_mid_wire,
     _kicad_joins_r1_r2,
     _sym,
     _wire,
@@ -199,15 +201,15 @@ def test_only_the_placed_units_pins_count(tmp_path, unit, expected):
 def test_matches_kicad_netlist(tmp_path):
     if not shutil.which("kicad-cli"):
         pytest.skip("needs kicad-cli")
-    for extra, joined in [
+    for extra, joined_by_kicad_10 in [
         ("", False),
         (_junction(101.27, 100), True),
         (SECOND_ENDS_ON_R1, False),
     ]:
         sch = _write(tmp_path, THROUGH_R1 + extra)
         reported = bool(find_pins_on_wire_interiors(sch))
-        assert _kicad_joins_r1_r2(sch) is joined
-        assert reported is not joined
+        assert reported is not joined_by_kicad_10
+        assert _kicad_joins_r1_r2(sch) is (joined_by_kicad_10 or _kicad_joins_mid_wire())
 
 
 def test_tool_reply_adds_the_new_key_next_to_collisions(tmp_path):
@@ -225,3 +227,6 @@ def test_tool_reply_adds_the_new_key_next_to_collisions(tmp_path):
     assert _pins(reply["pinsOnWireInterior"]) == [("R1", "2")]
     assert reply["pinsOnWireInteriorCount"] == 1
     assert "1 pin(s)" in reply["message"]
+    # Only KiCad 10 leaves the pin unconnected, so the message must not claim it outright.
+    assert "without a junction" in reply["message"]
+    assert "KiCad 11 connects them" in reply["message"]

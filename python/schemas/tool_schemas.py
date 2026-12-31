@@ -793,7 +793,7 @@ COMPONENT_TOOLS = [
     {
         "name": "place_component",
         "title": "Place Component",
-        "description": "Places a component with specified footprint at given coordinates on the board.",
+        "description": "Place a library footprint using componentId or footprint, and position or flat x/y (default mm). Live placement requires a local library and KiCad 11 CLI; save explicitly.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -804,24 +804,49 @@ COMPONENT_TOOLS = [
                 "footprint": {
                     "type": "string",
                     "description": "Footprint library:name (e.g., Resistor_SMD:R_0805_2012Metric)",
+                    "minLength": 1,
                 },
-                "x": {"type": "number", "description": "X coordinate in millimeters"},
-                "y": {"type": "number", "description": "Y coordinate in millimeters"},
+                "componentId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Alias for footprint",
+                },
+                "value": {"type": "string"},
+                "boardPath": {
+                    "type": "string",
+                    "description": "Must match the open PCB in live mode",
+                },
+                "position": {
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "number"},
+                        "y": {"type": "number"},
+                        "unit": {"type": "string", "enum": ["mm", "inch", "mil"]},
+                    },
+                    "required": ["x", "y"],
+                },
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "unit": {"type": "string", "enum": ["mm", "inch", "mil"]},
                 "rotation": {
                     "type": "number",
-                    "description": "Rotation angle in degrees (0-360)",
-                    "minimum": 0,
-                    "maximum": 360,
+                    "description": "Rotation angle in degrees before flipping to B.Cu",
                     "default": 0,
                 },
                 "layer": {
                     "type": "string",
-                    "enum": ["F.Cu", "B.Cu"],
-                    "description": "Board layer (top or bottom)",
+                    "description": "F.Cu or B.Cu, including board-defined names",
                     "default": "F.Cu",
                 },
             },
-            "required": ["reference", "footprint", "x", "y"],
+            "anyOf": [{"required": ["componentId"]}, {"required": ["footprint"]}],
+            "oneOf": [
+                {
+                    "required": ["position"],
+                    "not": {"anyOf": [{"required": [key]} for key in ("x", "y", "unit")]},
+                },
+                {"required": ["x", "y"], "not": {"required": ["position"]}},
+            ],
         },
     },
     {
@@ -901,21 +926,29 @@ COMPONENT_TOOLS = [
     {
         "name": "edit_component",
         "title": "Edit Component Properties",
-        "description": "Modifies properties of an existing component (value, footprint, etc.).",
+        "description": "Edit PCB reference and value in one unsaved live edit. Footprint replacement requires file mode. Does not update the schematic.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "reference": {
                     "type": "string",
-                    "description": "Component reference designator",
+                    "pattern": r"^\S+$",
+                    "description": "PCB reference designator",
                 },
-                "value": {"type": "string", "description": "New component value"},
+                "newReference": {
+                    "type": "string",
+                    "pattern": r"^\S+$",
+                    "description": "New PCB reference designator",
+                },
+                "value": {"type": "string", "pattern": r"\S", "description": "New component value"},
                 "footprint": {
                     "type": "string",
-                    "description": "New footprint library:name",
+                    "pattern": r"\S",
+                    "description": "New footprint library:name (file mode only)",
                 },
             },
             "required": ["reference"],
+            "anyOf": [{"required": [k]} for k in ("newReference", "value", "footprint")],
         },
     },
     {
@@ -3419,9 +3452,10 @@ SCHEMATIC_TOOLS = [
             "unacceptable in schematics — they indicate routing mistakes where a wire was drawn across "
             "a component instead of around it. "
             "Also lists, under pinsOnWireInterior (with pinsOnWireInteriorCount), every symbol pin, "
-            "power pins included, that lies on the middle of a wire without being connected to it: "
-            "KiCad joins a pin to a wire only where the wire ends or where a junction sits on the pin, "
-            "so a label there does not connect it to the wire. collisions and count are unchanged."
+            "power pins included, that lies on the middle of a wire without a junction on the pin: "
+            "KiCad 10 leaves such a pin unconnected, even with a label there, while KiCad 11 connects "
+            "it to the wire. Add a junction if they should connect, or move the wire if not. "
+            "collisions and count are unchanged."
         ),
         "inputSchema": {
             "type": "object",

@@ -128,6 +128,19 @@ def test_diagonal_tee():
     assert _junctions(data) == [(110.0, 110.0)]
 
 
+def _kicad_joins_mid_wire() -> bool:
+    """True when kicad-cli joins a wire end or pin to a wire's middle without a
+    junction. KiCad 11 does (checked with 11.0.0-rc1), KiCad 10 does not."""
+    version = subprocess.run(
+        ["kicad-cli", "version"],
+        capture_output=True,
+        text=True,
+        check=True,
+        stdin=subprocess.DEVNULL,
+    ).stdout
+    return int(version.split(".")[0]) >= 11
+
+
 def _kicad_joins_r1_r2(sch: Path) -> bool:
     """True when KiCad's netlist puts R1 pin 2 and R2 pin 2 on one net."""
     out = sch.with_suffix(".net")
@@ -166,7 +179,8 @@ def test_kicad_connects_the_tee_after_sync(tmp_path):
         pytest.skip("needs kicad-cli")
     sch = tmp_path / "p.kicad_sch"
     sch.write_text(_sch(TEE, SYMBOLS))
-    assert not _kicad_joins_r1_r2(sch)  # KiCad leaves the T open without a junction
+    # Without a junction, KiCad 10 leaves the T open.
+    assert _kicad_joins_r1_r2(sch) is _kicad_joins_mid_wire()
 
     data = sexpdata.loads(sch.read_text())
     WireManager.sync_junctions(data)

@@ -142,6 +142,18 @@ All notable changes to the KiCAD MCP Server project are documented here.
   Boards in KiCad 9's net-code format and KiCad 10's net-by-name format are
   both read; KiCad 5 boards are refused with an error (#681).
 
+- **Live library footprint placement (#681).** `place_component` places a real
+  library footprint on the board open in KiCad 11 over IPC, without reloading
+  the board, taking `componentId` or `footprint` and either `position` or flat
+  `x`/`y`. A missing footprint fails without leaving a placeholder, and live
+  placement needs a local library and the KiCad 11 CLI. Save explicitly.
+
+- **Live reference and value edits (#681).** `edit_component` changes a
+  footprint's reference and value in one unsaved live edit over IPC, without
+  rewriting the footprint: pads, 3D models, position and orientation are left
+  untouched. Footprint replacement still requires file mode, and the schematic
+  is not updated.
+
 ### New Tools
 
 - **`create_footprint_from_image`** converts a PNG or JPEG logo into a reusable
@@ -157,6 +169,34 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`KICAD_BACKEND=ipc` skips the `pcbnew` prerequisite check (#681).** The
+  server no longer blocks startup on a missing `pcbnew` import when the IPC
+  backend is selected, so it runs on a KiCad 11 install without SWIG.
+
+- **`add_schematic_component` accepts a flat `symbol` parameter (#766).** The
+  tool declared a top-level `symbol` (with `x`/`y`) that the handler ignored
+  unless it was wrapped in `component`. The handler now builds the component
+  from the flat parameters, with `Lib:Name` or a bare name defaulting to
+  the `Device` library.
+
+- **`list_libraries` honours `search_paths`.** The Node tool declared an
+  optional `search_paths` parameter that the Python handler never read, so
+  extra footprint library folders were silently ignored. The handler now
+  forwards it (accepting the `searchPaths` spelling too) and
+  `LibraryManager.list_libraries()` reports `.pretty` directories found there.
+
+- **`edit_footprint_pad` changes only the pad it is asked to.** In a footprint
+  that keeps each pad on one line, as KiCad 7 writes them, a new position, size
+  or drill also went to the next pad: moving pad 1 put pad 2 on the same spot.
+  Adding a drill to such a pad left a file KiCad could not load.
+- **`delete_symbol` removes only the named symbol when symbols are on one line.**
+  It could delete the next symbol too, or delete nothing and still report success.
+  `create_symbol` with `overwrite` had the same problem.
+
+- **`find_wires_crossing_symbols` no longer tells KiCad 11 users that a connected
+  pin is unconnected.** KiCad 11 (checked with 11.0.0-rc1) joins a pin to a wire that
+  runs through it without a junction; KiCad 10 does not. The pins are still listed
+  under `pinsOnWireInterior`, and the text now says what each version does.
 - **Newly added library symbols are found without a restart.** `search_symbols`,
   `list_library_symbols` and `get_symbol_info` kept the list from the first time a
   library was read, so a symbol added by KiCad or by a parts plugin stayed
@@ -625,6 +665,12 @@ All notable changes to the KiCAD MCP Server project are documented here.
   `pcbnew` import checks built a shell command from `KICAD_PYTHON`; they now
   pass it to `execFile` as the program, so a value with quotes or `&` is
   looked up as a file name instead of being run (#712).
+
+- **`check_kicad_ui` no longer counts other programs as KiCad on Linux and
+  macOS.** Any process with a KiCad path in its command line counted, such as
+  `kicad-cli`, another script on KiCad's Python, or an editor with a file from
+  a `kicad` folder, so it could say KiCad was running when it was closed. Now
+  only `kicad`, `pcbnew` and `eeschema` themselves count.
 
 ## [2.10.0] - 2026-12-02
 
