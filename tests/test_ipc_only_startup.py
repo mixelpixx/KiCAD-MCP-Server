@@ -118,3 +118,19 @@ def test_schematic_open_in_kicad_is_still_protected_without_pcbnew(tmp_path):
 
     assert not reply["success"] and "open in KiCad" in reply["message"]
     assert sch.read_bytes() == before
+
+
+def test_ipc_only_lists_edit_component():
+    proc = subprocess.run(
+        [sys.executable, "-c", _WORKER, "pcbnew", "[]"],
+        cwd=Path(__file__).resolve().parents[1] / "python",
+        env=dict(os.environ, KICAD_BACKEND="ipc"),
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n",
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    reply = json.loads(proc.stdout.splitlines()[-1])
+    (tool,) = [t for t in reply["result"]["tools"] if t["name"] == "edit_component"]
+    assert {"reference", "newReference", "value"} <= tool["inputSchema"]["properties"].keys()

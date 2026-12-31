@@ -307,10 +307,35 @@ class SchematicHandlersMixin:
             if not schematic_path:
                 return {"success": False, "message": "Schematic path is required"}
             if not component:
-                return {"success": False, "message": "Component definition is required"}
+                if params.get("symbol"):
+                    component = {
+                        k: params[k]
+                        for k in (
+                            "symbol",
+                            "reference",
+                            "value",
+                            "footprint",
+                            "x",
+                            "y",
+                            "unit",
+                            "angle",
+                            "mirrorY",
+                        )
+                        if k in params
+                    }
+                else:
+                    return {"success": False, "message": "Component definition is required"}
 
-            comp_type = component.get("type", "R")
-            library = component.get("library", "Device")
+            raw_symbol = component.get("symbol")
+            if isinstance(raw_symbol, str) and raw_symbol.strip():
+                sym_lib, sym_type = (
+                    raw_symbol.split(":", 1) if ":" in raw_symbol else ("Device", raw_symbol)
+                )
+            else:
+                sym_lib, sym_type = "Device", "R"
+
+            comp_type = component.get("type", sym_type)
+            library = component.get("library", sym_lib)
             reference = component.get("reference", "X?")
             # Derive project path from schematic path for project-local library resolution.
             # Walk up from the schematic file to find the directory that owns the project
@@ -4397,7 +4422,8 @@ class SchematicHandlersMixin:
                 "pinsOnWireInteriorCount": len(pins_on_wire),
                 "message": (
                     f"Found {len(result)} wire(s) crossing symbols and "
-                    f"{len(pins_on_wire)} pin(s) on a wire's interior, not connected to it"
+                    f"{len(pins_on_wire)} pin(s) on a wire's interior without a junction "
+                    "(KiCad 10 leaves them unconnected, KiCad 11 connects them)"
                 ),
             }
         except Exception as e:

@@ -62,6 +62,7 @@ def _board(enabled: Any = None) -> MagicMock:
 
 def _api(monkeypatch: Any, board: MagicMock) -> IPCBoardAPI:
     api = IPCBoardAPI.__new__(IPCBoardAPI)
+    api._kicad = MagicMock()
     monkeypatch.setattr(IPCBoardAPI, "_get_board", lambda self: board)
     monkeypatch.setattr(IPCBoardAPI, "_notify", lambda self, *a, **k: None, raising=False)
     return api
@@ -385,22 +386,22 @@ def test_add_track_falls_back_to_canonical_names_before_kicad_10_0_6(monkeypatch
 )
 def test_place_passes_the_canonical_side_on(monkeypatch: Any, layer: str, canonical: str) -> None:
     api = _api(monkeypatch, _board())
-    loaded = object()
-    monkeypatch.setattr(IPCBoardAPI, "_load_footprint_from_library", lambda self, fp: loaded)
-    placed = MagicMock(return_value=True)
-    monkeypatch.setattr(IPCBoardAPI, "_place_loaded_footprint", placed)
+    placed = MagicMock()
+    monkeypatch.setattr("commands.ipc_place.place_live", placed)
 
     assert api.place_component("R1", "Lib:R", 1, 2, 0, layer, "") is True
-    assert placed.call_args.args[5] == canonical
+    assert placed.call_args.args[-1] is (canonical == "B.Cu")
 
 
-def test_placeholder_on_the_boards_back_name_goes_on_the_back(monkeypatch: Any) -> None:
+def test_missing_library_does_not_create_placeholder(monkeypatch: Any) -> None:
     board = _board()
     api = _api(monkeypatch, board)
-    monkeypatch.setattr(IPCBoardAPI, "_load_footprint_from_library", lambda self, fp: None)
-
-    assert api.place_component("R1", "Lib:R", 1, 2, 0, "bottom_layer", "") is True
-    assert board.create_items.call_args.args[0].layer == B_CU
+    monkeypatch.setattr(
+        "commands.ipc_place.place_live", MagicMock(side_effect=ValueError("Missing"))
+    )
+    with pytest.raises(ValueError, match="Missing"):
+        api.place_component("R1", "Lib:R", 1, 2, 0, "bottom_layer", "")
+    board.create_items.assert_not_called()
 
 
 @pytest.mark.parametrize("layer", ["F.SilkS", "In1.Cu", "nonsense"])
@@ -408,7 +409,7 @@ def test_place_refuses_a_layer_a_footprint_cannot_be_on(monkeypatch: Any, layer:
     board = _board()
     api = _api(monkeypatch, board)
     load = MagicMock()
-    monkeypatch.setattr(IPCBoardAPI, "_load_footprint_from_library", load)
+    monkeypatch.setattr("commands.ipc_place.place_live", load)
 
     with pytest.raises(InvalidLayerError, match=layer):
         api.place_component("R1", "Lib:R", 1, 2, 0, layer, "")

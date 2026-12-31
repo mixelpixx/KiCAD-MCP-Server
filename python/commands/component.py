@@ -19,7 +19,7 @@ from utils.board_items import delete_board_item
 from utils.component_query import _pad_number_key, _point_inside, _query_box
 from utils.component_query import row_inside_query as row_inside_query
 from utils.courtyard import check_courtyards, reanchor_box
-from utils.geometry import requested_position
+from utils.geometry import placement_position, requested_position
 from utils.placement_clearance import placement_clearance
 
 logger = logging.getLogger("kicad_interface")
@@ -93,7 +93,7 @@ class ComponentCommands(PlacementOptimizer):
             # "footprint" and gives flat x/y; the zod schema sends componentId
             # and position.
             component_id = params.get("componentId") or params.get("footprint")
-            position = requested_position(params)
+            position = placement_position(params)
             reference = params.get("reference")
             value = params.get("value")
             footprint = params.get("footprint")

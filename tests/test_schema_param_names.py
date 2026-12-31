@@ -59,14 +59,11 @@ pytestmark = [
 
 # zod-declared (or object-literal-sent) keys the Python handler never reads.
 KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {
-    "list_libraries": {"search_paths"},
     "set_design_rules": {"courtyardClearance", "requireCourtyard"},
 }
 
 # tool_schemas.py property names the Python handler never reads.
-KNOWN_JSONRPC_UNREAD: Dict[str, Set[str]] = {
-    "add_schematic_component": {"symbol"},
-}
+KNOWN_JSONRPC_UNREAD: Dict[str, Set[str]] = {}
 
 # TypeScript tools that call a Python command with no entry in command_routes:
 # every call answers "unknown command".
