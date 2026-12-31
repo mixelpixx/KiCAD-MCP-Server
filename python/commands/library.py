@@ -273,9 +273,30 @@ class LibraryManager:
         """
         return PlatformHelper.find_kicad_3rd_party_dir()
 
-    def list_libraries(self) -> List[str]:
-        """Get list of available library nicknames"""
-        return list(self.libraries.keys())
+    def list_libraries(self, search_paths: Optional[List[str]] = None) -> List[str]:
+        """Get list of available library nicknames.
+
+        ``search_paths`` adds ``.pretty`` directories that are not registered in
+        an ``fp-lib-table``, named by their directory stem, after the table's
+        own entries. That covers a library folder KiCad has never been told
+        about, which is what the ``search_paths`` tool parameter is for.
+        """
+        nicknames = list(self.libraries.keys())
+        for entry in search_paths or []:
+            path = Path(entry)
+            if not path.is_dir():
+                logger.warning(f"Ignoring search path that is not a directory: {entry}")
+                continue
+            if path.suffix == ".pretty":
+                # entry IS the .pretty directory (e.g. /path/to/MyLib.pretty)
+                if path.stem not in self.libraries and path.stem not in nicknames:
+                    nicknames.append(path.stem)
+            else:
+                # entry is a parent directory; discover .pretty subdirectories
+                for pretty in sorted(path.glob("*.pretty")):
+                    if pretty.stem not in self.libraries and pretty.stem not in nicknames:
+                        nicknames.append(pretty.stem)
+        return nicknames
 
     def get_library_path(self, nickname: str) -> Optional[str]:
         """Get filesystem path for a library nickname"""
@@ -445,7 +466,10 @@ class LibraryCommands:
     def list_libraries(self, params: Dict) -> Dict:
         """List all available footprint libraries"""
         try:
-            libraries = self.library_manager.list_libraries()
+            # "search_paths" is what the Node tool declares; "searchPaths" is the
+            # spelling the symbol side uses, kept so either caller works.
+            search_paths = params.get("search_paths") or params.get("searchPaths")
+            libraries = self.library_manager.list_libraries(search_paths)
             return {"success": True, "libraries": libraries, "count": len(libraries)}
         except Exception as e:
             logger.error(f"Error listing libraries: {e}")

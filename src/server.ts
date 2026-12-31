@@ -499,8 +499,14 @@ export class KiCADMcpServer {
       errors.push("Project not built. Run: npm run build");
     }
 
+    // An explicit IPC backend talks to KiCad through kicad-python and never
+    // imports pcbnew, so requiring the SWIG module here rejects a valid KiCad
+    // install that ships without Python bindings.
+    const backendPreference = (process.env.KICAD_BACKEND || "auto").toLowerCase();
+    const pcbnewRequired = backendPreference !== "ipc";
+
     // Try to test pcbnew import (quick validation)
-    if (pythonExecutableAvailable && existsSync(this.kicadScriptPath)) {
+    if (pcbnewRequired && pythonExecutableAvailable && existsSync(this.kicadScriptPath)) {
       logger.info("Validating pcbnew module access...");
 
       try {

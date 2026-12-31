@@ -128,9 +128,30 @@ def _array(params):
         yield f"{prefix}{start + i}", int(x * scale), int(y * scale), angle
 
 
-def _create(board, copies, used_ids):
+def verify_footprint(actual, expected, used_ids):
     from kicad_api.ipc_backend import _same_angle
 
+    for item in [actual, *actual.definition.pads]:
+        key = item.id.value
+        if not key or key in used_ids:
+            raise RuntimeError("KiCad returned a missing or reused footprint/pad UUID")
+        used_ids.add(key)
+    if (
+        actual.proto.symbol_path.path
+        or actual.reference_field.text.value != expected.reference_field.text.value
+        or actual.value_field.text.value != expected.value_field.text.value
+        or str(actual.definition.id) != str(expected.definition.id)
+        or actual.layer != expected.layer
+        or actual.position.x != expected.position.x
+        or actual.position.y != expected.position.y
+        or not _same_angle(actual.orientation.degrees, expected.orientation.degrees)
+        or len(actual.definition.models) != len(expected.definition.models)
+        or not _pads_match(actual, expected)
+    ):
+        raise RuntimeError("Created footprint does not match requested geometry or nets")
+
+
+def _create(board, copies, used_ids):
     commit = board.begin_commit()
     try:
         created = {fp.reference_field.text.value: fp for fp in board.create_items(copies)}
@@ -139,23 +160,7 @@ def _create(board, copies, used_ids):
         ordered = []
         for expected in copies:
             actual = created[expected.reference_field.text.value]
-            for item in [actual, *actual.definition.pads]:
-                key = item.id.value
-                if not key or key in used_ids:
-                    raise RuntimeError("KiCad returned a missing or reused footprint/pad UUID")
-                used_ids.add(key)
-            if (
-                actual.proto.symbol_path.path
-                or actual.value_field.text.value != expected.value_field.text.value
-                or str(actual.definition.id) != str(expected.definition.id)
-                or actual.layer != expected.layer
-                or actual.position.x != expected.position.x
-                or actual.position.y != expected.position.y
-                or not _same_angle(actual.orientation.degrees, expected.orientation.degrees)
-                or len(actual.definition.models) != len(expected.definition.models)
-                or not _pads_match(actual, expected)
-            ):
-                raise RuntimeError("Created footprint does not match requested geometry or nets")
+            verify_footprint(actual, expected, used_ids)
             ordered.append(actual)
         board.push_commit(commit, f"Created {len(ordered)} components")
         return ordered
