@@ -102,6 +102,29 @@ function getWindowsKiCadPythonCandidates(): string[] {
  * or undefined if pythonExe isn't a KiCAD bundled python.
  */
 function deriveKiCadSitePackages(pythonExe: string): string | undefined {
+  // Flatpak keeps KiCad's Python and its site-packages under a versioned
+  // app directory, so derive them from that path on every platform.
+  if (pythonExe.includes("org.kicad.KiCad")) {
+    const appFiles = pythonExe.replace(/\/bin\/python.*$/, "/files");
+    for (const version of ["3.14", "3.13", "3.12", "3.11", "3.10", "3.9"]) {
+      const candidate = join(appFiles, "lib", `python${version}`, "site-packages");
+      if (existsSync(join(candidate, "pcbnew.py"))) return candidate;
+    }
+    try {
+      const libDir = join(appFiles, "lib");
+      for (const entry of readdirSync(libDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.startsWith("python")) continue;
+        for (const sub of ["site-packages", "dist-packages"]) {
+          const candidate = join(libDir, entry.name, sub);
+          if (existsSync(join(candidate, "pcbnew.py"))) return candidate;
+        }
+      }
+    } catch {
+      // Fall through to the platform-specific discovery below.
+    }
+    return undefined;
+  }
+
   if (process.platform !== "win32") return undefined;
   const lower = pythonExe.toLowerCase();
   if (!lower.endsWith("python.exe") || !lower.includes("kicad")) return undefined;
@@ -112,6 +135,30 @@ function deriveKiCadSitePackages(pythonExe: string): string | undefined {
     join(versionDir, "lib", "python3", "dist-packages"),
   ];
   return candidates.find((p) => existsSync(p));
+}
+
+/**
+ * Libraries needed to run KiCad's bundled Python when it comes from a Flatpak.
+ * The interpreter and pcbnew live under the app directory, but their shared
+ * objects are split between the app and the Flatpak runtime.
+ */
+function flatpakLibraryPath(pythonExe: string): string | undefined {
+  if (!pythonExe.includes("org.kicad.KiCad")) return undefined;
+  const appFiles = pythonExe.replace(/\/bin\/python.*$/, "/files");
+  const parts = [join(appFiles, "lib")];
+  try {
+    const output = execSync(
+      "find /var/lib/flatpak/runtime -name 'libjpeg.so.62' -printf '%h\\n' 2>/dev/null | sort -u",
+      { encoding: "utf-8" },
+    );
+    for (const line of output.trim().split("\\n")) {
+      if (line) parts.push(line);
+    }
+  } catch {
+    // Fall through to the app library alone; startup validation will report
+    // the missing dependency if it is not enough.
+  }
+  return [...new Set(parts)].join(":");
 }
 
 /**
@@ -203,6 +250,11 @@ function findPythonExecutable(scriptPath: string): string {
       "/usr/lib/kicad/bin/python3",
       "/usr/local/lib/kicad/bin/python3",
       "/opt/kicad/bin/python3",
+      // Flatpak installs keep KiCad under a versioned app directory. The
+      // bundled interpreter is named `python`, not `python3`.
+      "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/bin/python",
+      `${process.env.HOME}/.local/share/flatpak/app/org.kicad.KiCad/current/active/files/bin/python`,
+      "/app/bin/python", // Running inside the Flatpak sandbox.
     ];
 
     for (const path of linuxKicadPaths) {
@@ -509,6 +561,14 @@ export class KiCADMcpServer {
     if (pcbnewRequired && pythonExecutableAvailable && existsSync(this.kicadScriptPath)) {
       logger.info("Validating pcbnew module access...");
 
+      const validationEnv = { ...process.env };
+      if (pythonExe.includes("org.kicad.KiCad")) {
+        const flatpakLibs = flatpakLibraryPath(pythonExe);
+        if (flatpakLibs) validationEnv.LD_LIBRARY_PATH = flatpakLibs;
+        const flatpakSitePackages = deriveKiCadSitePackages(pythonExe);
+        if (flatpakSitePackages) validationEnv.PYTHONPATH = flatpakSitePackages;
+      }
+
       try {
         const { stdout, stderr } = await new Promise<{
           stdout: string;
@@ -519,7 +579,7 @@ export class KiCADMcpServer {
             ["-c", "import pcbnew; print('OK')"],
             {
               timeout: 5000,
-              env: { ...process.env },
+              env: validationEnv,
               windowsHide: true,
             },
             (error: any, stdout: string, stderr: string) => {
@@ -634,13 +694,21 @@ export class KiCADMcpServer {
       if (derivedSitePackages && !process.env.PYTHONPATH) {
         logger.info(`Using KiCAD site-packages: ${derivedSitePackages}`);
       }
+      const flatpakLibs = flatpakLibraryPath(pythonExe);
+      const ldLibraryPath = flatpakLibs
+        ? `${flatpakLibs}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ""}`
+        : process.env.LD_LIBRARY_PATH;
       this.pythonExecutable = pythonExe;
       const pythonPath = computePythonPath(
         process.platform,
         process.env.PYTHONPATH,
         derivedSitePackages,
       );
-      this.pythonEnv = pythonPath ? { ...process.env, PYTHONPATH: pythonPath } : { ...process.env };
+      this.pythonEnv = {
+        ...process.env,
+        ...(pythonPath ? { PYTHONPATH: pythonPath } : {}),
+        ...(ldLibraryPath ? { LD_LIBRARY_PATH: ldLibraryPath } : {}),
+      };
 
       this.spawnPythonProcess();
       // A worker exists now; queued calls run once it reports READY.
