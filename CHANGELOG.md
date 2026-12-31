@@ -27,9 +27,13 @@ All notable changes to the KiCAD MCP Server project are documented here.
 - **`suggest_placement` over IPC** previews placements on the board open in
   KiCad. Set `apply: true` to move and rotate components in one undoable
   commit. Save in KiCad to persist the changes.
+- **Schematic tools without `pcbnew` (#681).** 34 tools that read, edit or export a
+  `.kicad_sch` file now also work in IPC-only mode, which is how the server runs on
+  KiCad 11. A schematic that is open in KiCad is still not edited.
+
 - **IPC-only startup** lets the server run with `KICAD_BACKEND=ipc` when
   `pcbnew` is missing or its native module cannot load. A live IPC connection
-  is required. Only IPC tools are available in this mode (#681).
+  is required. Only IPC and schematic file tools are available in this mode (#681).
 
 - **Live net class definitions (#681).** `create_netclass` edits the open project
   and verifies the result. Save explicitly with `save_project`. Net assignment

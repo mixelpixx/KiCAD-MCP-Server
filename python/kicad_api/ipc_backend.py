@@ -557,7 +557,8 @@ class IPCBackend(KiCADBackend):
         Each entry has the root sheet's file name and, when KiCad reports the
         project, its full path ("" otherwise). KiCad 10's IPC API can list open
         schematics but cannot edit, save or reload them, and KiCad 10.0.7
-        leaves the project path empty for schematics.
+        leaves the project path empty for schematics. KiCad 11.0.0-rc1 leaves
+        the file name empty and reports the project's name and path instead.
         """
         if not self.is_connected():
             return []
@@ -566,10 +567,15 @@ class IPCBackend(KiCADBackend):
 
             schematics = []
             for doc in self._kicad.get_open_documents(DocumentType.DOCTYPE_SCHEMATIC):
+                project = getattr(doc, "project", None)
                 name = str(getattr(doc, "board_filename", "") or "")
+                project_name = str(getattr(project, "name", "") or "")
+                if not name and project_name:
+                    # The root sheet is named after the project.
+                    name = f"{project_name}.kicad_sch"
                 if not name.endswith(".kicad_sch"):
                     continue
-                root = str(getattr(getattr(doc, "project", None), "path", "") or "")
+                root = str(getattr(project, "path", "") or "")
                 schematics.append(
                     {
                         "name": os.path.basename(name),
