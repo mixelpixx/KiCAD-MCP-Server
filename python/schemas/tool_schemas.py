@@ -419,7 +419,9 @@ BOARD_TOOLS = [
         "name": "add_layer",
         "title": "Enable Copper Layer",
         "description": (
-            "Enables a copper layer in the board stackup and gives it a name. "
+            "Enables copper layers in pairs. Live IPC requires a default stackup and "
+            "canonical names for new signal layers (type copper or signal). The change "
+            "cannot be undone. Check Board Setup and use save_project to persist it. "
             "Copper layers only — KiCad's technical and user layers (silkscreen, "
             "mask, courtyard, Dwgs.User, ...) are a fixed set that always exists "
             "and cannot be added."

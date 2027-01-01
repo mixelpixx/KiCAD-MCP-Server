@@ -29,6 +29,7 @@ export const LONG_RUNNING_COMMANDS = [
   "run_drc",
   "get_drc_violations",
   "get_stackup",
+  "add_layer",
   "get_design_rules",
   "get_board_2d_view",
   "check_clearance",

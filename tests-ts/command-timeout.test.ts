@@ -19,6 +19,10 @@ describe("computeCommandTimeout", () => {
     expect(computeCommandTimeout("export_dsn", {}, {})).toBeGreaterThan(60_000 + 360_000);
   });
 
+  it("allows a full layer preflight snapshot before add_layer", () => {
+    expect(computeCommandTimeout("add_layer", {}, {})).toBeGreaterThan(60_000);
+  });
+
   it("allows a full board snapshot plus parsing for get_stackup", () => {
     expect(computeCommandTimeout("get_stackup", {})).toBeGreaterThan(60_000);
   });

@@ -7,7 +7,7 @@
 **Version:** 2.10.0
 **Tools registered on the server:** 264
 **Tools indexed for keyword discovery:** 264 in 21 categories
-**Last updated:** 2026-12-24
+**Last updated:** 2027-01-01
 
 ## How to read this document
 
@@ -61,7 +61,7 @@ _Source: `src/tools/board.ts`_
 | `set_board_size`        | Set PCB dimensions (width, height, unit)                                                                                            | Essential |
 | `set_board_origin`      | Set the auxiliary (drill/place) origin and/or grid origin of a .kicad_pcb.                                                          | `board`   |
 | `get_board_origin`      | Read back the auxiliary (drill/place) origin and grid origin of a .kicad_pcb in mm.                                                 | `board`   |
-| `add_layer`             | Add copper/technical/signal layer                                                                                                   | `board`   |
+| `add_layer`             | Enable copper layers in pairs; live IPC requires a default stackup and cannot undo the change                                       | `board`   |
 | `set_active_layer`      | Change the active working layer                                                                                                     | `board`   |
 | `get_board_info`        | Get board metadata and properties                                                                                                   | Essential |
 | `get_layer_list`        | List all layers on the board                                                                                                        | `board`   |
