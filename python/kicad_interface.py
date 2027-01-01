@@ -6344,8 +6344,12 @@ class KiCADInterface(SchematicHandlersMixin):
             import sys
             import textwrap
 
+            # With -c, Python puts the current folder first on sys.path. Drop it, or
+            # a pcbnew.py in the user's project would be run instead of KiCad's.
             script = textwrap.dedent(f"""
-import pcbnew, sys
+import sys
+sys.path = [p for p in sys.path if p]
+import pcbnew
 board = pcbnew.LoadBoard({repr(board_path)})
 filler = pcbnew.ZONE_FILLER(board)
 filler.Fill(board.Zones())

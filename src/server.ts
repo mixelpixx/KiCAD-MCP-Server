@@ -516,7 +516,9 @@ export class KiCADMcpServer {
         }>((resolve, reject) => {
           execFile(
             pythonExe,
-            ["-c", "import pcbnew; print('OK')"],
+            // With -c, Python puts the current folder first on sys.path. That is
+            // usually the user's project, so a pcbnew.py in there would be run.
+            ["-c", "import sys; sys.path = [p for p in sys.path if p]; import pcbnew; print('OK')"],
             {
               timeout: 5000,
               env: { ...process.env },
