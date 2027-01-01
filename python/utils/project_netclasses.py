@@ -64,6 +64,64 @@ def netclass_pattern_for_net(net_name: str) -> str:
     return "".join(_NETCLASS_LITERAL.get(c, c) for c in net_name)
 
 
+def apply_net_assignment_to_project_settings(
+    data: Dict[str, Any], net_name: str, class_name: str
+) -> Dict[str, Any]:
+    """Insert or update a net's netclass assignment in a parsed ``.kicad_pro`` dict.
+    Pure: mutates and returns ``data``; performs no I/O.
+
+    Explicit per-net assignments live in ``net_settings.netclass_assignments``
+    on KiCad 9+ (net name -> list of class names). A net keeps only the most
+    recent assignment here — composite/multi-class membership is not modeled.
+
+    Note the key is present-but-null in a freshly written project: KiCad emits
+    ``"netclass_assignments": null`` when there are no assignments (see
+    ``utils/kicad_project.py``, captured from real pcbnew output). ``setdefault``
+    would hand back that ``None`` rather than replacing it, so the key has to be
+    normalized to a dict explicitly — otherwise assignment raises ``TypeError``
+    on every real project file.
+    """
+    net_settings = data.setdefault("net_settings", {})
+    if not isinstance(net_settings, dict):
+        net_settings = {}
+        data["net_settings"] = net_settings
+    assignments = net_settings.get("netclass_assignments")
+    if not isinstance(assignments, dict):
+        assignments = {}
+        net_settings["netclass_assignments"] = assignments
+    assignments[net_name] = [class_name]
+    # The durable record is an exact-name entry in netclass_patterns. KiCad treats
+    # netclass_assignments as DERIVED from the schematic's net-class directives and
+    # rewrites it on Update PCB from Schematic: on a schematic with no directives a
+    # sync (sync_schematic_to_board) leaves it empty and every assignment made here
+    # is silently lost. The user-defined patterns survive a sync. Seen on a real
+    # 6-layer HV board: 21 voltage-class assignments dropped, every clearance rule
+    # keyed on those classes stopped matching, and DRC still passed.
+    #
+    # The pattern is the name made literal for KiCad (see netclass_pattern_for_net): KiCad reads
+    # a pattern as a regular expression, so the raw name would also capture other
+    # nets. A re-assignment updates the net's entry in place; an entry holding the
+    # raw name (what an earlier build of this code wrote) is the same net's record
+    # and is rewritten to the escaped form rather than left beside it.
+    pattern = netclass_pattern_for_net(net_name)
+    patterns = net_settings.get("netclass_patterns")
+    if not isinstance(patterns, list):
+        patterns = []
+        net_settings["netclass_patterns"] = patterns
+    for entry in patterns:
+        if isinstance(entry, dict) and entry.get("pattern") in (
+            pattern,
+            net_name,
+            re.escape(net_name),  # what this tool wrote before the KiCad-literal form
+        ):
+            entry["pattern"] = pattern
+            entry["netclass"] = class_name
+            break
+    else:
+        patterns.append({"netclass": class_name, "pattern": pattern})
+    return data
+
+
 # net_settings.classes numeric fields (millimetres) -> NETCLASS setter names.
 # Same field vocabulary as commands/routing.py's _NETCLASS_NUMERIC_FIELDS.
 _NETCLASS_MM_SETTERS: Tuple[Tuple[str, str], ...] = (

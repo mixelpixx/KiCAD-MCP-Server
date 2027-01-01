@@ -514,6 +514,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 set_board_origin=self.board_origin_commands.set_board_origin,
                 get_board_origin=self.board_origin_commands.get_board_origin,
                 set_net_color=self._set_net_color,
+                assign_net_to_class=self._assign_saved_net,
                 get_component_list=self._ipc_get_component_list,
                 edit_component=self._ipc_edit_component,
                 get_component_pads=self._ipc_get_component_pads,
@@ -1479,6 +1480,11 @@ class KiCADInterface(SchematicHandlersMixin):
             refusal = self._refuse_if_schematic_open(command, params)
             if refusal:
                 return refusal
+
+            if command == "assign_net_to_class" and any(
+                key in params for key in self._BOARD_TARGET_PARAMS
+            ):
+                return self._assign_saved_net(params)
 
             # Neither net-class tool switches boards. An unrelated path must
             # not bypass the guard on the project the file handler would edit.
@@ -6603,6 +6609,44 @@ print("ok")
         except Exception as e:
             logger.error(f"IPC route_arc_trace error: {e}")
             return {"success": False, "message": str(e)}
+
+    def _assign_saved_net(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.net_assignment import assign_saved
+
+        try:
+            if not params.get("boardPath"):
+                raise ValueError("Provide boardPath for a closed project")
+            if (
+                self.board is not None
+                or self._authoritative_board_path()
+                or getattr(self, "session_backend", None) == "ipc"
+            ):
+                raise ValueError("Close the loaded project before selecting a saved board")
+            self._connect_ipc_if_kicad_started()
+
+            def check_closed(path):
+                if self.use_ipc:
+                    if not self._ipc_session_alive():
+                        raise ValueError("Cannot confirm that the target project is closed")
+                    live = self.ipc_backend.get_open_board_path()
+                    doc = self.ipc_board_api._kicad.get_board().document
+                    active = Path(doc.project.path) / doc.board_filename
+                    project = Path(doc.project.path) / (doc.project.name + ".kicad_pro")
+                    if (
+                        not live
+                        or not doc.project.name
+                        or not active.is_absolute()
+                        or active.resolve() != Path(live).resolve()
+                        or active.resolve() == path.resolve()
+                        or project.resolve() == path.with_suffix(".kicad_pro").resolve()
+                    ):
+                        raise ValueError("Close the target project in KiCad first")
+                elif KiCADProcessManager.is_running(assume_running_on_error=True):
+                    raise ValueError("Cannot confirm that the target project is closed without IPC")
+
+            return assign_saved(params, check_closed)
+        except Exception as exc:
+            return dict(success=False, message="Cannot assign net to class", errorDetails=str(exc))
 
     def _set_net_color(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """KiCad exposes class colors over IPC but no per-net color setter."""

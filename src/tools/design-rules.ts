@@ -104,14 +104,16 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "assign_net_to_class",
-    "Assign a net to an existing class in file mode. KiCad 11 IPC cannot write membership; save and close the board first.",
+    "Assign one net to an existing class. Without a loaded board pass boardPath for a closed project. KiCad 11 IPC has no membership setter. Existing pattern rules can also contribute to the effective class.",
     {
+      boardPath: z.string().min(1).optional().describe("Saved .kicad_pcb with matching .kicad_pro"),
       net: z.string().describe("Name of the net"),
       netClass: z.string().describe("Name of the net class"),
     },
-    async ({ net, netClass }) => {
+    async ({ net, netClass, boardPath }) => {
       logger.debug(`Assigning net ${net} to class ${netClass}`);
       const result = await callKicadScript("assign_net_to_class", {
+        boardPath,
         net,
         netClass,
       });
