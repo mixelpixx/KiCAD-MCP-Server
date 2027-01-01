@@ -169,6 +169,15 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **`rotate_schematic_component` no longer joins nets without saying so.** Turning a
+  wired two-pin part by 180 degrees dragged both wires across the part and onto each
+  other, and the tool reported success. Mirrors and parts with more pins had the same
+  problem, and a label in the middle of a dragged wire or a power symbol placed right
+  on a pin lost its connection. The tool now compares the nets before and after. It
+  leaves bends diagonal when squaring them up would join nets, and adds a wire to a
+  symbol that touched the pin. If nets would still change, it fails, names them and
+  does not write the file.
+
 - **`KICAD_BACKEND=ipc` skips the `pcbnew` prerequisite check (#681).** The
   server no longer blocks startup on a missing `pcbnew` import when the IPC
   backend is selected, so it runs on a KiCad 11 install without SWIG.

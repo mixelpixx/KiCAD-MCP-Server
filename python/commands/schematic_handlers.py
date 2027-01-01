@@ -2228,8 +2228,71 @@ class SchematicHandlersMixin:
             logger.error(traceback.format_exc())
             return {"success": False, "message": str(e)}
 
+    @staticmethod
+    def _rotate_symbol_in_sheet(
+        sch_data: list,
+        reference: str,
+        unit: Optional[int],
+        angle: float,
+        mirror: Tuple[bool, bool, Optional[str]],
+        straighten: bool,
+    ) -> Tuple[Dict[str, int], List[str]]:
+        """Rotate a symbol in *sch_data* in place, with its wires, labels and junctions.
+
+        mirror: (mirror x, mirror y, mirror token to write).
+
+        Returns the drag summary and the nets this joined or split, as phrases for an
+        error message. When there are any, *sch_data* must not be written.
+        """
+        from commands.schematic_net_check import describe_net_changes, snapshot_nets
+        from commands.wire_dragger import WireDragger
+
+        mirror_x, mirror_y, mirror_token = mirror
+        symbol = WireDragger.find_symbol(sch_data, reference, unit)[0]
+        nets_before = snapshot_nets(sch_data)
+
+        # Compute pin world positions before and after the transform
+        pin_positions = WireDragger.compute_pin_positions_for_rotation(
+            sch_data, reference, angle, mirror_x, mirror_y, unit
+        )
+
+        # Build old→new map (skip pins that don't move)
+        old_to_new = {}
+        for _pin, (old_xy, new_xy) in pin_positions.items():
+            if old_xy == new_xy:
+                continue
+            if old_xy in old_to_new:
+                logger.warning(
+                    f"rotate: pin {_pin!r} of {reference!r} shares old position "
+                    f"{old_xy} with another pin; skipping duplicate"
+                )
+                continue
+            old_to_new[old_xy] = new_xy
+
+        # Drag connected wires to follow pins
+        anchors = set(
+            WireDragger.get_all_stationary_pin_positions(sch_data, reference, unit).keys()
+        )
+        anchors.update(new_xy for (_old, new_xy) in pin_positions.values())
+        summary = WireDragger.drag_wires(
+            sch_data, old_to_new, anchor_points=anchors, straighten=straighten
+        )
+        # A pin that touches another symbol's pin has no wire to drag.
+        summary["wires_synthesized"] = WireDragger.synthesize_touching_pin_wires(
+            sch_data, reference, pin_positions, moved_unit=unit
+        )
+
+        # Update the symbol's rotation and mirror token in sexpdata
+        WireDragger.update_symbol_rotation_mirror(sch_data, reference, angle, mirror_token, unit)
+        WireManager.sync_junctions(sch_data)
+
+        return summary, describe_net_changes(nets_before, snapshot_nets(sch_data), symbol)
+
     def _handle_rotate_schematic_component(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Rotate and/or mirror a schematic component, dragging connected wires."""
+        """Rotate and/or mirror a schematic component, dragging connected wires.
+
+        Fails without writing the file when the dragged wires would join or split nets.
+        """
         logger.info("Rotating schematic component")
         try:
             import sexpdata as _sexpdata
@@ -2249,7 +2312,8 @@ class SchematicHandlersMixin:
                 }
 
             with open(schematic_path, "r", encoding="utf-8") as f:
-                sch_data = _sexpdata.loads(f.read())
+                content = f.read()
+            sch_data = _sexpdata.loads(content)
 
             found = WireDragger.find_symbol(sch_data, reference, unit)
             if found is None:
@@ -2269,39 +2333,36 @@ class SchematicHandlersMixin:
                 new_mirror_y = mirror == "y"
                 effective_mirror = mirror
 
-            # Compute pin world positions before and after the transform
-            pin_positions = WireDragger.compute_pin_positions_for_rotation(
-                sch_data, reference, float(angle), new_mirror_x, new_mirror_y, unit
-            )
+            def rotate(data: list, square_up: bool) -> Tuple[Dict[str, int], List[str]]:
+                return self._rotate_symbol_in_sheet(
+                    data,
+                    reference,
+                    unit,
+                    float(angle),
+                    (new_mirror_x, new_mirror_y, effective_mirror),
+                    square_up,
+                )
 
-            # Build old→new map (skip pins that don't move)
-            old_to_new = {}
-            for _pin, (old_xy, new_xy) in pin_positions.items():
-                if old_xy == new_xy:
-                    continue
-                if old_xy in old_to_new:
-                    logger.warning(
-                        f"rotate: pin {_pin!r} of {reference!r} shares old position "
-                        f"{old_xy} with another pin; skipping duplicate"
-                    )
-                    continue
-                old_to_new[old_xy] = new_xy
-
-            # Drag connected wires to follow pins
-            anchors = set(
-                WireDragger.get_all_stationary_pin_positions(sch_data, reference, unit).keys()
-            )
-            anchors.update(new_xy for (_old, new_xy) in pin_positions.values())
-            drag_summary = WireDragger.drag_wires(
-                sch_data, old_to_new, anchor_points=anchors, straighten=straighten
-            )
-
-            # Update the symbol's rotation and mirror token in sexpdata
-            WireDragger.update_symbol_rotation_mirror(
-                sch_data, reference, float(angle), effective_mirror, unit
-            )
-
-            WireManager.sync_junctions(sch_data)
+            drag_summary, net_changes = rotate(sch_data, straighten)
+            straighten_skipped = False
+            if net_changes and straighten:
+                # Squaring up a bend shifts a whole wire, and that is often what
+                # puts it on another net. Left diagonal, the wires may stay apart.
+                unstraightened = _sexpdata.loads(content)
+                retry_summary, retry_changes = rotate(unstraightened, False)
+                if not retry_changes:
+                    sch_data, drag_summary, net_changes = unstraightened, retry_summary, []
+                    straighten_skipped = True
+            if net_changes:
+                return {
+                    "success": False,
+                    "message": (
+                        f"Rotating {reference} would {'; '.join(net_changes)}. "
+                        "The schematic was not changed. Wires are dragged along with the pins: "
+                        "if that is the cause, delete the wires on the pins of "
+                        f"{reference}, rotate it and wire it again."
+                    ),
+                }
 
             with open(schematic_path, "w", encoding="utf-8", newline="") as f:
                 f.write(kicad_dumps(sch_data))
@@ -2314,10 +2375,12 @@ class SchematicHandlersMixin:
                 "mirror": effective_mirror,
                 "wiresMoved": drag_summary.get("endpoints_moved", 0),
                 "wiresRemoved": drag_summary.get("wires_removed", 0),
+                "wiresSynthesized": drag_summary.get("wires_synthesized", 0),
                 "labelsMoved": drag_summary.get("labels_moved", 0),
                 "noConnectsMoved": drag_summary.get("no_connects_moved", 0),
                 "wiresStraightened": drag_summary.get("wires_straightened", 0),
                 "wiresLeftDiagonal": drag_summary.get("wires_left_diagonal", 0),
+                "straightenSkipped": straighten_skipped,
             }
 
         except Exception as e:
