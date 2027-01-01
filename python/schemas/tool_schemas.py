@@ -2462,31 +2462,84 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "set_design_rules",
         "title": "Set Design Rules",
-        "description": "Configures board design rules including clearances, trace widths, and via sizes.",
+        "description": "Live IPC updates only trackWidth, viaDiameter and viaDrill in Default. Use save_project to persist. For board limits pass boardPath for a closed project without a loaded board. All sizes in mm.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "boardPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Closed .kicad_pcb with matching project",
+                },
                 "clearance": {
                     "type": "number",
-                    "description": "Minimum clearance between copper in millimeters",
-                    "minimum": 0.1,
+                    "minimum": 0,
+                    "description": "Minimum copper clearance (mm)",
                 },
                 "trackWidth": {
                     "type": "number",
-                    "description": "Minimum track width in millimeters",
-                    "minimum": 0.1,
+                    "minimum": 0,
+                    "description": "Default track width (mm)",
                 },
                 "viaDiameter": {
                     "type": "number",
-                    "description": "Minimum via diameter in millimeters",
+                    "minimum": 0,
+                    "description": "Default via diameter (mm)",
                 },
                 "viaDrill": {
                     "type": "number",
-                    "description": "Minimum via drill diameter in millimeters",
+                    "minimum": 0,
+                    "description": "Default via drill (mm)",
                 },
                 "microViaDiameter": {
                     "type": "number",
-                    "description": "Minimum micro-via diameter in millimeters",
+                    "minimum": 0,
+                    "description": "Alias of minMicroViaDiameter (mm)",
+                },
+                "microViaDrill": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Alias of minMicroViaDrill (mm)",
+                },
+                "minTrackWidth": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum track width (mm)",
+                },
+                "minViaDiameter": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum via diameter (mm)",
+                },
+                "minViaDrill": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum through drill (mm)",
+                },
+                "minHoleDiameter": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Alias of minViaDrill (mm)",
+                },
+                "minMicroViaDiameter": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum microvia diameter (mm)",
+                },
+                "minMicroViaDrill": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum microvia drill (mm)",
+                },
+                "holeClearance": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum hole to copper clearance (mm)",
+                },
+                "holeToHoleMin": {
+                    "type": "number",
+                    "minimum": 0,
+                    "description": "Minimum hole spacing (mm)",
                 },
             },
         },
