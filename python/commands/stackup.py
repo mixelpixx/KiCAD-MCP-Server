@@ -9,9 +9,11 @@ does not surface.
 """
 
 import logging
+import math
 import os
 import re
-import shutil
+import stat
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -305,34 +307,23 @@ def read_stackup_text(board: Any, text: str) -> Dict[str, Any]:
     return result
 
 
-def read_live_stackup(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
-    """Use one IPC snapshot for stored thickness, native layer IDs and stackup rows.
-
-    Board.get_stackup() alone does not include the general board thickness or
-    native layer IDs. The snapshot also preserves the existing file parser's
-    handling of locked thicknesses and dielectric sublayers.
-    """
+def _resolve_names(text: str, layers: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Use the file layer table for both live snapshots and saved-board edits."""
     import sexpdata
-    from utils.ipc_snapshot import board_snapshot
 
-    with board_snapshot(board, include_project=False) as path:
-        text = path.read_text(encoding="utf-8")
-    current = read_stackup_text(None, text)
-    if not current["success"]:
-        return current
     span = _find_list(text, "layers")
     if not span:
-        return _failure("Missing layer table", "Cannot identify live stackup layers")
+        return _failure("Missing layer table", "Cannot identify stackup layers")
     table = sexpdata.loads(text[span[0] : span[1] + 1])[1:]
     names = {row[1]: row for row in table}
     # Changing enabled copper layers can leave KiCad's stackup descriptor stale.
-    copper = [row["canonical"] for row in current["layers"] if row["type"] == "copper"]
+    copper = [row["canonical"] for row in layers if row["type"] == "copper"]
     if copper != [row[1] for row in table if row[1].endswith(".Cu")]:
         return _failure(
             "Stackup does not match enabled copper layers",
             "Update the physical stackup in Board Setup and retry",
         )
-    for row in current["layers"]:
+    for row in layers:
         if "canonical" not in row:
             continue
         token = row["canonical"]
@@ -343,6 +334,26 @@ def read_live_stackup(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
         row["layerId"] = layer[0]
         row["canonical"] = {"F.SilkS": "F.Silkscreen", "B.SilkS": "B.Silkscreen"}.get(token, token)
         row["name"] = layer[3] if len(layer) > 3 else row["canonical"]
+    return None
+
+
+def read_live_stackup(board: Any, params: Dict[str, Any]) -> Dict[str, Any]:
+    """Use one IPC snapshot for stored thickness, native layer IDs and stackup rows.
+
+    Board.get_stackup() alone does not include the general board thickness or
+    native layer IDs. The snapshot also preserves the existing file parser's
+    handling of locked thicknesses and dielectric sublayers.
+    """
+    from utils.ipc_snapshot import board_snapshot
+
+    with board_snapshot(board, include_project=False) as path:
+        text = path.read_text(encoding="utf-8")
+    current = read_stackup_text(None, text)
+    if not current["success"]:
+        return current
+    error = _resolve_names(text, current["layers"])
+    if error is not None:
+        return error
     if params.get("expected") is not None:
         return compare_stackup(current, params)
     return current
@@ -356,6 +367,8 @@ def _param_number(
     value = params[key]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None, _failure(f"{key} must be a number", key)
+    if not math.isfinite(value):
+        return None, _failure(f"{key} must be finite", key)
     return float(value), None
 
 
@@ -530,7 +543,8 @@ def _fmt_mm(value: float) -> str:
 
 def _indent_at(block: str, index: int) -> str:
     line = block.rfind("\n", 0, index) + 1
-    return block[line:index]
+    prefix = block[line:index]
+    return prefix if not prefix.strip() else "  "
 
 
 def _apply_edits(block: str, edits: List[Tuple[int, int, str]]) -> str:
@@ -538,6 +552,36 @@ def _apply_edits(block: str, edits: List[Tuple[int, int, str]]) -> str:
     for start, end, replacement in sorted(edits, key=lambda item: item[0], reverse=True):
         block = block[:start] + replacement + block[end:]
     return block
+
+
+def _validate_structure(text: str) -> None:
+    """Only edit a single setup/stackup inside a complete PCB document."""
+    root = text.lstrip("\ufeff \r\n\t").rstrip()
+    if _list_head(root) != "kicad_pcb" or match_paren(root, 0) != len(root) - 1:
+        raise ValueError("Invalid board file")
+    sections = {}
+    for i in iter_child_offsets(root):
+        match = _LIST_HEAD.match(root, i)
+        if match and match[1] in ("general", "layers", "setup"):
+            if match[1] in sections:
+                raise ValueError(f"Duplicate {match[1]} section")
+            sections[match[1]] = i
+    for head in ("general", "layers", "setup"):
+        found = _find_list(root, head)
+        if (found[0] if found else None) != sections.get(head):
+            raise ValueError(f"Ambiguous {head} section")
+    start = sections.get("setup")
+    if start is None:
+        raise ValueError("Missing setup section")
+    setup = root[start : match_paren(root, start) + 1]
+    offsets = [
+        start + i
+        for i in iter_child_offsets(setup)
+        if _LIST_HEAD.match(setup, i) and _list_head(setup[i : i + 10]) == "stackup"
+    ]
+    first = _find_list(root, "stackup")
+    if not first or offsets != [first[0]]:
+        raise ValueError("Expected a single physical stackup in setup")
 
 
 def _layer_records(
@@ -630,6 +674,7 @@ def _edit_layer_block(
     epsilon: Optional[float],
     loss: Optional[float],
     material: Optional[str],
+    newline: str = "\n",
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     """Replace one sublayer's fields inside a ``(layer ...)`` list."""
     children: List[Tuple[int, int, str]] = []
@@ -662,7 +707,7 @@ def _edit_layer_block(
             )
         insert_at = len(block) - 1
         indent = "  "
-        blob = f"\n{indent}(thickness {_fmt_mm(thickness)})"
+        blob = f"{newline}{indent}(thickness {_fmt_mm(thickness)})"
         edits.append((insert_at, insert_at, blob))
         return _apply_edits(block, edits), None
 
@@ -695,7 +740,7 @@ def _edit_layer_block(
         else:
             extras.append(token)
     if extras:
-        blob = "".join(f"\n{indent}{token}" for token in extras)
+        blob = "".join(f"{newline}{indent}{token}" for token in extras)
         edits.append((thick_close + 1, thick_close + 1, blob))
     return _apply_edits(block, edits), None
 
@@ -768,32 +813,46 @@ class StackupCommands:
         change is written into the ``(stackup ...)`` section of the board file,
         because pcbnew does not expose a stackup setter.
         """
-        if not self.board:
+        if self.board is None and not params.get("boardPath"):
             return _no_board()
         try:
-            return self._set(params)
+            result = self._set(params)
+            if self.board is None:
+                result["_backend"] = "file"
+            return result
         except Exception as exc:
             logger.error(f"set_stackup_layer failed: {exc}")
             return _failure("Failed to set stackup layer", str(exc))
 
     def _set(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        path = self._board_path()
-        if path is None:
-            return _failure(
-                "Board has no file",
-                "The loaded board has no .kicad_pcb path to write the stackup to",
-            )
+        loaded = self._board_path()
+        path = params.get("boardPath", loaded)
+        if not path or (self.board is not None and not loaded):
+            return _failure("Board has no file", "Provide a saved .kicad_pcb path")
+        target = Path(path).resolve()
+        for other in (
+            loaded,
+            params.get("pcbPath"),
+            getattr(self.host, "session_board_path", None),
+        ):
+            if other is not None and (not other or Path(other).resolve() != target):
+                return _failure("Stackup target mismatch", "Use the loaded board path")
         file_path = Path(path)
         if not file_path.is_file():
             return _failure("Board file is missing", f"Cannot write stackup to {path}")
-        try:
-            text = file_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            return _failure("Failed to read board file", str(exc))
-
+        refused = self._refuse_direct_write(file_path)
+        if refused is not None:
+            return refused
+        original = file_path.read_bytes()
+        text = original.decode("utf-8")
+        _validate_structure(text)
         records, error = _layer_records(text, self.board)
         if error is not None or records is None:
             return error or _failure("Board has no stackup", "stackup")
+        if self.board is None:
+            error = _resolve_names(text, [r["entry"] for r in records])
+            if error is not None:
+                return error
         chosen, error = _select_record(records, params)
         if error is not None or chosen is None:
             return error or _failure("Stackup row was not found", "index or layer")
@@ -813,7 +872,9 @@ class StackupCommands:
         if error is not None:
             return error
         material = params.get("material")
-        if material is not None and (not isinstance(material, str) or not material):
+        if material is not None and (
+            not isinstance(material, str) or not material or "\0" in material
+        ):
             return _failure("material must be a string", "material")
 
         if thickness is None and epsilon is None and loss is None and material is None:
@@ -828,15 +889,17 @@ class StackupCommands:
                 "epsilonR, lossTangent, and material apply only to a dielectric row",
                 f"row {chosen['entry'].get('index')} is {chosen['entry'].get('type')}",
             )
-        if thickness is not None and thickness <= 0:
+        if thickness is not None and not 0 < round(thickness * 1e6) < 2**31:
             return _failure("thicknessMm must be greater than zero", "thicknessMm")
-        if epsilon is not None and epsilon <= 0:
+        if epsilon is not None and round(epsilon, 6) <= 0:
             return _failure("epsilonR must be greater than zero", "epsilonR")
         if loss is not None and loss < 0:
             return _failure("lossTangent must be zero or greater", "lossTangent")
 
+        local = chosen["text"] if "\n" in chosen["text"] else text
+        newline = "\r\n" if "\r\n" in local else "\n"
         revised, error = _edit_layer_block(
-            chosen["text"], sublayer, thickness, epsilon, loss, material
+            chosen["text"], sublayer, thickness, epsilon, loss, material, newline
         )
         if error is not None or revised is None:
             return error or _failure("Failed to edit stackup layer", "layer")
@@ -845,37 +908,55 @@ class StackupCommands:
             reread = read_stackup_text(self.board, updated)
             if reread.get("success"):
                 total = _structural_thickness(reread["layers"])
-                if total is not None:
-                    updated = _set_general_thickness(updated, total)
-        refused = self._refuse_direct_write()
-        if refused is not None:
-            return refused
-        try:
-            self._backup_board(file_path)
-            self._write_board(file_path, updated)
-        except OSError as exc:
-            return _failure("Failed to write board file", str(exc))
-
+                if total is None or not 0 < round(total * 1e6) < 2**31:
+                    return _failure(
+                        "Invalid total board thickness", "Check copper and dielectric rows"
+                    )
+                updated = _set_general_thickness(updated, total)
+                if _board_thickness_mm(updated) != float(_fmt_mm(total)):
+                    return _failure(
+                        "Missing general board thickness", "Save the board in KiCad first"
+                    )
         reread = read_stackup_text(self.board, updated)
         if not reread.get("success"):
             return reread
+        if self.board is None:
+            error = _resolve_names(updated, reread["layers"])
+            if error is not None:
+                return error
         layer = reread["layers"][chosen["entry"]["index"]]
+        self._write_board(file_path, updated, original)
         return {"success": True, "message": "Updated stackup layer", "layer": layer}
 
-    def _refuse_direct_write(self) -> Optional[Dict[str, Any]]:
-        """Block a file edit that would drop unsaved work or fight KiCad.
+    def _refuse_direct_write(self, path: Path) -> Optional[Dict[str, Any]]:
+        """Block a file edit that would drop unsaved work or fight KiCad."""
+        from utils.project_settings_guard import require_unlocked_files
 
-        Unit tests build the command without a host, and those writes stay
-        allowed. A live session has the interface as ``host``.
-        """
+        if path.suffix != ".kicad_pcb" or path.is_symlink():
+            raise ValueError("Use an original .kicad_pcb, not a symlink")
         host = self.host
-        if host is None:
-            return None
         if getattr(host, "session_backend", None) == "ipc":
             return _failure(
                 "Refusing to edit the stackup in an IPC session",
                 "The board file is open in KiCad, and KiCad's next save would overwrite this edit",
             )
+        if getattr(host, "use_ipc", False):
+            # A successful SWIG reload after KiCad exits leaves use_ipc set.
+            # Require positive closure evidence again before replacing the file.
+            closed = (
+                self.board is not None
+                and host.session_backend == "swig"
+                and host.session_board_path
+                and Path(host.session_board_path).resolve() == path.resolve()
+                and not host._ipc_session_alive()
+                and host._kicad_closed_pinned_board(strict=True)
+            )
+            live = None if closed else host.ipc_backend.get_open_board_path()
+            if not closed and (not live or Path(live).resolve() == path.resolve()):
+                raise ValueError("Cannot confirm the target board is closed")
+        require_unlocked_files(path, path.with_suffix(".kicad_pro"))
+        if host is None or self.board is None:
+            return None
         state_fn = getattr(host, "_dirty_state", None)
         if not callable(state_fn):
             return _failure(
@@ -891,26 +972,36 @@ class StackupCommands:
             )
         return None
 
-    def _backup_board(self, file_path: Path) -> None:
-        backup_dir = file_path.parent / ".mcp-backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
-        shutil.copy2(file_path, backup_dir / f"{file_path.name}.{stamp}")
-        host = self.host
-        prune = getattr(host, "_prune_auto_save_backups", None)
+    def _backup_board(self, file_path: Path, original: bytes) -> None:
+        directory = file_path.parent / ".mcp-backups"
+        directory.mkdir(exist_ok=True)
+        if directory.is_symlink():
+            raise ValueError("Refusing a linked backup directory")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix=f"{file_path.name}.{stamp}-", delete=False
+        ) as backup:
+            backup.write(original)
+        prune = getattr(self.host, "_prune_auto_save_backups", None)
         if callable(prune):
-            prune(str(backup_dir), file_path.name)
+            prune(str(directory), file_path.name)
 
-    def _write_board(self, file_path: Path, text: str) -> None:
-        """Replace the board file without turning LF into CRLF on Windows."""
-        temporary = file_path.with_name(file_path.name + ".mcp-tmp")
+    def _write_board(self, file_path: Path, text: str, original: bytes) -> None:
+        handle = tempfile.NamedTemporaryFile(dir=file_path.parent, prefix=".stackup-", delete=False)
+        temporary = Path(handle.name)
         try:
-            with temporary.open("w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
+            with handle:
+                handle.write(text.encode("utf-8"))
+            temporary.chmod(stat.S_IMODE(file_path.stat().st_mode))
+            self._backup_board(file_path, original)
+            refused = self._refuse_direct_write(file_path)
+            if refused is not None:
+                raise ValueError(refused["message"])
+            if file_path.read_bytes() != original:
+                raise ValueError("Board file changed during stackup edit")
             os.replace(temporary, file_path)
         finally:
-            if temporary.exists():
-                temporary.unlink()
+            temporary.unlink(missing_ok=True)
 
     def _read(self) -> Dict[str, Any]:
         path = self._board_path()

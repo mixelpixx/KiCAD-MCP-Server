@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Saved stackup edits (#681).** `set_stackup_layer` accepts a closed board via
+  `boardPath` without loading pcbnew. It backs up the board and checks for
+  concurrent changes before replacing the file.
+
 - **Live footprint text (#681).** `move_footprint_text` edits a single field or
   plain text item without rewriting its footprint. Use file mode to change rotation.
 
