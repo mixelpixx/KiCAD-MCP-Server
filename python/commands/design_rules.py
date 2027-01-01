@@ -475,6 +475,11 @@ class DesignRuleCommands(DrcRunner):
                     "errorDetails": "Load or create a board first",
                 }
 
+            if "boardPath" in params or "pcbPath" in params:
+                return {
+                    "success": False,
+                    "message": "Explicit paths require the saved assignment route",
+                }
             net_name = params.get("net")
             class_name = params.get("netClass")
 

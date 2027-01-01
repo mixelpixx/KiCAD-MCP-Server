@@ -2524,10 +2524,15 @@ DESIGN_RULE_TOOLS = [
     {
         "name": "assign_net_to_class",
         "title": "Assign Net to Class",
-        "description": "Assign a net to an existing class in file mode. KiCad 11 IPC cannot write membership; save and close the board first.",
+        "description": "Assign one net to an existing class. Without a loaded board pass boardPath for a closed project. KiCad 11 IPC has no membership setter. Existing pattern rules can also contribute to the effective class.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "boardPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Closed .kicad_pcb with matching project",
+                },
                 "net": {"type": "string", "description": "Name of the net"},
                 "netClass": {"type": "string", "description": "Name of the net class"},
             },

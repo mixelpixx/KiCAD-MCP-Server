@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Saved net assignments (#681).** `assign_net_to_class` accepts `boardPath` for
+  a closed project without pcbnew. It updates membership and its literal pattern
+  together without loading or rewriting the board.
+
 - **Live footprint text (#681).** `move_footprint_text` edits a single field or
   plain text item without rewriting its footprint. Use file mode to change rotation.
 
