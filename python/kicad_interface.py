@@ -946,6 +946,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "clear_board_outline": "_ipc_clear_board_outline",
         "add_mounting_hole": "_ipc_add_mounting_hole",
         "get_layer_list": "_ipc_get_layer_list",
+        "add_layer": "_ipc_add_layer",
         "get_stackup": "_ipc_get_stackup",
         "set_active_layer": "_ipc_set_active_layer",
         "set_board_origin": "_ipc_set_board_origin",
@@ -1578,13 +1579,15 @@ class KiCADInterface(SchematicHandlersMixin):
                 ipc_can_serve = self._ipc_board_path_matches(params["pcbPath"])
 
             if (
-                command == "place_component"
+                command in ("place_component", "add_layer")
                 and not ipc_can_serve
                 and (
                     getattr(self, "session_backend", None) == "ipc"
                     or (self.use_ipc and self._session_allows_ipc())
                 )
             ):
+                if command == "add_layer":
+                    return {"success": False, "message": "Live PCB unavailable; no layer added"}
                 return {"success": False, "message": "Live PCB unavailable; nothing placed"}
             if (
                 command == "create_netclass"
@@ -1950,7 +1953,6 @@ class KiCADInterface(SchematicHandlersMixin):
     # board (#606).
     _BOARD_EDITS_WITHOUT_IPC = {
         "add_gnd_stitching_vias",
-        "add_layer",
         "assign_net_to_class",
         "autoroute",
         "hierarchical_place",
@@ -8201,6 +8203,36 @@ print("ok")
             return {
                 "success": False,
                 "message": "Failed to get stackup",
+                "errorDetails": str(exc),
+            }
+
+    def _ipc_add_layer(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.board.ipc_layers import enable_copper
+
+        try:
+            board = self.ipc_board_api._kicad.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.board_filename:
+                raise ValueError("Open a named PCB before adding a layer")
+            target = self._normalize_board_path(path)
+            for requested in (
+                self._authoritative_board_path(),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if requested and self._normalize_board_path(requested) != target:
+                    raise ValueError("Layer target does not match the live PCB")
+
+            def check_target():
+                if not self._ipc_board_path_matches(path):
+                    raise ValueError("Cannot confirm the active PCB")
+
+            return enable_copper(board, params, check_target)
+        except Exception as exc:
+            return {
+                "success": False,
+                "message": "Cannot enable copper layer",
                 "errorDetails": str(exc),
             }
 

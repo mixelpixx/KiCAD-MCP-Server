@@ -108,12 +108,20 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
   // ------------------------------------------------------
   server.tool(
     "add_layer",
-    "Add a new copper or technical layer to the PCB stackup.",
+    "Enable copper layers in pairs without reducing the copper count. Live IPC requires a default stackup and canonical signal layer names (e.g. In1.Cu). This change cannot be undone. Check Board Setup and use save_project to persist it.",
     {
-      name: z.string().describe("Layer name"),
-      type: z.enum(["copper", "technical", "user", "signal"]).describe("Layer type"),
+      name: z
+        .string()
+        .describe("Canonical layer name for IPC expansion; custom names require file mode"),
+      type: z.enum(["copper", "signal"]).describe("Signal copper layer"),
       position: z.enum(["top", "bottom", "inner"]).describe("Layer position"),
-      number: z.number().optional().describe("Layer number (for inner layers)"),
+      number: z
+        .number()
+        .int()
+        .min(1)
+        .max(30)
+        .optional()
+        .describe("Inner ordinal: 1 = In1.Cu, not the native layer ID"),
     },
     async ({ name, type, position, number }) => {
       logger.debug(`Adding ${type} layer: ${name}`);

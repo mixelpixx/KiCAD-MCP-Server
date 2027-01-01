@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Live copper layers (#681).** `add_layer` can expand the default stackup in
+  even steps without removing enabled layers. The IPC edit is not undoable.
+  Use Board Setup for custom names, layer types or an explicit physical stackup.
+
 - **Live footprint text (#681).** `move_footprint_text` edits a single field or
   plain text item without rewriting its footprint. Use file mode to change rotation.
 
