@@ -24,7 +24,7 @@ class KiCADProcessManager:
     """Manages KiCAD process detection and launching"""
 
     @staticmethod
-    def _windows_list_processes() -> List[dict]:
+    def _windows_list_processes(*, strict: bool = False) -> List[dict]:
         """List running processes on Windows using Toolhelp API."""
         processes: List[dict] = []
         try:
@@ -72,21 +72,27 @@ class KiCADProcessManager:
                         }
                     )
                     if not Process32NextW(snapshot, ctypes.byref(entry)):
+                        if (
+                            strict and ctypes.windll.kernel32.GetLastError() != 18
+                        ):  # ERROR_NO_MORE_FILES
+                            processes.clear()
                         break
 
             CloseHandle(snapshot)
         except Exception as e:
             logger.error(f"Error listing Windows processes: {e}")
+            if strict:
+                return []
 
         return processes
 
     @staticmethod
-    def is_running() -> bool:
+    def is_running(*, assume_running_on_error: bool = False) -> bool:
         """
         Check if KiCAD is currently running
 
         Returns:
-            True if KiCAD process found, False otherwise
+            True if KiCAD process found. File writers can treat failed probes as busy.
         """
         system = platform.system()
 
@@ -103,6 +109,8 @@ class KiCADProcessManager:
                 )
                 if result.returncode == 0:
                     return True
+                if assume_running_on_error and result.returncode != 1:
+                    return True
                 # Also check with -f for full path matching, but exclude our script
                 result = subprocess.run(
                     ["pgrep", "-f", "/pcbnew|/kicad"],
@@ -112,6 +120,8 @@ class KiCADProcessManager:
                     creationflags=windows_no_console_flags(),
                 )
                 # Double-check it's not our own process
+                if assume_running_on_error and result.returncode not in (0, 1):
+                    return True
                 if result.returncode == 0:
                     pids = result.stdout.strip().split("\n")
                     for pid in pids:
@@ -123,10 +133,13 @@ class KiCADProcessManager:
                                 stdin=subprocess.DEVNULL,
                                 creationflags=windows_no_console_flags(),
                             )
+                            if assume_running_on_error and cmdline.returncode != 0:
+                                return True
                             if "kicad_interface.py" not in cmdline.stdout:
                                 return True
-                        except:
-                            pass
+                        except Exception:
+                            if assume_running_on_error:
+                                return True
                 return False
 
             elif system == "Darwin":  # macOS
@@ -140,18 +153,24 @@ class KiCADProcessManager:
                     stdin=subprocess.DEVNULL,
                     creationflags=windows_no_console_flags(),
                 )
-                return result.returncode == 0
+                return result.returncode != 1 if assume_running_on_error else result.returncode == 0
 
             elif system == "Windows":
+                if assume_running_on_error:
+                    processes = KiCADProcessManager._windows_list_processes(strict=True)
+                    return not processes or any(
+                        p["name"].lower() in {"kicad.exe", "pcbnew.exe", "eeschema.exe"}
+                        for p in processes
+                    )
                 return bool(KiCADProcessManager.get_running_pids())
 
             else:
                 logger.warning(f"Process detection not implemented for {system}")
-                return False
+                return assume_running_on_error
 
         except Exception as e:
             logger.error(f"Error checking if KiCAD is running: {e}")
-            return False
+            return assume_running_on_error
 
     @staticmethod
     def get_running_pids() -> set[int]:

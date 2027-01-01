@@ -7,7 +7,7 @@
 **Version:** 2.10.0
 **Tools registered on the server:** 264
 **Tools indexed for keyword discovery:** 264 in 21 categories
-**Last updated:** 2026-12-24
+**Last updated:** 2027-01-01
 
 ## How to read this document
 
@@ -153,7 +153,7 @@ _Source: `src/tools/design-rules.ts`_
 
 | Tool                          | Description                                                                                                                                     | Discovery |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `set_design_rules`            | Set global design rules (clearance, track width, via sizes)                                                                                     | `drc`     |
+| `set_design_rules`            | Update live Default routing sizes or edit global limits in a closed project with boardPath                                                      | `drc`     |
 | `get_design_rules`            | Get current design rules                                                                                                                        | `drc`     |
 | `run_drc`                     | Run design rule check                                                                                                                           | `drc`     |
 | `assign_net_to_class`         | Assign net to a net class                                                                                                                       | `drc`     |

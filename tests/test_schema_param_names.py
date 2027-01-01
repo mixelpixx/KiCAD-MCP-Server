@@ -58,9 +58,7 @@ pytestmark = [
 # --- frozen baselines (#407) -------------------------------------------------
 
 # zod-declared (or object-literal-sent) keys the Python handler never reads.
-KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {
-    "set_design_rules": {"courtyardClearance", "requireCourtyard"},
-}
+KNOWN_ZOD_UNREAD: Dict[str, Set[str]] = {}
 
 # tool_schemas.py property names the Python handler never reads.
 KNOWN_JSONRPC_UNREAD: Dict[str, Set[str]] = {}

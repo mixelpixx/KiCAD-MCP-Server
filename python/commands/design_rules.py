@@ -37,6 +37,18 @@ class DesignRuleCommands(DrcRunner):
 
     def set_design_rules(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Set design rules for the PCB"""
+        # Explicit saved paths are handled by the dispatcher, never by a
+        # possibly unrelated in-memory SWIG board.
+        if "boardPath" in params or "pcbPath" in params:
+            return {
+                "success": False,
+                "message": "Use the saved project route for an explicit board path",
+            }
+        if "requireCourtyard" in params or "courtyardClearance" in params:
+            return {
+                "success": False,
+                "message": "Courtyard settings are not supported; no rules changed",
+            }
         try:
             if not self.board:
                 return {

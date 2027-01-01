@@ -6,6 +6,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### New Features
 
+- **Design rules (#681).** `set_design_rules` updates Default routing sizes in the
+  live project. Pass `boardPath` for a closed project to edit global limits and
+  defaults together. Unsupported courtyard options now fail instead of being ignored.
+
 - **Live footprint text (#681).** `move_footprint_text` edits a single field or
   plain text item without rewriting its footprint. Use file mode to change rotation.
 

@@ -910,6 +910,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "add_via": "_ipc_add_via",
         "add_net": "_ipc_add_net",
         "create_netclass": "_ipc_create_netclass",
+        "set_design_rules": "_ipc_set_design_rules",
         "modify_trace": "_ipc_modify_trace",
         "delete_trace": "_ipc_delete_trace",
         "query_traces": "_ipc_query_traces",
@@ -1496,6 +1497,11 @@ class KiCADInterface(SchematicHandlersMixin):
                             "message": "Net class target does not match the loaded board",
                         }
 
+            if command == "set_design_rules" and any(
+                key in params for key in self._BOARD_TARGET_PARAMS
+            ):
+                return self._saved_design_rules(params)
+
             live_board_access = self._live_board_access(
                 command, {} if command == "assign_net_to_class" else params
             )
@@ -1587,7 +1593,7 @@ class KiCADInterface(SchematicHandlersMixin):
             ):
                 return {"success": False, "message": "Live PCB unavailable; nothing placed"}
             if (
-                command == "create_netclass"
+                command in ("create_netclass", "set_design_rules")
                 and self._session_allows_ipc()
                 and self.use_ipc
                 and not ipc_can_serve
@@ -1956,7 +1962,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "hierarchical_place",
         "import_ses",
         "import_svg_logo",
-        "set_design_rules",
         "set_net_color",
         "set_stackup_layer",
         "sync_schematic_to_board",
@@ -6794,6 +6799,79 @@ print("ok")
                 "message": "Failed to route pad to pad",
                 "errorDetails": str(e),
             }
+
+    def _saved_design_rules(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        current = self._authoritative_board_path()
+        # An explicit path selects a closed project, never a live fallback.
+        from commands.set_rules import update_saved
+
+        try:
+            if current or self.board is not None or getattr(self, "session_backend", None) == "ipc":
+                raise ValueError("Close the loaded project before selecting a saved board")
+            path = Path(params["boardPath"])
+            target = self._normalize_board_path(path)
+            if "pcbPath" in params and self._normalize_board_path(params["pcbPath"]) != target:
+                raise ValueError("Conflicting board paths")
+            self._connect_ipc_if_kicad_started()
+
+            def check_closed():
+                if self.use_ipc:
+                    if not self._ipc_session_alive():
+                        raise ValueError("Cannot confirm that the target project is closed")
+                    live = self.ipc_backend.get_open_board_path()
+                    doc = self.ipc_board_api._kicad.get_board().document
+                    active = Path(doc.project.path) / doc.board_filename
+                    if (
+                        not live
+                        or not doc.project.name
+                        or not active.is_absolute()
+                        or self._normalize_board_path(active) != self._normalize_board_path(live)
+                        or self._normalize_board_path(live) == target
+                        or (Path(doc.project.path) / (doc.project.name + ".kicad_pro")).resolve()
+                        == path.with_suffix(".kicad_pro").resolve()
+                    ):
+                        raise ValueError("Close the target project in KiCad first")
+                elif KiCADProcessManager.is_running(assume_running_on_error=True):
+                    raise ValueError("Cannot confirm that the target project is closed without IPC")
+
+            return update_saved(path, params, check_closed)
+        except Exception as exc:
+            return dict(
+                success=False, message="Cannot edit saved design rules", errorDetails=str(exc)
+            )
+
+    def _ipc_set_design_rules(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        from commands.set_rules import update_live
+
+        try:
+            api = self.ipc_board_api
+            if not self._ipc_session_alive():
+                raise ValueError("IPC is disconnected")
+            board = api._kicad.get_board()
+            doc = board.document
+            path = Path(doc.project.path) / doc.board_filename
+            if not path.is_absolute() or not doc.project.name or not doc.board_filename:
+                raise ValueError("Open a named PCB project before updating defaults")
+            target = self._normalize_board_path(path)
+            current = self._authoritative_board_path()
+            if current and self._normalize_board_path(current) != target:
+                raise ValueError("Design rule target does not match the live PCB")
+
+            def check_target():
+                active = api._kicad.get_board().document
+                if (
+                    active.project.name != doc.project.name
+                    or self._normalize_board_path(Path(active.project.path) / active.board_filename)
+                    != target
+                    or self._normalize_board_path(api.get_open_board_path()) != target
+                ):
+                    raise ValueError("Cannot confirm the active PCB project")
+
+            return update_live(board, params, check_target)
+        except Exception as exc:
+            return dict(
+                success=False, message="Cannot update live design rules", errorDetails=str(exc)
+            )
 
     def _ipc_create_netclass(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from commands.ipc_netclass import create_live_netclass

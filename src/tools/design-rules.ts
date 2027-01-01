@@ -26,28 +26,35 @@ export function registerDesignRuleTools(server: McpServer, callKicadScript: Comm
   // ------------------------------------------------------
   server.tool(
     "set_design_rules",
-    "Configure PCB design rules: clearance, track width, via dimensions and courtyard requirements.",
+    "Live IPC updates only trackWidth, viaDiameter and viaDrill in Default. Use save_project to persist. For board limits pass boardPath for a closed project without a loaded board. All sizes in mm.",
     {
+      boardPath: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Closed board .kicad_pcb with matching .kicad_pro"),
       clearance: z.number().optional().describe("Minimum clearance between copper items (mm)"),
       trackWidth: z.number().optional().describe("Default track width (mm)"),
       viaDiameter: z.number().optional().describe("Default via diameter (mm)"),
       viaDrill: z.number().optional().describe("Default via drill size (mm)"),
-      microViaDiameter: z.number().optional().describe("Default micro via diameter (mm)"),
-      microViaDrill: z.number().optional().describe("Default micro via drill size (mm)"),
+      microViaDiameter: z.number().optional().describe("Alias of minMicroViaDiameter (mm)"),
+      microViaDrill: z.number().optional().describe("Alias of minMicroViaDrill (mm)"),
       minTrackWidth: z.number().optional().describe("Minimum track width (mm)"),
       minViaDiameter: z.number().optional().describe("Minimum via diameter (mm)"),
       minViaDrill: z.number().optional().describe("Minimum via drill size (mm)"),
       minMicroViaDiameter: z.number().optional().describe("Minimum micro via diameter (mm)"),
       minMicroViaDrill: z.number().optional().describe("Minimum micro via drill size (mm)"),
       minHoleDiameter: z.number().optional().describe("Minimum hole diameter (mm)"),
+      holeClearance: z.number().optional().describe("Minimum hole to copper clearance (mm)"),
+      holeToHoleMin: z.number().optional().describe("Minimum hole spacing (mm)"),
       requireCourtyard: z
         .boolean()
         .optional()
-        .describe("Whether to require courtyards for all footprints"),
+        .describe("Unsupported: courtyard changes are refused"),
       courtyardClearance: z
         .number()
         .optional()
-        .describe("Minimum clearance between courtyards (mm)"),
+        .describe("Unsupported: courtyard changes are refused"),
     },
     async (params) => {
       logger.debug("Setting design rules");

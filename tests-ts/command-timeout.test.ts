@@ -30,6 +30,10 @@ describe("computeCommandTimeout", () => {
     );
   });
 
+  it("allows both project snapshots when setting live routing defaults", () => {
+    expect(computeCommandTimeout("set_design_rules", {}, {})).toBeGreaterThan(120_000);
+  });
+
   it("allows time for the get_design_rules snapshot", () => {
     expect(computeCommandTimeout("get_design_rules", {})).toBeGreaterThan(60_000);
   });
