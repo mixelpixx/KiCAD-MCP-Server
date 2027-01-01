@@ -62,7 +62,7 @@ def iface(tmp_path, monkeypatch) -> Any:
 
     i = KiCADInterface.__new__(KiCADInterface)
     i.running = True
-    monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda: i.running))
+    monkeypatch.setattr(KiCADProcessManager, "is_running", staticmethod(lambda **kw: i.running))
     i.file, i.lock = board, lock
     i.use_ipc = True
     i.ipc_backend = _Backend(str(board))

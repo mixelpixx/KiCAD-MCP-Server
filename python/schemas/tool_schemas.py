@@ -533,11 +533,16 @@ BOARD_TOOLS = [
             "get_stackup or by a layer name such as F.Cu or the name stored on the board. "
             "thicknessMm changes that row. epsilonR, lossTangent, and material apply only "
             "to a dielectric. sublayer selects a dielectric piece and defaults to 0. "
-            "pcbnew cannot edit the stackup, so this rewrites the (stackup ...) section."
+            "Close the target board first. This edits the saved board, including its total thickness."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "boardPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Saved .kicad_pcb file; required without a loaded board.",
+                },
                 "index": {"type": "integer", "description": "Row index from get_stackup"},
                 "layer": {
                     "type": "string",

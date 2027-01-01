@@ -260,8 +260,15 @@ export function registerBoardTools(server: McpServer, callKicadScript: CommandFu
 
   server.tool(
     "set_stackup_layer",
-    "Set the thickness of one stackup row in the board file, and for a dielectric its material, relative permittivity, and loss tangent. Identify the row by index from get_stackup or by a layer name such as F.Cu or the name stored on the board. Only the fields you pass are changed. sublayer selects a dielectric piece and defaults to 0.",
+    "Set the thickness of one stackup row in the board file, and for a dielectric its material, relative permittivity, and loss tangent. Identify the row by index from get_stackup or by a layer name such as F.Cu or the name stored on the board. Close the target board in KiCad first. A thickness edit also updates overall board thickness. sublayer selects a dielectric piece and defaults to 0.",
     {
+      boardPath: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "Saved .kicad_pcb path; required without a loaded board. Does not switch projects.",
+        ),
       index: z.number().int().nonnegative().optional().describe("Row index from get_stackup"),
       layer: z
         .string()

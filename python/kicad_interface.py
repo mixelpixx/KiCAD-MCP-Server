@@ -444,7 +444,6 @@ else:
             set_schematic_rectangle,
         )
         from commands.set_symbol_pin_type import set_symbol_pin_type
-        from commands.stackup import StackupCommands
         from commands.symbol_creator import SymbolCreator
         from commands.symbol_pins import SymbolPinCommands
         from commands.symbol_repair import SymbolRepairCommands
@@ -505,6 +504,9 @@ class KiCADInterface(SchematicHandlersMixin):
         else:
             logger.info("Initializing with SWIG backend")
 
+        from commands.stackup import StackupCommands
+
+        self.stackup_commands = StackupCommands(self.board, self)
         self.board_origin_commands = BoardOriginCommands()
         if IPC_ONLY:
             self.command_routes = dict(
@@ -514,6 +516,7 @@ class KiCADInterface(SchematicHandlersMixin):
                 set_board_origin=self.board_origin_commands.set_board_origin,
                 get_board_origin=self.board_origin_commands.get_board_origin,
                 set_net_color=self._set_net_color,
+                set_stackup_layer=self.stackup_commands.set_stackup_layer,
                 get_component_list=self._ipc_get_component_list,
                 edit_component=self._ipc_edit_component,
                 get_component_pads=self._ipc_get_component_pads,
@@ -534,7 +537,6 @@ class KiCADInterface(SchematicHandlersMixin):
         self.component_commands = ComponentCommands(self.board, self.footprint_library)
         self.net_copper_commands = NetCopperCommands(self.board)
         self.routing_commands = RoutingCommands(self.board)
-        self.stackup_commands = StackupCommands(self.board, self)
         self.via_summary_commands = ViaSummaryCommands(self.board)
         self.freerouting_commands = FreeroutingCommands(
             self.board, on_board_saved=self._note_own_board_save
@@ -1281,14 +1283,19 @@ class KiCADInterface(SchematicHandlersMixin):
         board = Path(path)
         return board.with_name(f"~{board.name}.lck").exists()
 
-    def _kicad_closed_pinned_board(self) -> bool:
+    def _kicad_closed_pinned_board(self, *, strict: bool = False) -> bool:
         """Whether the pinned board is certainly no longer open in KiCad.
 
         A lost connection does not show that: KiCad also stops answering while it is
         busy or shows a dialog. Process detection alone can miss a KiCad in a sandbox
         or on another machine, so the lock file has to be gone too.
         """
-        return not KiCADProcessManager.is_running() and not self._pinned_board_locked()
+        running = (
+            KiCADProcessManager.is_running(assume_running_on_error=True)
+            if strict
+            else KiCADProcessManager.is_running()
+        )
+        return not running and not self._pinned_board_locked()
 
     def _refuse_if_live_board_unavailable(self, command: str) -> Optional[Dict[str, Any]]:
         """Stop a command of an IPC-pinned session that cannot reach the board KiCad holds.
@@ -1851,6 +1858,9 @@ class KiCADInterface(SchematicHandlersMixin):
                         # because the on-disk file changed externally, surface
                         # a warning to the caller so they don't believe their
                         # mutation was persisted.
+                        if command == "set_stackup_layer" and self.board is None:
+                            # An explicit saved-file edit never loads or saves a SWIG board.
+                            return result
                         # set_stackup_layer already wrote the (stackup) section,
                         # which pcbnew cannot edit. Reload that file first so
                         # this save sees our write instead of refusing it as an
@@ -2009,7 +2019,9 @@ class KiCADInterface(SchematicHandlersMixin):
         target = next((params[k] for k in self._BOARD_TARGET_PARAMS if params.get(k)), None)
         if not self._ipc_owns_live_board(target):
             return None
-        if not self._ipc_session_alive() and self._kicad_closed_pinned_board():
+        if not self._ipc_session_alive() and self._kicad_closed_pinned_board(
+            strict=command == "set_stackup_layer"
+        ):
             self._downgrade_session_to_swig()
             return None
         return access
