@@ -166,14 +166,17 @@ Move a placed symbol to a new position in the schematic.
 
 ### rotate_schematic_component
 
-Rotate a placed symbol in the schematic.
+Rotate a placed symbol in the schematic. Wires, labels and no-connect flags on its pins move with the pins.
 
-| Parameter     | Type   | Required | Description                                 |
-| ------------- | ------ | -------- | ------------------------------------------- |
-| schematicPath | string | Yes      | Path to the .kicad_sch file                 |
-| reference     | string | Yes      | Reference designator (e.g., R1, U1)         |
-| angle         | number | Yes      | Rotation angle in degrees (0, 90, 180, 270) |
-| mirror        | enum   | No       | Optional mirror axis ("x" or "y")           |
+Every net stays as it was. If the dragged wires would join or split nets, the tool fails, names those nets and leaves the file unchanged. This is typical for turning a wired two-pin part by 180°: each wire would run across the part to the other pin. Delete the wires, rotate the symbol and wire it again.
+
+| Parameter       | Type    | Required | Description                                                                                                                                                     |
+| --------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| schematicPath   | string  | Yes      | Path to the .kicad_sch file                                                                                                                                     |
+| reference       | string  | Yes      | Reference designator (e.g., R1, U1)                                                                                                                             |
+| angle           | number  | Yes      | Rotation angle in degrees (0, 90, 180, 270)                                                                                                                     |
+| mirror          | enum    | No       | Optional mirror axis ("x" or "y")                                                                                                                               |
+| straightenWires | boolean | No       | Square up bends that the rotation turned diagonal (default true). Skipped when that would connect different nets; the result then has `straightenSkipped: true` |
 
 ### annotate_schematic
 

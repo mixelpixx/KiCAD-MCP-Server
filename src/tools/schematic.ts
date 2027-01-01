@@ -1232,7 +1232,7 @@ edit_schematic_component and set its value to an empty string.`,
   // Rotate schematic component
   server.tool(
     "rotate_schematic_component",
-    "Rotate a placed symbol in the schematic. For a multi-unit part pass unit to say which placement to rotate.",
+    "Rotate a placed symbol in the schematic, dragging its wires along. Every net stays as it was: if the dragged wires would join or split nets (typical for turning a wired two-pin part by 180°), the tool fails, names the nets and leaves the file unchanged. For a multi-unit part pass unit to say which placement to rotate.",
     {
       schematicPath: z.string().describe("Path to the .kicad_sch file"),
       reference: z.string().describe("Reference designator (e.g., R1, U1)"),
@@ -1247,7 +1247,9 @@ edit_schematic_component and set its value to an empty string.`,
       straightenWires: z
         .boolean()
         .optional()
-        .describe("Square up wire bends that the rotation turned diagonal (default true)."),
+        .describe(
+          "Square up wire bends that the rotation turned diagonal (default true). Skipped when squaring them up would connect different nets.",
+        ),
       unit: z
         .number()
         .int()
@@ -1269,6 +1271,7 @@ edit_schematic_component and set its value to an empty string.`,
         const moved = result.wiresMoved ?? 0;
         const labels = result.labelsMoved ?? 0;
         const noConnects = result.noConnectsMoved ?? 0;
+        const synthesized = result.wiresSynthesized ?? 0;
         const straightened = result.wiresStraightened ?? 0;
         return {
           content: [
@@ -1279,7 +1282,13 @@ edit_schematic_component and set its value to an empty string.`,
                 (moved > 0 ? `, ${moved} wire endpoint(s) updated` : "") +
                 (labels > 0 ? `, ${labels} net label(s) moved to stay attached` : "") +
                 (noConnects > 0 ? `, ${noConnects} no-connect flag(s) moved` : "") +
-                (straightened > 0 ? `, ${straightened} wire bend(s) squared up` : ""),
+                (synthesized > 0
+                  ? `, ${synthesized} wire(s) added to keep touching pins connected`
+                  : "") +
+                (straightened > 0 ? `, ${straightened} wire bend(s) squared up` : "") +
+                (result.straightenSkipped
+                  ? ", wires left diagonal because squaring them up would have connected different nets"
+                  : ""),
             },
           ],
         };
