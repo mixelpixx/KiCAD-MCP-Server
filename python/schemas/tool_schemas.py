@@ -1045,7 +1045,12 @@ COMPONENT_TOOLS = [
                 "reference": {
                     "type": "string",
                     "description": "Component reference designator (e.g., U1, R5)",
-                }
+                },
+                "unit": {
+                    "type": "string",
+                    "enum": ["mm", "mil", "inch"],
+                    "description": "Unit for positions and sizes (default: mm)",
+                },
             },
             "required": ["reference"],
         },
@@ -1059,6 +1064,11 @@ COMPONENT_TOOLS = [
             "properties": {
                 "reference": {"type": "string"},
                 "refs": {"type": "array", "items": {"type": "string"}},
+                "unit": {
+                    "type": "string",
+                    "enum": ["mm", "mil", "inch"],
+                    "description": "Unit for positions and sizes (default: mm)",
+                },
             },
         },
     },
@@ -1097,6 +1107,11 @@ COMPONENT_TOOLS = [
                 "padNumber": {
                     "type": "string",
                     "description": "Alternative to padName - pad number",
+                },
+                "unit": {
+                    "type": "string",
+                    "enum": ["mm", "mil", "inch"],
+                    "description": "Unit for positions and sizes (default: mm)",
                 },
             },
             "required": ["reference"],

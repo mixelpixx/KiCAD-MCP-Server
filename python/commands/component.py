@@ -1164,8 +1164,13 @@ class ComponentCommands(PlacementOptimizer):
             }
 
     def get_component_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Get all pads for a component with their positions and net connections"""
+        """Get all pads for a component with their positions and net connections.
+
+        Lengths are reported in ``unit`` (mm, mil or inch; default mm).
+        """
         try:
+            from commands.routing import LENGTH_UNITS_MM, length_unit_error
+
             if not self.board:
                 return {
                     "success": False,
@@ -1180,6 +1185,10 @@ class ComponentCommands(PlacementOptimizer):
                     "message": "Missing reference",
                     "errorDetails": "reference parameter is required",
                 }
+            unit = params.get("unit") or "mm"
+            unit_error = length_unit_error(unit)
+            if unit_error:
+                return unit_error
 
             # Find the component
             module = self.board.FindFootprintByReference(reference)
@@ -1226,8 +1235,11 @@ class ComponentCommands(PlacementOptimizer):
                         "shape": shape,
                         "type": pad_type,
                         "size": {"x": size.x / 1000000, "y": size.y / 1000000, "unit": "mm"},
+                        # A bare number, so _payload_in_unit cannot convert it.
                         "drillSize": (
-                            pad.GetDrillSize().x / 1000000 if pad.GetDrillSize().x > 0 else None
+                            pad.GetDrillSize().x / 1000000 / LENGTH_UNITS_MM[unit]
+                            if pad.GetDrillSize().x > 0
+                            else None
                         ),
                     }
                 )
@@ -1235,7 +1247,7 @@ class ComponentCommands(PlacementOptimizer):
             # Get component position for reference
             comp_pos = module.GetPosition()
 
-            return {
+            result = {
                 "success": True,
                 "reference": reference,
                 "componentPosition": {
@@ -1246,6 +1258,7 @@ class ComponentCommands(PlacementOptimizer):
                 "padCount": len(pads),
                 "pads": pads,
             }
+            return _payload_in_unit(result, unit)
 
         except Exception as e:
             logger.error(f"Error getting component pads: {str(e)}")
@@ -1256,19 +1269,28 @@ class ComponentCommands(PlacementOptimizer):
             }
 
     def get_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Alias-friendly pad query for one footprint or every footprint."""
+        """Alias-friendly pad query for one footprint or every footprint.
+
+        Lengths are reported in ``unit`` (mm, mil or inch; default mm).
+        """
         reference = params.get("reference") or params.get("ref")
         if reference:
             return self.get_component_pads(
                 {"reference": reference, "unit": params.get("unit", "mm")}
             )
         try:
+            from commands.routing import length_unit_error
+
             if not self.board:
                 return {
                     "success": False,
                     "message": "No board is loaded",
                     "errorDetails": "Load or create a board first",
                 }
+            unit = params.get("unit") or "mm"
+            unit_error = length_unit_error(unit)
+            if unit_error:
+                return unit_error
             refs = params.get("refs")
             refs_filter = set(refs) if refs else None
             footprints = [
@@ -1279,7 +1301,11 @@ class ComponentCommands(PlacementOptimizer):
             pads = []
             for fp in footprints:
                 pads.extend(self._pads_for_footprint(fp))
-            return {"success": True, "padCount": len(pads), "pads": pads}
+            return {
+                "success": True,
+                "padCount": len(pads),
+                "pads": _payload_in_unit(pads, unit),
+            }
         except Exception as e:
             logger.error(f"Error getting pads: {str(e)}")
             return {"success": False, "message": "Failed to get pads", "errorDetails": str(e)}
@@ -1495,8 +1521,13 @@ class ComponentCommands(PlacementOptimizer):
             }
 
     def get_pad_position(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Get the position of a specific pad on a component"""
+        """Get the position of a specific pad on a component.
+
+        Position and size are reported in ``unit`` (mm, mil or inch; default mm).
+        """
         try:
+            from commands.routing import length_unit_error
+
             if not self.board:
                 return {
                     "success": False,
@@ -1519,6 +1550,10 @@ class ComponentCommands(PlacementOptimizer):
                     "message": "Missing pad identifier",
                     "errorDetails": "padName or padNumber parameter is required",
                 }
+            unit = params.get("unit") or "mm"
+            unit_error = length_unit_error(unit)
+            if unit_error:
+                return unit_error
 
             # Find the component
             module = self.board.FindFootprintByReference(reference)
@@ -1543,7 +1578,7 @@ class ComponentCommands(PlacementOptimizer):
             pos = pad.GetPosition()
             size = pad.GetSize()
 
-            return {
+            result = {
                 "success": True,
                 "reference": reference,
                 "padName": pad.GetNumber(),
@@ -1552,6 +1587,7 @@ class ComponentCommands(PlacementOptimizer):
                 "netCode": pad.GetNetCode(),
                 "size": {"x": size.x / 1000000, "y": size.y / 1000000, "unit": "mm"},
             }
+            return _payload_in_unit(result, unit)
 
         except Exception as e:
             logger.error(f"Error getting pad position: {str(e)}")

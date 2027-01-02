@@ -1,7 +1,7 @@
-"""get_nets_list honours includeStats/unit, get_net_pads honours unit (#407).
+"""get_nets_list honours includeStats/unit, the pad tools honour unit (#407).
 
-Both tools declared these parameters in their zod schemas and the handlers ignored
-them: get_nets_list never returned statistics, and get_net_pads always answered in
+These tools declared the parameters in their zod schemas and the handlers ignored
+them: get_nets_list never returned statistics, and the pad tools always answered in
 millimetres whatever unit was asked for.
 """
 
@@ -167,7 +167,10 @@ def pads_board():
     fp.GetReference.return_value = "J1"
     fp.Pads.return_value = [_pad(25.4, 50.8)]
     board = MagicMock()
+    fp.GetPosition.return_value = _vec(25.4, 0)
+    fp.FindPadByNumber.return_value = fp.Pads.return_value[0]
     board.GetFootprints.return_value = [fp]
+    board.FindFootprintByReference.return_value = fp
     return board
 
 
@@ -198,5 +201,63 @@ def test_net_pads_rejects_unknown_unit(pads_board):
     from commands.component import ComponentCommands
 
     result = ComponentCommands(board=pads_board).get_net_pads({"net": "GND", "unit": "um"})
+    assert not result["success"]
+    assert "mil" in result["errorDetails"]
+
+
+# --- get_component_pads, get_pads, get_pad_position ------------------------------
+
+
+def test_component_pads_in_inch(pads_board):
+    from commands.component import ComponentCommands
+
+    pad = pads_board.GetFootprints()[0].Pads()[0]
+    pad.GetDrillSize.return_value = _vec(0.508, 0.508)
+    result = ComponentCommands(board=pads_board).get_component_pads(
+        {"reference": "J1", "unit": "inch"}
+    )
+    assert result["success"], result
+    assert result["componentPosition"] == {"x": pytest.approx(1.0), "y": 0, "unit": "inch"}
+    pad = result["pads"][0]
+    assert pad["position"] == {"x": pytest.approx(1.0), "y": pytest.approx(2.0), "unit": "inch"}
+    assert pad["size"] == {"x": pytest.approx(0.05), "y": pytest.approx(0.1), "unit": "inch"}
+    assert pad["drillSize"] == pytest.approx(0.02)
+    assert pad["netCode"] == 7
+
+
+@pytest.mark.parametrize("params", [{"reference": "J1"}, {"refs": ["J1"]}, {}])
+def test_pads_in_mil(pads_board, params):
+    from commands.component import ComponentCommands
+
+    result = ComponentCommands(board=pads_board).get_pads({**params, "unit": "mil"})
+    assert result["success"], result
+    assert result["pads"][0]["position"] == {
+        "x": pytest.approx(1000),
+        "y": pytest.approx(2000),
+        "unit": "mil",
+    }
+
+
+def test_pad_position_in_inch(pads_board):
+    from commands.component import ComponentCommands
+
+    result = ComponentCommands(board=pads_board).get_pad_position(
+        {"reference": "J1", "pad": "1", "unit": "inch"}
+    )
+    assert result["success"], result
+    assert result["position"] == {"x": pytest.approx(1.0), "y": pytest.approx(2.0), "unit": "inch"}
+    assert result["size"] == {"x": pytest.approx(0.05), "y": pytest.approx(0.1), "unit": "inch"}
+
+
+@pytest.mark.parametrize("tool", ["get_component_pads", "get_pads", "get_pad_position"])
+def test_pad_tools_default_to_mm_and_reject_unknown_units(pads_board, tool):
+    from commands.component import ComponentCommands
+
+    call = getattr(ComponentCommands(board=pads_board), tool)
+    result = call({"reference": "J1", "pad": "1"})
+    pad = result if tool == "get_pad_position" else result["pads"][0]
+    assert pad["position"] == {"x": pytest.approx(25.4), "y": pytest.approx(50.8), "unit": "mm"}
+
+    result = call({"reference": "J1", "pad": "1", "unit": "um"})
     assert not result["success"]
     assert "mil" in result["errorDetails"]

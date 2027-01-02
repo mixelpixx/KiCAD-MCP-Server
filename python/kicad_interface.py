@@ -8382,6 +8382,9 @@ print("ok")
 
     def _ipc_get_component_pads(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for get_component_pads - reads pads from the live KiCad board (#597)."""
+        from utils.ipc_pad_queries import component_pads_reply
+        from utils.trace import length_unit_error
+
         reference = params.get("reference")
         if not reference:
             return {
@@ -8389,6 +8392,10 @@ print("ok")
                 "message": "Missing reference",
                 "errorDetails": "reference parameter is required",
             }
+        unit = params.get("unit") or "mm"
+        unit_error = length_unit_error(unit)
+        if unit_error:
+            return unit_error
         try:
             component = self.ipc_board_api.get_component_pads(reference)
         except Exception as e:
@@ -8411,13 +8418,7 @@ print("ok")
                 "message": "Component not found",
                 "errorDetails": f"Could not find component: {reference}",
             }
-        return {
-            "success": True,
-            "reference": reference,
-            "componentPosition": component["componentPosition"],
-            "padCount": len(component["pads"]),
-            "pads": component["pads"],
-        }
+        return component_pads_reply(component, reference, unit)
 
     def _ipc_set_footprint_type(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """IPC handler for set_footprint_type.

@@ -7,6 +7,35 @@ from kicad_api.ipc_backend import IPCBoardAPI, ipc_layer_name
 _NM = {"mm": 1_000_000, "mil": 25_400, "inch": 25_400_000}
 
 
+def _convert(point: Any, unit: str) -> Any:
+    if point is None or unit == "mm":
+        return point
+    scale = _NM[unit] / _NM["mm"]
+    return {"x": point["x"] / scale, "y": point["y"] / scale, "unit": unit}
+
+
+def component_pads_reply(component: Dict[str, Any], reference: str, unit: str) -> Dict[str, Any]:
+    """The get_component_pads reply, which get_pads(reference=...) shares."""
+    pads = component["pads"]
+    scale = _NM[unit] / _NM["mm"]
+    return {
+        "success": True,
+        "reference": reference,
+        "componentPosition": _convert(component["componentPosition"], unit),
+        "padCount": len(pads),
+        "pads": [
+            {
+                **pad,
+                "position": _convert(pad["position"], unit),
+                "size": _convert(pad["size"], unit),
+                # Scalar here, unlike in the other pad queries.
+                "drillSize": pad["drillSize"] / scale if pad["drillSize"] is not None else None,
+            }
+            for pad in pads
+        ],
+    }
+
+
 def _single(
     api: IPCBoardAPI, params: Dict[str, Any], unit: str, position_only: bool
 ) -> Dict[str, Any]:
@@ -31,23 +60,16 @@ def _single(
             "message": "Component not found",
             "errorDetails": f"Could not find component: {reference}",
         }
-    pads = component["pads"]
-    scale = _NM[unit] / _NM["mm"]
-
-    def convert(point: Any) -> Any:
-        if point is None or unit == "mm":
-            return point
-        return {"x": point["x"] / scale, "y": point["y"] / scale, "unit": unit}
-
     if position_only:
+        pads = component["pads"]
         for pad in pads:
             if pad["number"] == str(number):
                 return {
                     "success": True,
                     "reference": reference,
                     "padName": pad["number"],
-                    "position": convert(pad["position"]),
-                    "size": convert(pad["size"]),
+                    "position": _convert(pad["position"], unit),
+                    "size": _convert(pad["size"], unit),
                     "net": pad["net"],
                     "netCode": pad["netCode"],
                 }
@@ -57,22 +79,7 @@ def _single(
             "message": "Pad not found",
             "errorDetails": f"Pad '{number}' not found on {reference}. Available pads: {available}",
         }
-    # get_pads(reference=...) is an alias for get_component_pads, whose drill is scalar.
-    return {
-        "success": True,
-        "reference": reference,
-        "componentPosition": convert(component["componentPosition"]),
-        "padCount": len(pads),
-        "pads": [
-            {
-                **pad,
-                "position": convert(pad["position"]),
-                "size": convert(pad["size"]),
-                "drillSize": pad["drillSize"] / scale if pad["drillSize"] is not None else None,
-            }
-            for pad in pads
-        ],
-    }
+    return component_pads_reply(component, reference, unit)
 
 
 def query_pads(api: IPCBoardAPI, command: str, params: Dict[str, Any]) -> Dict[str, Any]:
