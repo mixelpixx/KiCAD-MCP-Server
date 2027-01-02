@@ -158,7 +158,10 @@ export function registerFreeroutingTools(server: McpServer, callKicadScript: Fun
   // Import SES
   server.tool(
     "import_ses",
-    "Import a Specctra SES (session) file into the current PCB. Use after running Freerouting externally.",
+    "Import a Specctra SES (session) file into the current PCB. " +
+      "Use after running Freerouting externally. Replaces the board's unlocked tracks and vias " +
+      "with the session's. With the IPC backend the import goes into the open board in one " +
+      "commit (one undo reverts it) and is not saved; with SWIG the board file is saved.",
     {
       sesPath: z.string().describe("Path to the .ses file to import"),
       boardPath: z.string().optional().describe("Path to .kicad_pcb file (default: current board)"),

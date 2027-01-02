@@ -1,0 +1,49 @@
+(session "ses_import"
+  (base_design "ses_import")
+  (placement
+    (resolution um 10)
+    (component "Test:Res"
+      (place R1 120000 -100000 front 90)
+      (place R2 500000 -350000 front 0)
+      (place U1 300000 -200000 front 0)
+      (place NOPE 10000 -10000 front 0)
+    )
+  )
+  (routes
+    (resolution um 10)
+    (parser
+      (string_quote ")
+      (host_cad "KiCad's Pcbnew")
+      (host_version "10.0.8")
+    )
+    (library_out
+      (padstack "Via[0-1]_800:400_um"
+        (shape (circle F.Cu 8000 0 0))
+        (shape (circle B.Cu 8000 0 0))
+        (attach off)
+      )
+      (padstack "OddVia"
+        (shape (circle F.Cu 6000 0 0))
+        (attach off)
+      )
+    )
+    (network_out
+      (net SIG
+        (wire (path F.Cu 2500 100000 -120000 200000 -120000 200000 -150000))
+        (wire (path B.Cu 3000 200000 -150000 400000 -150000) (type fix))
+        (wire (qarc F.Cu 2500 400000 -150000 450000 -200000 450000 -150000))
+        (wire (path In5.Cu 2500 10000 -10000 20000 -10000))
+        (via "Via[0-1]_800:400_um" 200000 -150000)
+        (via "OddVia" 300000 -100000)
+        (via "Missing" 310000 -100000)
+      )
+      (net GND
+        (wire (polygon F.Cu 0 100000 -300000 150000 -300000 150000 -320000))
+        (via "Via[0-1]_800:400_um" 250000 -300000 260000 -300000 (type fix))
+      )
+      (net GHOST
+        (wire (path F.Cu 2500 100000 -400000 150000 -400000))
+      )
+    )
+  )
+)

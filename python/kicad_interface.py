@@ -952,6 +952,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "get_board_origin": "_ipc_get_board_origin",
         "export_3d": "_ipc_export_3d",
         "export_dsn": "_ipc_export_dsn",
+        "import_ses": "_ipc_import_ses",
         # Component commands
         "place_component": "_ipc_place_component",
         "batch_move_components": "_ipc_batch_move_components",
@@ -1030,6 +1031,7 @@ class KiCADInterface(SchematicHandlersMixin):
         "align_components",
         "set_footprint_type",
         "add_component_3d_model",
+        "import_ses",
     }
 
     # Commands that are implemented by the explicit IPC command handlers in
@@ -1106,6 +1108,11 @@ class KiCADInterface(SchematicHandlersMixin):
             ]
         elif command == "batch_move_components":
             references = [row["reference"] for row in result.get("moved", [])]
+        elif command == "import_ses":
+            # Only parts the session actually moved were rewritten.
+            references = list(result.get("placementMoved", []))
+            if not references:
+                return
         else:
             reference = params.get("reference", params.get("componentId", ""))
             references = [str(reference)] if reference else []
@@ -1954,7 +1961,6 @@ class KiCADInterface(SchematicHandlersMixin):
         "assign_net_to_class",
         "autoroute",
         "hierarchical_place",
-        "import_ses",
         "import_svg_logo",
         "set_design_rules",
         "set_net_color",
@@ -7761,6 +7767,64 @@ print("ok")
             return export_specctra(source, params, board)
         except Exception as exc:
             return {"success": False, "message": "DSN export failed", "errorDetails": str(exc)}
+
+    def _ipc_import_ses(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Read a Specctra session in the server and apply it to the live board in one commit."""
+        from commands.freerouting import _reconcile_ses_net_names
+        from commands.ipc_import_ses import ImportUncertain, SessionError, import_ses
+
+        ses_path = params.get("sesPath")
+        if not ses_path:
+            return {
+                "success": False,
+                "message": "Missing sesPath parameter",
+                "errorDetails": "Provide the path to the .ses file",
+            }
+        if not os.path.isfile(ses_path):
+            return {
+                "success": False,
+                "message": "SES file not found",
+                "errorDetails": f"File not found: {ses_path}",
+            }
+        try:
+            api = self.ipc_board_api
+            live = api._board_file_path()
+            live = self._normalize_board_path(live) if live else None
+            for target in (
+                getattr(self, "session_board_path", None),
+                params.get("boardPath"),
+                params.get("pcbPath"),
+            ):
+                if target and self._normalize_board_path(target) != live:
+                    return {
+                        "success": False,
+                        "message": "SES import target does not match the live PCB",
+                    }
+            board = api._get_board()
+            with open(ses_path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            result = import_ses(board, text, os.path.basename(ses_path), _reconcile_ses_net_names)
+            if result.get("success"):
+                result["message"] = (
+                    f"Imported SES from {ses_path} into the live board in one commit "
+                    "(undo reverts it). Not saved."
+                )
+            return result
+        except SessionError as exc:
+            return {
+                "success": False,
+                "message": "SES file could not be read; nothing was changed",
+                "errorDetails": str(exc),
+            }
+        except ImportUncertain as exc:
+            return {"success": False, "message": str(exc), "committed": None}
+        except Exception as exc:
+            logger.error(f"IPC import_ses error: {exc}")
+            return {
+                "success": False,
+                "message": "SES import failed; nothing was committed",
+                "errorDetails": str(exc),
+            }
 
     def _ipc_export_3d(self, params: Dict[str, Any]) -> Dict[str, Any]:
         from commands.export import ExportCommands
