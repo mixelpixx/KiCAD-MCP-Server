@@ -117,6 +117,22 @@ def test_get_component_pads_reads_the_live_board():
     iface.component_commands.get_component_pads.assert_not_called()
 
 
+def test_get_component_pads_converts_to_the_requested_unit():
+    drilled = {**_pad("1", 25.4, 50.8, "VCC"), "drillSize": 0.508}
+    iface = _make_iface({"J1": {**LIVE["R1"], "pads": [drilled]}})
+
+    result = iface.handle_command("get_component_pads", {"reference": "J1", "unit": "inch"})
+
+    assert result["componentPosition"]["unit"] == "inch"
+    pad = result["pads"][0]
+    assert pad["position"] == {"x": pytest.approx(1.0), "y": pytest.approx(2.0), "unit": "inch"}
+    assert pad["size"]["unit"] == "inch"
+    assert pad["drillSize"] == pytest.approx(0.02)
+
+    result = iface.handle_command("get_component_pads", {"reference": "J1", "unit": "um"})
+    assert result["message"] == "Invalid unit"
+
+
 def test_get_component_pads_unknown_reference_is_not_answered_from_the_swig_copy():
     iface = _make_iface(LIVE)
 

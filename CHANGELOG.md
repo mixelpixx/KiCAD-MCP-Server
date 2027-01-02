@@ -169,6 +169,10 @@ All notable changes to the KiCAD MCP Server project are documented here.
 
 ### Bug Fixes
 
+- **The pad tools honour `unit` on a board file (#407).** `get_component_pads`,
+  `get_pads` and `get_pad_position` declared `unit` but always answered in mm.
+  `get_component_pads` also ignored it on the board open in KiCad.
+
 - **`KICAD_BACKEND=ipc` skips the `pcbnew` prerequisite check (#681).** The
   server no longer blocks startup on a missing `pcbnew` import when the IPC
   backend is selected, so it runs on a KiCad 11 install without SWIG.
